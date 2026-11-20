@@ -4,6 +4,7 @@
 import type { ChainSpec, HopFailurePolicy, HopSpec } from "./chain-spec.js";
 import { resolveHop, type HopSelectionError, type LocationCandidate } from "./hop-selector.js";
 import { err, ok, type Result } from "./result.js";
+import type { LoginCheckResult } from "./login-check.js";
 
 export interface HopPlan {
   // 出口からの位置（出口の 1 つ前が 1）。出口自身は 0。
@@ -34,7 +35,7 @@ export interface PlanInput {
   // 提供元のプランで、多段接続に使えるか。
   supports: (provider: string) => boolean;
   // 提供元のデバイスがログイン済みか。
-  loggedIn: (provider: string) => boolean;
+  loggedIn: (provider: string) => LoginCheckResult;
   // 提供元のデバイス（段）の識別子。未登録なら undefined。
   deviceFor: (provider: string) => string | undefined;
 }
@@ -48,7 +49,7 @@ function concreteProvider(hop: HopSpec, exitProvider: string): string | undefine
 
 function checkProviderState(provider: string, hopIndex: number, input: PlanInput): ChainError | undefined {
   if (!input.supports(provider)) return { kind: "plan-unavailable", hopIndex, reason: "plan" };
-  if (!input.loggedIn(provider)) return { kind: "relogin-required", hopIndex };
+  if (input.loggedIn(provider) !== "loggedIn") return { kind: "relogin-required", hopIndex };
   if (input.deviceFor(provider) === undefined) return { kind: "plan-unavailable", hopIndex, reason: "device" };
   return undefined;
 }

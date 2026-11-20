@@ -35,6 +35,17 @@ describe("resolveHop", () => {
     expect(result).toEqual({ ok: true, value: pool[0] }); // JP-tokyo（ping 4）
   });
 
+  it("値なし候補を最小値選択から除外する", () => {
+    const result = resolveHop(
+      { selection: "provider", provider: "protonvpn", onFailure: "blockAll" },
+      ctx(() => 0, "protonvpn", [
+        { locationId: "missing", provider: "protonvpn", values: {} },
+        { locationId: "valid", provider: "protonvpn", values: { Score: 4 } },
+      ]),
+    );
+    expect(result).toEqual({ ok: true, value: { locationId: "valid", provider: "protonvpn", values: { Score: 4 } } });
+  });
+
   it("手動選択は指定された接続先をそのまま返す", () => {
     const result = resolveHop(
       { selection: "manual", provider: "exit", manualLocationId: "US-lasvegas", onFailure: "dropHop" },

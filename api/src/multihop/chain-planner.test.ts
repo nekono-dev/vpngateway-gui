@@ -17,7 +17,7 @@ function input(overrides: Partial<PlanInput> = {}): PlanInput {
     candidates,
     rng: () => 0,
     ruleFor: (provider) => (provider === "adguardvpn" ? { value: "ping" } : { value: "Score" }),
-    loggedIn: () => true,
+    loggedIn: () => "loggedIn",
     supports: () => true,
     deviceFor: (provider) => `dev-${provider}`,
     ...overrides,
@@ -65,7 +65,16 @@ describe("planChain", () => {
       exit: { locationId: "US-seattle" },
       hops: [{ selection: "random", provider: "adguardvpn", onFailure: "blockAll" }],
     };
-    const result = planChain(spec, input({ loggedIn: (provider) => provider !== "adguardvpn" }));
+    const result = planChain(spec, input({ loggedIn: (provider) => provider !== "adguardvpn" ? "loggedIn" : "notLoggedIn" }));
+    expect(result).toEqual({ ok: false, error: { kind: "relogin-required", hopIndex: 0 } });
+  });
+
+  it.each(["notLoggedIn", "unknown"] as const)("%s の段は fail closed で位置つき relogin-required にする", (status) => {
+    const spec: ChainSpec = {
+      exit: { locationId: "US-seattle" },
+      hops: [{ selection: "random", provider: "adguardvpn", onFailure: "blockAll" }],
+    };
+    const result = planChain(spec, input({ loggedIn: (provider) => provider === "adguardvpn" ? status : "loggedIn" }));
     expect(result).toEqual({ ok: false, error: { kind: "relogin-required", hopIndex: 0 } });
   });
 
@@ -94,7 +103,7 @@ describe("planChain", () => {
       hops: [{ selection: "random", provider: "any", onFailure: "blockAll" }],
     };
     // rng 0 で先頭の候補（adguardvpn の JP-tokyo）が選ばれる。その提供元はログインしていない。
-    const result = planChain(spec, input({ loggedIn: (provider) => provider !== "adguardvpn" }));
+    const result = planChain(spec, input({ loggedIn: (provider) => provider !== "adguardvpn" ? "loggedIn" : "notLoggedIn" }));
     expect(result).toEqual({ ok: false, error: { kind: "relogin-required", hopIndex: 0 } });
   });
 });
