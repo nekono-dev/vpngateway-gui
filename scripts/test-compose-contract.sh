@@ -22,6 +22,19 @@ for dockerfile in vendors/adguardvpn/Dockerfile vendors/protonvpn/Dockerfile; do
   fi
 done
 
+# runner の固定アドレスと profile の宣言を照合し、Docker socket を使わない出口情報契約を確認する。
+for vendor in adguardvpn protonvpn; do
+  docker compose -p vpngwgui -f docker-compose.yml -f "vendors/$vendor/compose.yml" config --format json |
+    VENDOR="$vendor" node --input-type=module -e '
+      import { readFileSync } from "node:fs";
+      let input = ""; for await (const chunk of process.stdin) input += chunk;
+      const c = JSON.parse(input), v = process.env.VENDOR, p = JSON.parse(readFileSync(`vendors/${v}/profile.json`, "utf8"));
+      const svc = c.services[`runner-${v}`], netKey = Object.keys(svc.networks)[0], net = c.networks[netKey];
+      const ip = svc.networks[netKey].ipv4_address, bridge = net.driver_opts?.["com.docker.network.bridge.name"], subnet = net.ipam?.config?.[0]?.subnet;
+      if (!bridge || bridge.length > 15 || bridge !== p.gatewayNetwork?.bridgeIface || ip !== p.gatewayNetwork?.runnerAddress || !subnet || !subnet.startsWith(ip.split(".").slice(0,3).join(".") + ".")) throw new Error(`${v} gateway network/profile contract mismatch`);
+    '
+done
+
 for legacy_fragment in compose/web.yml compose/api.yml compose/gateway.yml; do
   if [ -e "$legacy_fragment" ]; then
     printf '分離配置用 Compose fragment が残っています: %s\n' "$legacy_fragment" >&2
@@ -77,6 +90,7 @@ for fragment in '' vendors/protonvpn/compose.yml vendors/adguardvpn/compose.yml 
     if ((services.proxy.ports ?? []).length !== 0) throw new Error("proxy must not publish TCP control ports");
     const mounts = new Set(services.proxy.volumes.map((mount) => `${mount.source}:${mount.target}`));
     if (!mounts.has("ctl-socket:/var/run/vpngw-ctl")) throw new Error("runner control socket mount missing");
+    if (!services.proxy.volumes.some((mount) => mount.target === "/etc/vpngwgui/vendors" && mount.read_only)) throw new Error("proxy profile mount missing");
     if (!mounts.has("gateway-socket:/run/vpngw-gateway")) throw new Error("gateway socket mount missing");
     const apiMounts = new Set(services.api.volumes.map((mount) => `${mount.source}:${mount.target}`));
     if (!apiMounts.has("api-data:/var/lib/vpngwgui")) throw new Error("api persistent data mount missing");

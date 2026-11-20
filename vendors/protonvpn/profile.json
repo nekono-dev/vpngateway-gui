@@ -3,6 +3,7 @@
   "displayName": "Proton VPN",
   "binary": "/usr/bin/protonvpn",
   "slotRuntime": { "image": "vpngwgui-runner-protonvpn", "network": "vpngwgui-runner-protonvpn", "dataPath": "/home/vpngwgui/.config/Proton" },
+  "gatewayNetwork": { "bridgeIface": "br-vgw-prt", "runnerAddress": "172.31.41.2" },
   "locationTarget": { "city": "fastestServer", "unavailableFavorite": "error", "errorProvider": "proton" },
   "outputFormat": "text",
   "loginMethod": "credentials",

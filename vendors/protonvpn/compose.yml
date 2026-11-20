@@ -8,7 +8,8 @@ services:
       context: .
       dockerfile: vendors/protonvpn/Dockerfile
     networks:
-      - runner-protonvpn-net
+      runner-protonvpn-net:
+        ipv4_address: 172.31.41.2
     mac_address: "02:56:50:47:00:02"
     # エントリポイントがroot権限でシステムD-Bus・NetworkManagerを起動し、ランナー本体はvpngwgui（10001）へ権限を落として起動する。
     user: "0:0"
@@ -39,3 +40,8 @@ networks:
   runner-protonvpn-net:
     name: vpngwgui-runner-protonvpn
     driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: br-vgw-prt
+    ipam:
+      config:
+        - subnet: 172.31.41.0/24

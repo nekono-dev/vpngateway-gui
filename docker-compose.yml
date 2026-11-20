@@ -49,11 +49,13 @@ services:
       - NET_ADMIN
     init: true
     volumes:
+      - ./vendors:/etc/vpngwgui/vendors:ro
       - ctl-socket:/var/run/vpngw-ctl
       - gateway-socket:/run/vpngw-gateway
       - /var/lib/vpngwgui-host-ctl:/var/run/vpngw-host-ctl:rw
     environment:
       CTL_SOCKET_DIR: /var/run/vpngw-ctl
+      VENDORS_DIR: /etc/vpngwgui/vendors
       GATEWAY_SOCKET_PATH: /run/vpngw-gateway/gateway.sock
       GATEWAY_TLS_ENABLED: ${GATEWAY_TLS_ENABLED:-false}
       DNS_RELAY_PORT: ${DNS_RELAY_PORT:-53}

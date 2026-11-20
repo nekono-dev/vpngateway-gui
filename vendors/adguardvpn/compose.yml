@@ -9,7 +9,8 @@ services:
       context: .
       dockerfile: vendors/adguardvpn/Dockerfile
     networks:
-      - runner-adguardvpn-net
+      runner-adguardvpn-net:
+        ipv4_address: 172.31.40.2
     mac_address: "02:56:50:47:00:01"
     user: "10001:10001"
     # 実VPNベンダーCLIがトンネルを確立するために必要（Phase 2）。
@@ -33,3 +34,8 @@ networks:
   runner-adguardvpn-net:
     name: vpngwgui-runner-adguardvpn
     driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: br-vgw-adg
+    ipam:
+      config:
+        - subnet: 172.31.40.0/24

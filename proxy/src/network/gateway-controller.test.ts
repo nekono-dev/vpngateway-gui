@@ -16,6 +16,22 @@ function makeRecordingRunNft() {
 }
 
 describe("GatewayController", () => {
+  it("出口コンテナが接続中ならLANを通し、切断または状態取得不能なら遮断する", async () => {
+    const { runNft, scripts } = makeRecordingRunNft();
+    let exit = { connected: true, bridgeIface: "br-exit", address: "10.70.0.2" } as const | undefined;
+    const controller = new GatewayController("eth0", "eth0", runNft, {
+      exitGatewayState: async () => exit,
+    });
+    await controller.applySettings({ transparentGatewayEnabled: true, killSwitch: true });
+    expect(scripts.at(-1)).toContain('iifname "eth0" oifname "br-exit" accept');
+    exit = { connected: false, bridgeIface: "br-exit", address: "10.70.0.2" };
+    await controller.refreshExitGateway();
+    expect(scripts.at(-1)).toContain('iifname "eth0" drop');
+    expect(scripts.at(-1)).not.toContain('iifname "eth0" oifname "br-exit" accept');
+    exit = undefined;
+    await controller.refreshExitGateway();
+    expect(scripts.at(-1)).toContain('iifname "eth0" drop');
+  });
   it("transparentGatewayEnabled=falseの場合、撤去のみ行いapplyは実行しない", async () => {
     const { runNft, scripts } = makeRecordingRunNft();
     const controller = new GatewayController("eth0", "eth0", runNft);

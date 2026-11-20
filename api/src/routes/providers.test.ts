@@ -39,6 +39,8 @@ function buildApp() {
 }
 const { saveActiveProviderId, getActiveProvider } = await import("../providers/active-provider-store.js");
 const { saveConnectedLocation, reconcileLocation } = await import("../connection-state/connection-state-store.js");
+const { saveChainStatus } = await import("../multihop/chain-state-store.js");
+const { beginChainOperation, endChainOperation } = await import("../providers/provider-switcher.js");
 const { ProxyUnavailableError } = await import("../errors.js");
 
 const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: "" });
@@ -74,6 +76,7 @@ describe("ベンダーの一覧と切替", () => {
     mocks.check.mockReset();
     mocks.check.mockResolvedValue(true);
     saveActiveProviderId("adguardvpn");
+    saveChainStatus({ state: "disconnected", hops: [] });
   });
 
   it("GET /v1/providers: 有効化された順に、選択中・利用可否（ランナーの応答）を返す", async () => {
@@ -103,6 +106,33 @@ describe("ベンダーの一覧と切替", () => {
     const response = await app.inject({ method: "PUT", url: "/v1/providers/active", payload: { providerId: "mockproton" } });
     expect(response.statusCode).toBe(200);
     expect(mocks.execute.mock.calls.map(([, input]) => input.resolvedArgv[0])).toEqual(["status"]);
+  });
+
+  it("段数2以上の経路が接続中なら理由付き409で切替を拒否する", async () => {
+    saveChainStatus({ state: "connected", hops: [
+      { position: 1, locationId: "us-new-york", provider: "adguardvpn", selection: "manual", state: "connected", onFailure: "blockAll" },
+      { position: 2, locationId: "jp-tokyo", provider: "adguardvpn", selection: "manual", state: "connected", onFailure: "blockAll" },
+    ] });
+
+    const response = await app.inject({ method: "PUT", url: "/v1/providers/active", payload: { providerId: "mockproton" } });
+
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toMatchObject({ error: "provider_switching", message: expect.stringContaining("multihop") });
+    expect(getActiveProvider().id).toBe("adguardvpn");
+    expect(mocks.execute).not.toHaveBeenCalled();
+  });
+
+  it("経路の接続・切断処理中は切替を409で拒否する", async () => {
+    beginChainOperation();
+    try {
+      const response = await app.inject({ method: "PUT", url: "/v1/providers/active", payload: { providerId: "mockproton" } });
+      expect(response.statusCode).toBe(409);
+      expect(response.json()).toMatchObject({ error: "provider_switching" });
+      expect(getActiveProvider().id).toBe("adguardvpn");
+      expect(mocks.execute).not.toHaveBeenCalled();
+    } finally {
+      endChainOperation();
+    }
   });
 
   it("切断に失敗したら422で切り替えず、選択は元のまま", async () => {

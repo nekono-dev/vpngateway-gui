@@ -18,6 +18,9 @@ import { listenOnGatewaySocket, type GatewaySocketListener } from "./gateway-cha
 import { matchRunnerPath, forwardToRunner } from "./gateway-channel/runner-forward.js";
 import { ensureIpForwardEnabled, isIpForwardEnabled } from "./network/ip-forward.js";
 import { GatewayController } from "./network/gateway-controller.js";
+import { readExitRunnerState } from "./network/exit-runner-state.js";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { GatewayGuard } from "./network/gateway-guard.js";
 import { installGatewayStopHandlers } from "./network/gateway-stop-guard.js";
 import { checkConnectionOnce, startConnectionMonitor } from "./network/connection-monitor.js";
@@ -60,6 +63,7 @@ const dnsRelayListenAddresses = [...(lanAddress !== undefined ? [lanAddress] : [
 // 設定の動作検証の検証名（Web UIの端末のブラウザが解決する使い捨ての名前）の登録と受信の記録。
 const checkNonces = new CheckNonceRegistry();
 const settingsRequestQueue = new SettingsRequestQueue();
+const execFileAsync = promisify(execFile);
 
 const gatewayGuard = new GatewayGuard(LAN_IFACE ?? "", undefined, {
   listenerAvailable: false,
@@ -69,6 +73,13 @@ const gatewayController = new GatewayController(LAN_IFACE, WAN_IFACE, undefined,
   policyRouting: new PolicyRouting(LAN_IFACE),
   // 3proxyはこのプロセスから起動するため、実行ユーザーが同じ。迂回の対象にするホスト自身の発信の判定に使う。
   explicitProxyUid: process.getuid?.(),
+  exitGatewayState: readExitRunnerState,
+  runIpCommand: async (command) => {
+    const match = /^ip route replace default via ([0-9.]+) dev ([A-Za-z0-9_.-]{1,15})$/.exec(command);
+    if (!match) return false;
+    try { await execFileAsync("ip", ["route", "replace", "default", "via", match[1]!, "dev", match[2]!]); return true; }
+    catch { return false; }
+  },
   onEvent: (event) => logAuditEvent(event),
   onReconcileResult: ({ ok, error }) => gatewayGuard.handleGatewayReconcileResult(ok, error),
 });

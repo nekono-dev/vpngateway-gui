@@ -11,6 +11,7 @@ import { GatewayStatusSchema, type GatewayStatus } from "../schemas/gateway.js";
 import { GatewaySettingsResultSchema, type GatewaySettingsResult } from "../schemas/settings.js";
 import { ProxyUnavailableError, ProxyTimeoutError, GatewayProtectionMismatchError, HostControlUnavailableError, RebootAlreadyRequestedError } from "../errors.js";
 import { loadGatewayTransportOptions } from "./gateway-tls-options.js";
+import { getActiveProvider } from "../providers/active-provider-store.js";
 
 const gatewayTransport = loadGatewayTransportOptions();
 
@@ -238,7 +239,7 @@ export async function notifySettings(settings: Record<string, unknown>): Promise
       path: "/net/settings",
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(settings),
+      body: JSON.stringify({ ...settings, activeProviderId: (() => { try { return getActiveProvider().id; } catch { return undefined; } })() }),
       bodyTimeout: 5000,
       headersTimeout: 5000,
     }, deadline);

@@ -13,8 +13,22 @@ import { parseConnectionOutput } from "../profile/response-parser.js";
 import { executeVendorCommand, checkRunnerHealth, requestConnectionCheck } from "../proxy-client/proxy-client.js";
 import { getActiveProvider, saveActiveProviderId } from "./active-provider-store.js";
 import { findProvider, type Provider } from "./provider-registry.js";
+import { getChainStatus } from "../multihop/chain-state-store.js";
 
-let switching = false;
+let activeOperation: "provider-switch" | "chain" | undefined;
+
+/** 経路の接続・切断がプロバイダ操作と競合しないよう、同じプロセス内排他を取得する。 */
+export function beginChainOperation(): void {
+  if (activeOperation !== undefined) {
+    throw new ProviderSwitchingError("a provider or route operation is in progress; retry after it completes");
+  }
+  activeOperation = "chain";
+}
+
+/** 経路の接続・切断が完了したときに排他を解放する。 */
+export function endChainOperation(): void {
+  if (activeOperation === "chain") activeOperation = undefined;
+}
 
 /**
  * 目的: ベンダーの切替中でないことを確認する。ベンダーに対する変更系の操作（接続・切断・ログイン・ログアウト）の先頭で呼ぶ。
@@ -23,8 +37,8 @@ let switching = false;
  * 失敗時の方針: 切替中ならProviderSwitchingError（HTTP 409）を投げる。
  */
 export function assertNotSwitching(): void {
-  if (switching) {
-    throw new ProviderSwitchingError("the VPN provider is being switched; retry after it completes");
+  if (activeOperation !== undefined) {
+    throw new ProviderSwitchingError("a provider or route operation is in progress; retry after it completes");
   }
 }
 
@@ -88,19 +102,22 @@ export async function switchProvider(providerId: string): Promise<Provider> {
     throw new PlaceholderValidationError(`unknown or disabled provider: ${providerId}`);
   }
   assertNotSwitching();
+  const chainStatus = getChainStatus();
+  if (chainStatus?.state === "connected" && chainStatus.hops.length >= 2) {
+    throw new ProviderSwitchingError("the provider cannot be switched while a multihop route is connected; disconnect the route first");
+  }
   const current = getActiveProvider();
   if (current.id === target.id) return target;
-  if (!(await checkRunnerHealth(target.id))) {
-    throw new ProxyUnavailableError(`the runner for "${target.id}" is not available`);
-  }
-
-  switching = true;
+  activeOperation = "provider-switch";
   try {
+    if (!(await checkRunnerHealth(target.id))) {
+      throw new ProxyUnavailableError(`the runner for "${target.id}" is not available`);
+    }
     await disconnectIfConnected(current);
     saveActiveProviderId(target.id);
     appendAuditLog({ action: "switch-provider", provider: target.id, input: { from: current.id, to: target.id }, exitCode: 0 });
   } finally {
-    switching = false;
+    activeOperation = undefined;
   }
   // ルールの反映は接続監視ループもいずれ追従するため、失敗しても切替は成功とする。
   await requestConnectionCheck();
