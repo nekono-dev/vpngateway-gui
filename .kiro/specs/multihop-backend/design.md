@@ -46,6 +46,10 @@
 - ゲートウェイ（ホスト）→ 出口コンテナ: ホストの転送規則で、出口コンテナのネットワークへ送る（トンネルはホストに作らない）。
 - ベンダーの宣言: `vendors/<ID>/profile.json` の宣言（段の選び方の規則、未ログインの判定）。本体のコードにベンダーの分岐を書かない。
 
+### 依存関係と着手順
+- `location-city-selection` と `location-distance-sort` は、接続先 profile schema、一覧取得（location-fetcher / locations routes）、接続状態・接続先解決のコードを共有する。両 spec の変更を取り込んだ現在の profile 宣言・一覧応答・接続状態を基準にする。
+- 着手順は `location-distance-sort` の残作業と検証を完了してから、本 spec の 2.1 以降に進む。その後 `location-city-selection` の変更も反映済みであることを確認して接続・状態の統合に進む。重複する profile schema、location-fetcher、connection state の変更は同じ契約に統合する。
+
 ### Revalidation Triggers
 - 経路の状態の形（段の列・段の状態）の変更 → API・画面（`multihop-ui`）の再検証
 - 段の識別子（デバイス）の採番・保存形式の変更 → 段コンテナの作成と既存のログインの再検証
@@ -322,7 +326,7 @@ type HopPlan = {
   position: number;                  // 出口からの位置（出口の 1 つ前が 1、出口は 0）
   locationId: string;
   provider: string;
-  deviceId: string;                  // 段のデバイス（DeviceRegistry の識別子）
+  deviceId: string;                  // この段専用のデバイス（DeviceRegistry の識別子）
   onFailure: "dropHop" | "blockAll";
 };
 type ChainPlan = {
@@ -335,9 +339,10 @@ type ChainError =
   | { kind: "relogin-required"; hopIndex: number };
 type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };
 ```
-- Preconditions: 提供元は、プロファイル登録（ベンダーの ID）から導出した値だけを使う。
+- Preconditions: 提供元は、プロファイル登録（ベンダーの ID）から導出した値だけを使う。各 hop のデバイス割当は段の識別子（hop key/position）単位で解決する。同じ provider が複数段に現れても、同一デバイスを共有しない。
 - Postconditions: 戻り値の `hops` は外段から並ぶ。段数は `hops.length + 1`。
 - Invariants: 段ごとの `onFailure` は、計画に変わらず残る。
+- デバイス割当: `deviceFor(provider)` のような provider 単位の参照は禁止する。計画入力は各段の安定した `hopId` と `provider` から一意な `deviceId` を解決し、段の追加・削除後も既存段のデバイス割当を保つ。
 
 #### HopSelector
 
@@ -405,6 +410,14 @@ type ChainHopStatus = {
   onFailure: "dropHop" | "blockAll";
 };
 type ChainStatus = { state: ChainState; hops: ReadonlyArray<ChainHopStatus>; exitMtu?: number };
+type ChainEvent = {
+  chainId: string;
+  hopPosition: number;
+  hopState: "connected" | "disconnected" | "unknown";
+  action: "blocked" | "continued";
+  reason?: string;
+  status: ChainStatus;
+};
 ```
 - Persistence & consistency: 接続状態の保存先は API のストア 1 か所。起動時に proxy の実際の状態と照合する（既存の `reconcileLocation` と同じ方針）。切替（`switchProvider`）と照合は、この保存先だけを見る。
 - Concurrency strategy: 経路の変更は `ChainOrchestrator` の排他の中でだけ書く。
@@ -425,6 +438,8 @@ type ChainStatus = { state: ChainState; hops: ReadonlyArray<ChainHopStatus>; exi
 - State model: `DeviceRecord = { deviceId: string; provider: string; mac: string; volume: string; runnerSlot: string }`。`mac` と `volume` は、デバイスを登録したときに決め、以後変えない。
 - Persistence & consistency: 登録の保存先は API の永続ボリューム。`mac` の変更は許さない（要件 7.1）。
 - Concurrency strategy: 登録は 1 か所（API）だけが書く。
+- Uniqueness: 1 経路内の各段は別々の `deviceId` を持つ。`provider` は一意キーではなく、同一 provider の複数 `DeviceRecord` を許す。各 device の MAC・volume・runnerSlot とログイン状態は段ごとに分離し、再作成では同じ段の volume のみを再利用する。
+- `ChainPlan` と `ChainStatus` の各段は `deviceId` を保持し、実行中の段とデバイスの対応を固定する。ログイン確認・runner 転送・状態照合はすべて同じ `deviceId` / `runnerSlot` を参照する。
 
 #### ExitGateway・ExitContainerRules・RelayRules
 
@@ -458,12 +473,16 @@ interface RelayRules {
   buildRelayRules(input: RelayInput): string;                 // 中継コンテナ内の規則文
 }
 type RelayInput = {
+  chainId: string;
+  failedHopPosition: number;
+  activeHops: ReadonlyArray<{ position: number; gateway: string; tunnelIface: string }>;
   innerNet: string;
   tunnelIface: string;
   outerGateway: string;      // 外側の段のアドレス（既定経路の向き）
   onFailure: "dropHop" | "blockAll";
 };
 ```
+- `dropHop` は規則生成だけでは完結しない。`ConnectionMonitor` が proxy 側で各段のトンネルを監視し、切断した段の位置を `ChainOrchestrator` に通知する。Orchestrator は `ChainStatus` と `onFailure` を照合し、出口切断または `blockAll` なら `ExitGateway` を遮断し、切断状態と `ChainEvent`（位置・動作・理由）を保存・発行する。`dropHop` なら失敗段を除いた残りの経路が成立するか（出口が残り、隣接する段の到達先・既定経路を再構成でき、MTU を再計測できるか）を判定する。成立時は通信をいったん遮断したまま `RelayRules` を残存段の列で再生成・適用し、状態を照合する。全て成功した場合だけ `ChainStatus` を更新して通過を再開し、切断段の位置と `continued` の `ChainEvent` を発行する。判定・適用・照合のいずれかが失敗した場合は遮断を維持し、ChainStatus を disconnected/blocked に更新し、`blocked` の ChainEvent と失敗理由を発行する。監視結果が unknown の場合も再設定が確認できるまで遮断する。
 - Preconditions: インターフェース名・アドレス・CIDR は形式を検証してから規則へ埋め込む（既存の `ruleset.ts` と同じ方針）。
 - Postconditions: `blocked` が真のとき、生成される規則は LAN の通信を全て遮断する。
 - Invariants: 出口コンテナの規則は、トンネルを経由しない外向き通信を常に遮断する（Kill Switch）。
@@ -501,10 +520,10 @@ interface PathMtu {
 **Contracts**: Batch [x]
 
 ##### Batch / Job Contract
-- Trigger: 段（デバイス）の登録・作り直しの要求（ChainOrchestrator から）
-- Input / validation: 依頼ファイル `requests/<requestId>.json`（requestId・deviceId・provider・mac・volume・createdAt）。常駐処理は、MAC と ボリューム名を `DeviceRegistry` の値と照合してから作る。
+- Trigger: 特定 hop の段デバイス登録・作り直し要求（ChainOrchestrator から）。同じ provider の別 hop は別 deviceId の依頼とする。
+- Input / validation: 依頼ファイル `requests/<requestId>.json`（requestId・chainId・hopId・position・deviceId・provider・mac・volume・runnerSlot・createdAt）。常駐処理は deviceId の登録情報と MAC・volume・runnerSlot を照合してから作る。
 - Output / destination: 段コンテナ（ネットワーク・MAC・ボリューム・ランナーの識別子を固定）。結果は応答ファイル `responses/<requestId>.json`（`done`・`failed`・`rejected`）に書く。
-- Idempotency & recovery: 同じ requestId は二度処理しない。同じデバイスの作り直しは、ボリュームを残して既存のコンテナを置き換える。`timeout` は依頼側が 180 秒で判定する。
+- Idempotency & recovery: 同じ requestId は二度処理しない。同じ hop/device の作り直しはその device 専用ボリュームを残して既存コンテナを置き換える。他 hop の volume・ログイン状態には触れない。`timeout` は依頼側が 180 秒で判定する。
 
 **Implementation Notes**
 - Integration: 依頼ディレクトリは `compose/gateway.yml` と同じ方式でマウントする。常駐処理は installer が配布する。

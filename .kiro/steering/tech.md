@@ -25,6 +25,12 @@
 - 開発・配布資材: POSIX `sh`、Docker Compose、nftables、systemd
 - ゲートウェイ制御: API と proxy の共有 UDS。runner 用制御 socket volume は Gateway socket volume と分離
 
+## 機能ドメインの方針
+
+- 国・都市の座標は、配布物に同梱した公開データ（`api/src/geo/places.json`、生成は `scripts/build-geo-places.mjs`）から引く。実行時に外部へ座標を問い合わせない。
+- 二段以上の接続は `api/src/multihop/` で「経路の指定の検証 → 段ごとの接続先の選択 → 経路の計画」に分け、ベンダー固有の選び方は profile の宣言で表す。
+- Web のテーマ（ライト・ダーク）は `web/src/theme/` が扱い、色は共通のトークンから引く。利用者ごとの画面設定は API の `ui-preferences` に保存する。
+
 ## 開発の標準
 
 ### 型・構成

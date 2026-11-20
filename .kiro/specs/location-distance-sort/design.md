@@ -133,7 +133,8 @@ web/src/components/dashboard/
 
 ### Modified Files
 - `api/src/schemas/location.ts` — `LocationSchema` に任意の `distanceKm` を追加する。
-- `api/src/routes/connection-locations.ts` — 応答の直前で `annotateDistances` を通す（一覧の取得と お気に入り処理は変えない）。
+- `api/src/routes/connection-locations.ts` — 国の一覧応答の直前で `annotateDistances` を通す（一覧の取得とお気に入り処理は変えない）。
+- `api/src/routes/connection-cities.ts` — `location-city-selection` が提供する都市一覧ルートで都市行を組み立てた後、応答前に `annotateDistances` を通す。都市一覧の距離付けはこのルートで行う。
 - `api/src/routes/connection-available-locations.ts` — 参考一覧の行に `annotateDistances` を通し、応答スキーマに `distanceKm` を加える。
 - `api/src/capabilities/capability-evaluator.ts` — `isPingMeasurable(profile)` を export する（既存の判定を関数に切り出すだけ。判定の結果は変えない）。
 - `api/src/profile/profile.schema.ts` — 国コードの対応 `countryAliases`（ベンダーの国コード → 同梱データの国の識別キー）を、プロファイルの最上位の任意項目として追加する。参考一覧の `availableLocations.countryAliases` は、この共通の対応へ統合する（`location-city-selection` の D4 の決定）。
@@ -168,7 +169,7 @@ sequenceDiagram
 ```
 
 - 距離の注釈は、ping が計測できるプロバイダでは何もしない（要件 1-3）。
-- 利用者の場所が決まらない、または利用者の国の首都が無い場合も、行は変えない（要件 2-3・3-6）。
+- 利用者の場所が決まらない、または利用者の国で区分0・区分1の首都がどちらも引けない場合は、行は変えない（要件 2-3・3-6）。区分0が無くても区分1の地域首都があれば、その座標を距離計算に使う（要件 3-1）。
 - 距離が決まらない行は、距離の決まった行の後ろに、既存の順序のまま置く（要件 1-6）。
 
 ## Requirements Traceability
@@ -293,7 +294,7 @@ interface GeoIndex {
 function createGeoIndex(places: readonly PlaceRecord[]): GeoIndex;
 function getGeoIndex(): GeoIndex; // 同梱データから作る単一インスタンス
 ```
-- 首都の選択: `capitalTier` が 0 の記録のうち人口の最も多いもの。無ければ 1 の記録のうち人口の最も多いもの。どちらも無ければ `undefined`（要件 3-1、プエルトリコ）。
+- 首都の選択: `capitalTier` が 0 の記録のうち人口の最も多いもの。無ければ 1（地域首都）の記録のうち人口の最も多いもの。どちらも無ければ `undefined`（要件 3-1・3-5、プエルトリコ）。
 - 都市の照合: `key` が一致し、`name`・`nameEn`・`nameAscii` のいずれかが都市名と一致する記録（アクセント・大文字小文字・記号を無視して比較）。候補が複数なら人口の最も多いもの（要件 3-3）。
 - 国の選択肢: 首都が引ける国のみ。名前は `Intl.DisplayNames(["ja"], {type: "region"})`、無ければデータの名称。
 
