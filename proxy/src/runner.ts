@@ -8,6 +8,7 @@
 import { createServer } from "node:http";
 import { getAllowedBinary } from "./allowlist.js";
 import { handleExec } from "./exec/exec-handler.js";
+import { handleStageRules } from "./exec/stage-rules.js";
 import { logAuditEvent } from "./lib/audit-event.js";
 import { sendJson } from "./lib/http-json.js";
 import { listenOnUnixSocket } from "./lib/socket-bootstrap.js";
@@ -29,6 +30,10 @@ const server = createServer((req, res) => {
       logAuditEvent({ event: "exec_error", message: error instanceof Error ? error.message : String(error) });
       sendJson(res, 500, { error: "internal_error" });
     });
+    return;
+  }
+  if (req.method === "POST" && req.url === "/stage-rules") {
+    handleStageRules(req, res).catch(() => sendJson(res, 500, { error: "internal_error" }));
     return;
   }
   sendJson(res, 404, { error: "not_found" });

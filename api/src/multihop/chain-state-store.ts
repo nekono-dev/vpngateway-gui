@@ -4,24 +4,26 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, join } from "node:path";
 import { stateDir } from "../providers/provider-state-paths.js";
 import type { ConnectionStatus } from "../schemas/connection.js";
+import type { StageNetwork } from "./chain-network.js";
 
-export type ChainState = "connected" | "disconnected" | "blocked" | "unknown";
+export type ChainState = "connected" | "disconnected" | "blocked" | "unknown" | "blockFailed";
 export type ChainHopStatus = {
   position: number;
   locationId: string;
   provider: string;
   selection: "random" | "provider" | "manual";
-  state: "connected" | "disconnected";
+  state: "connected" | "disconnected" | "unknown";
   onFailure: "dropHop" | "blockAll";
   location?: string;
   country?: string;
+  network?: StageNetwork;
 };
 export type ChainStatus = { state: ChainState; hops: ReadonlyArray<ChainHopStatus>; exitMtu?: number };
 export type ChainEvent = {
   chainId: string;
   hopPosition: number;
   hopState: "connected" | "disconnected" | "unknown";
-  action: "blocked" | "continued";
+  action: "connected" | "blocked" | "continued";
   reason?: string;
   status: ChainStatus;
 };

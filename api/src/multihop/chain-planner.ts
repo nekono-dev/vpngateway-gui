@@ -5,6 +5,7 @@ import type { ChainSpec, HopFailurePolicy, HopSpec } from "./chain-spec.js";
 import { resolveHop, type HopSelectionError, type LocationCandidate } from "./hop-selector.js";
 import { err, ok, type Result } from "./result.js";
 import type { LoginCheckResult } from "./login-check.js";
+import { assignStageNetwork, type StageNetwork } from "./chain-network.js";
 
 export interface HopPlan {
   // 出口からの位置（出口の 1 つ前が 1）。出口自身は 0。
@@ -13,7 +14,9 @@ export interface HopPlan {
   provider: string;
   hopId: string;
   deviceId: string;
+  selection: "random" | "provider" | "manual";
   onFailure: HopFailurePolicy;
+  network?: StageNetwork;
 }
 
 export interface ChainPlan {
@@ -39,6 +42,7 @@ export interface PlanInput {
   loggedIn: (deviceId: string) => LoginCheckResult;
   // 段位置・hopId・提供元から段専用デバイスを解決する。未登録なら undefined。
   deviceFor: (hop: { hopId: string; position: number; provider: string }) => string | undefined;
+  gatewayNetworkFor?: (provider: string) => { bridgeIface: string; runnerAddress: string } | undefined;
 }
 
 // 段の指定が具体的な提供元を指すとき、その提供元（"any" は具体的な提供元を持たない）。
@@ -67,7 +71,9 @@ export function planChain(spec: ChainSpec, input: PlanInput): Result<ChainPlan, 
     provider: input.exitProvider,
     hopId: "exit",
     deviceId: exitDevice ?? "",
+    selection: "manual",
     onFailure: "blockAll",
+    ...(input.gatewayNetworkFor?.(input.exitProvider) ? { network: assignStageNetwork({ position: 0, provider: input.exitProvider }, input.gatewayNetworkFor(input.exitProvider)!) } : {}),
   };
   if (exitDevice === undefined) return err({ kind: "plan-unavailable", hopIndex: -1, reason: "device" });
   if (input.loggedIn(exitDevice) !== "loggedIn") return err({ kind: "relogin-required", hopIndex: -1 });
@@ -105,7 +111,9 @@ export function planChain(spec: ChainSpec, input: PlanInput): Result<ChainPlan, 
       provider,
       hopId: hop.hopId,
       deviceId,
+      selection: hop.selection,
       onFailure: hop.onFailure,
+      ...(input.gatewayNetworkFor?.(provider) ? { network: assignStageNetwork({ position: hopIndex + 1, provider }, input.gatewayNetworkFor(provider)!) } : {}),
     });
   }
 

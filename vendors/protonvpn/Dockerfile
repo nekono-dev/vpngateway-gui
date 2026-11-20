@@ -28,8 +28,9 @@ ENV DEBIAN_FRONTEND=noninteractive
 # - dbus: システムバス・セッションバス（NM・keyringがD-Bus上で動く）。
 # - libsecret-tools: 検証用のsecret-tool（Secret Serviceの動作確認。実行には不要）。iproute2: 経路操作用。
 # - util-linux(setpriv): rootのエントリポイントから非root（vpngwgui）へ権限を落とすため。
+# - sudo: 非rootのrunner.jsが出口・中継規則を適用する際、nft/ipだけを実行するため。
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl gnupg apt-transport-https dbus libsecret-tools iproute2 nftables util-linux procps \
+  && apt-get install -y --no-install-recommends ca-certificates curl gnupg apt-transport-https dbus libsecret-tools iproute2 nftables util-linux procps sudo \
   && curl -fsSL -o /tmp/protonvpn-release.deb https://repo.protonvpn.com/debian/dists/stable/main/binary-all/protonvpn-stable-release_1.0.8_all.deb \
   && dpkg -i /tmp/protonvpn-release.deb \
   && apt-get update \
@@ -46,9 +47,12 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 
 # 非root実行ユーザー（他のランナー・ネットワークコンテナと同じUID/GID。ctl-socketボリュームの所有権を共有するため）。
-# runner.js は compose.yml の user: 0:0 で root 実行するため、nftables に sudo は不要。AdGuard CLI 用の既存 sudo 設定は AdGuard Dockerfile 側に残す。
+# runner.js は entrypoint から非rootで実行する。規則適用に必要な nft/ip のみ sudo を許可する。
 RUN groupadd -g 10001 vpngwgui \
   && useradd -m -u 10001 -g 10001 -s /usr/sbin/nologin vpngwgui \
+  && printf 'vpngwgui ALL=(root) NOPASSWD: /usr/sbin/nft, /usr/sbin/ip\n' > /etc/sudoers.d/vpngwgui \
+  && chmod 0440 /etc/sudoers.d/vpngwgui \
+  && visudo -c -f /etc/sudoers.d/vpngwgui \
   && mkdir -p /var/run/vpngw-ctl /home/vpngwgui/.config/Proton /home/vpngwgui/.cache/Proton /home/vpngwgui/.local/share/keyrings \
   && chown -R vpngwgui:vpngwgui /var/run/vpngw-ctl /home/vpngwgui
 
@@ -64,7 +68,7 @@ ENV CTL_SOCKET_PATH=/var/run/vpngw-ctl/runner-protonvpn.sock
 ENV HOME=/home/vpngwgui
 # このランナーが実行してよいバイナリ（allowlist.ts）。実運用のイメージにビルド時に焼き込み、composeでは上書きしない。
 ENV RUNNER_ALLOWED_BINARY=/usr/bin/protonvpn
-# エントリポイントがroot権限でD-Bus・NetworkManagerを起動し、ランナー本体は`vpngwgui`へ権限を落として起動する
-# （docker-compose.ymlでuser: "0:0"にする）。
+# エントリポイントがroot権限でD-Bus・NetworkManagerを起動し、ランナー本体は`vpngwgui`へ権限を落として起動する。
+# 非rootのランナーはsudoでnft/ipだけを実行できる。
 ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["node", "dist/runner.js"]

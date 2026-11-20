@@ -19,7 +19,7 @@ vi.mock("./gateway-tls-options.js", () => ({
 }));
 
 const { ProxyUnavailableError, ProxyTimeoutError, GatewayProtectionMismatchError } = await import("../errors.js");
-const { executeVendorCommand, notifySettings, fetchProxyStatus, checkRunnerHealth, requestConnectionCheck } =
+const { executeVendorCommand, applyStageRules, notifySettings, fetchProxyStatus, checkRunnerHealth, requestConnectionCheck } =
   await import("./proxy-client.js");
 
 function jsonResponse(body: unknown, statusCode = 200) {
@@ -27,6 +27,11 @@ function jsonResponse(body: unknown, statusCode = 200) {
 }
 
 describe("executeVendorCommand", () => {
+  it("段規則を指定 slot の stage-rules endpoint に転送する", async () => {
+    requestMock.mockResolvedValue(jsonResponse({ ok: true }));
+    await applyStageRules("provider-a", "slot-2", { teardownCommands: [], nftRules: "add table inet vpngw_multihop_x_1", ipCommands: [] });
+    expect(requestMock).toHaveBeenLastCalledWith(expect.objectContaining({ path: "/runners/provider-a/slot-2/stage-rules", method: "POST" }));
+  });
   it("プロキシが期待通りの形状で応答した場合はそのまま返す", async () => {
     requestMock.mockResolvedValue(jsonResponse({ exitCode: 0, stdout: "connected", stderr: "" }));
 

@@ -216,6 +216,16 @@ export async function executeVendorCommand(providerId: string, input: ExecInput,
   }
 }
 
+/** 段 runner に allowlist 検証済みのネットワーク規則を投入する。 */
+export async function applyStageRules(providerId: string, runnerSlot: string, input: { teardownCommands: string[]; nftRules: string; ipCommands: string[] }): Promise<void> {
+  if (!/^[a-z0-9-]+$/.test(providerId) || !/^[a-z0-9-]+$/.test(runnerSlot)) throw new Error("runner identity is invalid");
+  try {
+    const response = await requestGateway({ path: `/runners/${providerId}/${runnerSlot}/stage-rules`, method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input), bodyTimeout: 30_000, headersTimeout: 30_000 });
+    if (response.statusCode !== 200) { await response.body.text().catch(() => undefined); throw new Error(`stage rules rejected: ${response.statusCode}`); }
+    await response.body.json();
+  } catch (error) { throw toProxyClientError(error); }
+}
+
 /**
  * 目的: ユーザ向け設定の最新値をネットワークコンテナの`/net/settings`へ通知し、nftables等への実反映を要求する。
  *      `executeVendorCommand`（VPNベンダーCLI実行系）とは別の内部プロトコルのため、最初から関数を分離する

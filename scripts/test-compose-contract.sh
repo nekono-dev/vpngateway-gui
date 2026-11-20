@@ -12,9 +12,14 @@ for dockerfile in vendors/adguardvpn/Dockerfile vendors/protonvpn/Dockerfile; do
   }
   if [ "$dockerfile" = vendors/adguardvpn/Dockerfile ]; then
     grep -Fq 'vpngwgui ALL=(ALL) NOPASSWD:ALL' "$dockerfile" || { printf '%s must retain AdGuard CLI sudo\n' "$dockerfile" >&2; exit 1; }
-  elif grep -Fq 'NOPASSWD:ALL' "$dockerfile"; then
-    printf '%s must run Proton as root without sudoers\n' "$dockerfile" >&2
-    exit 1
+  else
+    grep -Fq 'vpngwgui ALL=(root) NOPASSWD: /usr/sbin/nft, /usr/sbin/ip' "$dockerfile" || { printf '%s must restrict sudo to nft and ip\n' "$dockerfile" >&2; exit 1; }
+    grep -Fq 'chmod 0440 /etc/sudoers.d/vpngwgui' "$dockerfile" || { printf '%s must protect sudoers permissions\n' "$dockerfile" >&2; exit 1; }
+    grep -Fq 'visudo -c -f /etc/sudoers.d/vpngwgui' "$dockerfile" || { printf '%s must validate sudoers syntax\n' "$dockerfile" >&2; exit 1; }
+    if grep -Fq 'NOPASSWD:ALL' "$dockerfile"; then
+      printf '%s must not grant unrestricted sudo\n' "$dockerfile" >&2
+      exit 1
+    fi
   fi
   if grep -Eq 'setcap|libcap2?-bin|apk add .*libcap([[:space:]]|$)' "$dockerfile"; then
     printf '%s must not use file capabilities\n' "$dockerfile" >&2

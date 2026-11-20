@@ -145,6 +145,10 @@ installer/slot-worker.sh                   # ホスト常駐処理（依頼を�
 - `vendors/<ID>/compose.yml` — ランナーを `network_mode: host` から、ベンダー専用の bridge ネットワークへ移す（出口コンテナ方式）。段コンテナの定義は持たない（段コンテナはホスト常駐処理が作る）
 - `vendors/<ID>/Dockerfile` — 出口・中継コンテナの規則に使う nftables を含める
 
+### セキュリティ上の残余リスク
+
+Proton runner の sudoers は `/usr/sbin/nft` と `/usr/sbin/ip` を引数自由で実行できる形で許可する。したがって `nft -f <任意パス>` による任意ファイルの読み取りや nftables 規則の操作が可能である。このリスクは、runner コンテナが `NET_ADMIN` を持つ境界内に作用すること、AdGuard runner は既存の `NOPASSWD:ALL` を使用していること、runner は Gateway 経由でのみ到達する UDS にしか listen しないことを踏まえ、本タスクでは受容する。将来は固定操作だけを実行する特権 helper へ置き換える。
+
 ## Behavioral Contracts (EARS)
 
 各コンポーネントの振る舞いを、要件と同じ EARS 形式で定める。括弧内は対応する要件 ID。Preconditions・Postconditions（Components 節）は、この節の文から導く。
@@ -184,6 +188,11 @@ installer/slot-worker.sh                   # ホスト常駐処理（依頼を�
 - While 経路が接続中である間、the API shall proxy に段ごとのトンネルの状態を、既存の接続監視と同じ間隔で問い合わせる。(5.2, 4.6)
 - When 段の状態が前回の問い合わせと異なったとき、the ChainStateStore shall 変わった段の位置と新しい状態を保存する。(4.6, 5.2)
 - If 段の状態の問い合わせが失敗したとき、the ChainStateStore shall 経路の状態を `unknown` とし、LAN からの通信を遮断したままにする。(4.4, 4.5)
+
+### ChainRuntime（4.7）
+- `createChainRuntime(options)` が `ChainOrchestrator` と `ConnectionMonitor` を生成し、監視結果を `ChainStatus` の問い合わせ入口 `inquire(status)` へ結び付ける。
+- `inquire(status)` は各 hop の runner 状態を取得し、問い合わせが成功した hop 状態を `ChainStateStore` へ保存する。切断・unknown は `ChainOrchestrator` の遮断・継続判定を経由する。
+- 7.1 の HTTP route は `createChainRuntime` が返す `inquire(status)` を呼ぶ。HTTP route は 7.1 で接続する。
 
 ### DeviceRegistry
 - When デバイスが登録されたとき、the DeviceRegistry shall MAC アドレスとボリュームを決めて保存し、以後その変更を受け付けない。(7.1)
@@ -476,7 +485,7 @@ interface RelayRules {
 type AppliedRules = {
   nftRules: string;       // nft -f に渡す nftables ruleset
   ipCommands: string[];  // 1行ずつ ip に渡すコマンド。空なら実行なし
-  teardownCommands?: string[]; // RelayRules の再生成前に実行する既存ポリシールール・経路の撤去
+  teardownCommands?: string[]; // RelayRules の再生成前に実行する既存ポリシールール・経路の撤去。対象がないことを示す既知エラーだけを許容する
 };
 type RelayInput = {
   chainId: string;

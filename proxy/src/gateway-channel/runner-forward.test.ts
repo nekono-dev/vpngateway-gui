@@ -38,6 +38,7 @@ describe("forwardToRunner", () => {
 
   let runnerServer: Server;
   let slotServer: Server;
+  let receivedStageRules = "";
 
   beforeAll(async () => {
     const respond = (req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse) => {
@@ -52,6 +53,11 @@ describe("forwardToRunner", () => {
     runnerServer = createHttpServer(respond);
     await new Promise<void>((resolve) => runnerServer.listen(socketPath, resolve));
     slotServer = createHttpServer((req, res) => {
+      if (req.method === "POST" && req.url === "/stage-rules") {
+        req.setEncoding("utf8"); req.on("data", (chunk) => { receivedStageRules += chunk; });
+        req.on("end", () => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ ok: true })); });
+        return;
+      }
       if (req.method === "GET" && req.url === "/health") {
         res.writeHead(201, { "content-type": "application/json" });
         res.end(JSON.stringify({ slot: "slot-a" }));
@@ -114,6 +120,26 @@ describe("forwardToRunner", () => {
     });
     frontend.close();
     expect(result).toEqual({ status: 201, body: JSON.stringify({ slot: "slot-a" }) });
+  });
+
+  it("stage-rules は Gateway 経由で slot runner の UDS だけへ転送される", async () => {
+    receivedStageRules = "";
+    const frontend = createHttpServer((req, res) => {
+      const target = matchRunnerPath(req.url);
+      if (target) forwardToRunner(target.vendorId, target.runnerPath, req, res, target.slot);
+    });
+    await new Promise<void>((resolve) => frontend.listen(0, "127.0.0.1", resolve));
+    const port = (frontend.address() as AddressInfo).port;
+    const body = JSON.stringify({ teardownCommands: [], nftRules: "rules", ipCommands: [] });
+    const response = await new Promise<number>((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port, path: "/runners/testvendor/slot-a/stage-rules", method: "POST", headers: { "content-length": Buffer.byteLength(body) } }, (res) => {
+        res.resume(); res.on("end", () => resolve(res.statusCode ?? 0));
+      });
+      req.on("error", reject); req.end(body);
+    });
+    frontend.close();
+    expect(response).toBe(200);
+    expect(receivedStageRules).toBe(body);
   });
 
   it("対応するソケットが無いベンダーは502を返す", async () => {
