@@ -1,4 +1,4 @@
-// 責務: 「接続時に要求した接続先（接続先IDと国コード）」の永続化と、実際の接続状態との突き合わせ。
+// 責務: 既存接続状態の読み書きを経路状態ストアへ委譲し、既存形式への互換変換を行う。
 // 実CLIの`status`は国コードではなく都市名しか出力しないため（例: "Connected to TOKYO in TUN mode"）、
 // APIが接続成功時に要求した接続先を保存し、`GET /v1/connection`で返す。
 // Web UIのリロード・別端末からの閲覧でも接続先を表示できるよう、クライアントではなくAPI側（データボリューム）に保存する。
@@ -8,15 +8,8 @@
 // （`{}`）で保存する。「接続中であったこと自体」が、起動時の接続復元（restore-connection.ts）が
 // 再接続すべきかを判定する唯一の手がかりになるため。
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
-import { providerStatePath } from "../providers/provider-state-paths.js";
+import { getChainStatus, saveChainStatus, toConnectionStatus } from "../multihop/chain-state-store.js";
 import type { ConnectionStatus } from "../schemas/connection.js";
-
-/** ベンダー別の保存先（Phase 11: `$STATE_DIR/providers/<ベンダーID>/connection-state.json`）。 */
-function stateFile(providerId: string): string {
-  return providerStatePath(providerId, "connection-state.json");
-}
 
 export interface StoredConnection {
   // 接続時に要求した国コード。自動接続（接続先を指定しない）で保存した場合はundefined。
@@ -35,20 +28,15 @@ export interface StoredConnection {
  *      「直前のプロセス終了時点で接続中だった接続先」を読み出すために使う。
  */
 export function getStoredConnection(providerId: string): StoredConnection | undefined {
-  const file = stateFile(providerId);
-  if (!existsSync(file)) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
-    if (typeof parsed !== "object" || parsed === null) return undefined;
-    const { country, location, locationId } = parsed as Record<string, unknown>;
-    return {
-      country: typeof country === "string" && country.length > 0 ? country : undefined,
-      location: typeof location === "string" ? location : undefined,
-      locationId: typeof locationId === "string" ? locationId : undefined,
-    };
-  } catch {
-    return undefined;
-  }
+  const status = getChainStatus();
+  if (!status) return undefined;
+  const legacy = toConnectionStatus(status, providerId);
+  if (!legacy || legacy.status !== "connected") return undefined;
+  return {
+    country: legacy.country,
+    location: legacy.location,
+    locationId: legacy.locationId,
+  };
 }
 
 /**
@@ -64,9 +52,19 @@ export function saveConnectedLocation(
   requested: { locationId?: string; country?: string },
   location: string | undefined,
 ): void {
-  const file = stateFile(providerId);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify({ ...requested, location }));
+  saveChainStatus({
+    state: "connected",
+    hops: [{
+      position: 1,
+      locationId: requested.locationId ?? "",
+      provider: providerId,
+      selection: "manual",
+      state: "connected",
+      onFailure: "blockAll",
+      ...(requested.country ? { country: requested.country } : {}),
+      ...(location ? { location } : {}),
+    }],
+  });
 }
 
 /**
@@ -75,7 +73,9 @@ export function saveConnectedLocation(
  * 副作用: ベンダー別の保存ファイルを削除する。無ければ何もしない。
  */
 export function clearConnectedLocation(providerId: string): void {
-  rmSync(stateFile(providerId), { force: true });
+  const status = getChainStatus();
+  if (!status?.hops.some((hop) => hop.provider === providerId)) return;
+  saveChainStatus({ state: "disconnected", hops: [] });
 }
 
 /**
@@ -94,8 +94,10 @@ export function reconcileLocation(providerId: string, observed: ConnectionStatus
     clearConnectedLocation(providerId);
     return observed;
   }
-  const stored = getStoredConnection(providerId);
-  if (!stored) return observed;
+  const storedStatus = getChainStatus();
+  const legacy = storedStatus ? toConnectionStatus(storedStatus, providerId) : undefined;
+  if (!legacy) return observed;
+  const stored = { country: legacy.country, location: legacy.location, locationId: legacy.locationId };
   if (stored.location && observed.location && stored.location !== observed.location) {
     clearConnectedLocation(providerId);
     return observed;

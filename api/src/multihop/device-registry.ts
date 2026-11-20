@@ -9,6 +9,9 @@ export interface DeviceRecord {
   mac: string;
   volume: string;
   runnerSlot: string;
+  runnerImage: string;
+  runnerNetwork: string;
+  dataPath: string;
   loginState: "loggedIn" | "notLoggedIn" | "unknown";
 }
 
@@ -18,6 +21,9 @@ export interface DeviceRegistration {
   mac: string;
   volume: string;
   runnerSlot: string;
+  runnerImage: string;
+  runnerNetwork: string;
+  dataPath: string;
 }
 
 export class DeviceRegistry {
@@ -47,8 +53,8 @@ export class DeviceRegistry {
       if (existing.mac !== input.mac || existing.volume !== input.volume) {
         throw new Error("登録済みデバイスの MAC と volume は変更できません");
       }
-      if (existing.provider !== input.provider || existing.runnerSlot !== input.runnerSlot) {
-        throw new Error("登録済みデバイスの provider と runnerSlot は変更できません");
+      if (existing.provider !== input.provider || existing.runnerSlot !== input.runnerSlot || existing.runnerImage !== input.runnerImage || existing.runnerNetwork !== input.runnerNetwork || existing.dataPath !== input.dataPath) {
+        throw new Error("登録済みデバイスの宣言値は変更できません");
       }
       return { ...existing };
     }

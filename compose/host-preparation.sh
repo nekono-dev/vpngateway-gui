@@ -19,6 +19,8 @@ script_dir=$(CDPATH='' cd -- "$script_path" && pwd)
 . "$script_dir/host-preparation/sysctl.sh"
 # shellcheck disable=SC1091
 . "$script_dir/host-preparation/host-reboot.sh"
+# shellcheck disable=SC1091
+. "$script_dir/host-preparation/slot-worker-service.sh"
 
 usage() { printf '%s\n' '使用方法: host-preparation.sh {check|status|remove|apply [--yes]}'; }
 if [ "$#" -eq 1 ] && [ "$1" = --help ]; then usage; exit 0; fi
@@ -99,6 +101,7 @@ case "$command_name" in
     else hp_error 'boot guard の適用処理が利用できません。環境はサポート対象外です。'; fi
     hp_apply_host_reboot || hp_error 'host reboot の固定実行基盤を適用できませんでした。'
     hp_apply_docker_forward || hp_error 'Docker forwarding の適用に失敗しました。'
+    hp_apply_slot_worker || hp_error 'slot worker の常駐 unit を適用できませんでした。'
     ;;
   status|remove)
     # shellcheck disable=SC1091
@@ -114,8 +117,11 @@ case "$command_name" in
       docker_action=$(hp_docker_assess) || docker_action=unsupported
       hp_report_docker "$docker_action"
       hp_status
+      # shellcheck disable=SC2154
+      systemctl is-active --quiet "$hp_slot_worker_unit_name" && printf '%s\n' 'slot worker: active' || printf '%s\n' 'slot worker: inactive'
     else
       if hp_remove; then hp_remove_result=0; else hp_remove_result=$?; fi
+      hp_remove_slot_worker || hp_remove_result=1
       printf '%s\n' 'Docker・Compose plugin・追加した配布元は残ります。必要なら手動で撤去してください'
       exit "$hp_remove_result"
     fi

@@ -27,6 +27,7 @@ services:
       - ./vendors:/etc/vpngwgui/vendors:ro
       - api-data:/var/lib/vpngwgui
       - gateway-socket:/run/vpngw-gateway
+      - slot-requests:/var/lib/vpngwgui-slots
     environment:
       VENDORS_DIR: /etc/vpngwgui/vendors
       ENABLED_PROVIDERS: ${VPN_PROVIDERS:-}
@@ -65,3 +66,4 @@ volumes:
   api-data: {}
   gateway-socket: {}
   ctl-socket: {}
+  slot-requests: {}

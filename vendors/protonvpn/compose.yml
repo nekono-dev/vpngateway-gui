@@ -7,16 +7,14 @@ services:
     build:
       context: .
       dockerfile: vendors/protonvpn/Dockerfile
-    # NMが作るWireGuardトンネルをゲートウェイのネットワーク名前空間に作らせるため。
-    network_mode: host
+    networks:
+      - runner-protonvpn-net
+    mac_address: "02:56:50:47:00:02"
     # エントリポイントがroot権限でシステムD-Bus・NetworkManagerを起動し、ランナー本体はvpngwgui（10001）へ権限を落として起動する。
     user: "0:0"
     cap_add:
       - NET_ADMIN
     init: true
-    environment:
-      # NMの管理対象に加える上り側NIC（entrypoint.shがNM設定へ埋める）。ネットワークコンテナと同じ`.env`の値。
-      LAN_IFACE: ${LAN_IFACE:-}
     volumes:
       - ctl-socket:/var/run/vpngw-ctl
       # CLIの設定・永続化したmachine-id
@@ -36,3 +34,8 @@ volumes:
   proton-config: {}
   proton-keyrings: {}
   proton-cache: {}
+
+networks:
+  runner-protonvpn-net:
+    name: vpngwgui-runner-protonvpn
+    driver: bridge

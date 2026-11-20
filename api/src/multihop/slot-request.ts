@@ -13,6 +13,9 @@ export interface SlotRequestInput {
   mac: string;
   volume: string;
   runnerSlot: string;
+  runnerImage: string;
+  runnerNetwork: string;
+  dataPath: string;
   createdAt: string;
 }
 

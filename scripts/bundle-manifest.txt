@@ -24,5 +24,7 @@ compose/host-preparation/host-reboot.sh
 compose/host-preparation/paths.sh
 compose/host-preparation/remove.sh
 compose/host-preparation/state.sh
+compose/host-preparation/slot-worker.sh
+compose/host-preparation/slot-worker-service.sh
 compose/host-preparation/status.sh
 compose/host-preparation/sysctl.sh

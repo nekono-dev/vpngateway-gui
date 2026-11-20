@@ -33,6 +33,10 @@ cat > "$tree/compose/host-preparation/host-reboot.sh" <<'HOST'
 hp_check_host_reboot_accounts() { printf 'accounts\n' >> "$record"; [ "${FAIL-}" != accounts ]; }
 hp_apply_host_reboot() { printf 'host-reboot\n' >> "$record"; [ "${FAIL-}" != host ]; }
 HOST
+cat > "$tree/compose/host-preparation/slot-worker-service.sh" <<'SLOT'
+hp_apply_slot_worker() { printf 'slot-worker\n' >> "$record"; [ "${FAIL-}" != slot-worker ]; }
+hp_remove_slot_worker() { :; }
+SLOT
 cat > "$tree/compose/host-preparation/state.sh" <<'STATE'
 hp_state_initialize() { printf 'state\n' >> "$record"; mkdir -p "$hp_state_dir"; }
 STATE
@@ -70,7 +74,8 @@ state
 sysctl
 boot-guard
 host-reboot
-docker-forward'
+docker-forward
+slot-worker'
 run_case fail FAIL=static
 expect_calls 'static'
 run_case fail FAIL=docker

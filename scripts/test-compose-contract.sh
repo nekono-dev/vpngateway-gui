@@ -5,6 +5,23 @@ set -eu
 root_dir=${COMPOSE_CONTRACT_ROOT:-$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)}
 cd "$root_dir"
 
+for dockerfile in vendors/adguardvpn/Dockerfile vendors/protonvpn/Dockerfile; do
+  grep -Eq 'apk add .*sudo.*iproute2.*nftables|apt-get install .*iproute2.*nftables' "$dockerfile" || {
+    printf '%s must install iproute2 and nftables\n' "$dockerfile" >&2
+    exit 1
+  }
+  if [ "$dockerfile" = vendors/adguardvpn/Dockerfile ]; then
+    grep -Fq 'vpngwgui ALL=(ALL) NOPASSWD:ALL' "$dockerfile" || { printf '%s must retain AdGuard CLI sudo\n' "$dockerfile" >&2; exit 1; }
+  elif grep -Fq 'NOPASSWD:ALL' "$dockerfile"; then
+    printf '%s must run Proton as root without sudoers\n' "$dockerfile" >&2
+    exit 1
+  fi
+  if grep -Eq 'setcap|libcap2?-bin|apk add .*libcap([[:space:]]|$)' "$dockerfile"; then
+    printf '%s must not use file capabilities\n' "$dockerfile" >&2
+    exit 1
+  fi
+done
+
 for legacy_fragment in compose/web.yml compose/api.yml compose/gateway.yml; do
   if [ -e "$legacy_fragment" ]; then
     printf '分離配置用 Compose fragment が残っています: %s\n' "$legacy_fragment" >&2
@@ -82,6 +99,16 @@ for fragment in '' vendors/protonvpn/compose.yml vendors/adguardvpn/compose.yml 
     const expectedRunner = process.env.EXPECTED_RUNNER;
     for (const runner of ["runner-protonvpn", "runner-adguardvpn"]) {
       if (Boolean(services[runner]) !== (runner === expectedRunner)) throw new Error(`unexpected runner state for ${runner}`);
+      if (runner === expectedRunner) {
+        const network = runner === "runner-protonvpn" ? "runner-protonvpn-net" : "runner-adguardvpn-net";
+        const networkName = runner === "runner-protonvpn" ? "vpngwgui-runner-protonvpn" : "vpngwgui-runner-adguardvpn";
+        if (services[runner].network_mode !== undefined || !Object.hasOwn(services[runner].networks ?? {}, network)) throw new Error(`${runner} must use its dedicated bridge network`);
+        if (config.networks?.[network]?.driver !== "bridge" || config.networks?.[network]?.name !== networkName) throw new Error(`${runner} bridge network contract changed`);
+        if (!(services[runner].cap_add ?? []).includes("NET_ADMIN")) throw new Error(`${runner} NET_ADMIN capability missing`);
+        const expectedMac = runner === "runner-protonvpn" ? "02:56:50:47:00:02" : "02:56:50:47:00:01";
+        if (services[runner].mac_address !== expectedMac) throw new Error(`${runner} fixed MAC contract changed`);
+        if (!services[runner].mac_address.startsWith("02:")) throw new Error(`${runner} MAC must be locally administered`);
+      }
     }
     const common = ["api-data", "gateway-socket", "ctl-socket"].map((volume) => config.volumes[volume].name);
     const vendorVolumes = expectedRunner === "runner-protonvpn"

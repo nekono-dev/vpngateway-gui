@@ -6,13 +6,13 @@
 
 | 役割 | 実体 | ネットワーク |
 |---|---|---|
-| VPN・DNS 中継 | `proxy` と選択した runner | host network、ネットワーク操作に必要な権限 |
+| VPN・DNS 中継 | `proxy` と選択した runner | proxy は host network、runner はベンダー専用 bridge とネットワーク操作権限 |
 | API | 認証・設定・runner 操作 | Compose 内部 network、host port 非公開 |
 | Web | SPA と API reverse proxy | 利用者向け host port |
 
 ブラウザから Web への HTTPS は `WEB_HTTPS_ENABLED` で任意に有効化し、既定は `false`。Web から API は同一ノード内の HTTP。API から Gateway は共有 UDS 上の HTTP を既定とし、`GATEWAY_TLS_ENABLED=true` のときだけ UDS 上の厳格な mTLS を使う。TLS 有効時の証明書は運用者が用意し、用途別 Compose fragment が read-only mount する。TLS 失敗を平文へ降格しない。
 
-ホスト準備は `compose/host-preparation.sh` の `check|apply|status|remove` に限定する。Debian 12+/Ubuntu 22.04+、rootful のローカル Docker、nftables、systemd を前提とする。起動時 boot guard の実適用・確認に失敗する環境はサポート対象外。guard は透過ゲートウェイの転送を保護し、明示的プロキシだけを利用する場合の停止時遮断は保証しない。
+ホスト準備は `compose/host-preparation.sh` の `check|apply|status|remove` に限定する。Debian 12+/Ubuntu 22.04+、rootful のローカル Docker、nftables、systemd を前提とする。起動時 boot guard の実適用・確認に失敗する環境はサポート対象外。guard は透過ゲートウェイの転送を保護し、明示的プロキシだけを利用する場合の停止時遮断は保証しない。各 runner は専用 bridge network で動き、runner 内の出口・中継規則に nftables と iproute2 を使う。
 
 導入・更新・停止・削除は Compose lifecycle で行い、すべての Compose command に `-p vpngwgui` を付ける。通常の `down` は named volume を保持し、`down -v` は明示的なデータ削除操作。ホスト設定の `remove` は Compose を `down` した後に行う。常設 installer や update command は提供しない。旧方式からの移行・データ引き継ぎは対象外。
 

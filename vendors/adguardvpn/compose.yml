@@ -8,9 +8,9 @@ services:
     build:
       context: .
       dockerfile: vendors/adguardvpn/Dockerfile
-    # CLIが確立するトンネルをゲートウェイのネットワーク名前空間に作らせるため（Phase 2で前倒し。
-    # Dockerブリッジネットワークはコンテナ再作成のたびに実CLIのログインセッションが失効する不具合があった）。
-    network_mode: host
+    networks:
+      - runner-adguardvpn-net
+    mac_address: "02:56:50:47:00:01"
     user: "10001:10001"
     # 実VPNベンダーCLIがトンネルを確立するために必要（Phase 2）。
     cap_add:
@@ -28,3 +28,8 @@ services:
 
 volumes:
   adguard-data: {}
+
+networks:
+  runner-adguardvpn-net:
+    name: vpngwgui-runner-adguardvpn
+    driver: bridge

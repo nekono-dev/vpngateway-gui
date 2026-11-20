@@ -22,7 +22,7 @@ describe("SlotRequest", () => {
     const dirs = await paths();
     let now = 0;
     const request = new SlotRequest(dirs.requests, dirs.responses, { now: () => now, sleep: async (milliseconds) => { now += milliseconds; } });
-    const resultPromise = request.request({ requestId: "req-1", chainId: "chain-1", hopId: "hop-a", position: 2, deviceId: "device-a", provider: "provider-a", mac: "02:00:00:00:00:01", volume: "vol-a", runnerSlot: "slot-a", createdAt: "2026-11-20T00:00:00Z" });
+    const resultPromise = request.request({ requestId: "req-1", chainId: "chain-1", hopId: "hop-a", position: 2, deviceId: "device-a", provider: "provider-a", mac: "02:00:00:00:00:01", volume: "vol-a", runnerSlot: "slot-a", runnerImage: "image-a", runnerNetwork: "net-a", dataPath: "/data", createdAt: "2026-11-20T00:00:00Z" });
     const requestPath = join(dirs.requests, "req-1.json");
     let requestData: string | undefined;
     for (let attempt = 0; attempt < 20 && requestData === undefined; attempt += 1) {
@@ -41,7 +41,7 @@ describe("SlotRequest", () => {
       now: () => now,
       sleep: async (milliseconds) => { intervals.push(milliseconds); now += milliseconds; },
     });
-    const result = await request.request({ requestId: "req-timeout", chainId: "chain-1", hopId: "hop-a", position: 1, deviceId: "device-a", provider: "provider-a", mac: "02:00:00:00:00:01", volume: "vol-a", runnerSlot: "slot-a", createdAt: "2026-11-20T00:00:00Z" });
+    const result = await request.request({ requestId: "req-timeout", chainId: "chain-1", hopId: "hop-a", position: 1, deviceId: "device-a", provider: "provider-a", mac: "02:00:00:00:00:01", volume: "vol-a", runnerSlot: "slot-a", runnerImage: "image-a", runnerNetwork: "net-a", dataPath: "/data", createdAt: "2026-11-20T00:00:00Z" });
     expect(result).toEqual({ status: "timeout" });
     expect(intervals.length).toBe(181);
     expect(intervals.every((interval) => interval === 1_000)).toBe(true);
@@ -51,13 +51,13 @@ describe("SlotRequest", () => {
   it.each(["../escape", "a/b", "a\\b", "x".repeat(129)])("危険または長すぎる requestId %s を拒否する", async (requestId) => {
     const dirs = await paths();
     const request = new SlotRequest(dirs.requests, dirs.responses);
-    await expect(request.request({ requestId, chainId: "chain-1", hopId: "hop-a", position: 1, deviceId: "device-a", provider: "provider-a", mac: "mac", volume: "vol", runnerSlot: "slot", createdAt: "now" })).rejects.toThrow();
+    await expect(request.request({ requestId, chainId: "chain-1", hopId: "hop-a", position: 1, deviceId: "device-a", provider: "provider-a", mac: "mac", volume: "vol", runnerSlot: "slot", runnerImage: "image", runnerNetwork: "network", dataPath: "/data", createdAt: "now" })).rejects.toThrow();
   });
 
   it("同一 requestId の既存依頼を上書きせず拒否する", async () => {
     const dirs = await paths();
     const request = new SlotRequest(dirs.requests, dirs.responses);
-    const input = { requestId: "duplicate", chainId: "chain-1", hopId: "hop-a", position: 1, deviceId: "device-a", provider: "provider-a", mac: "mac", volume: "vol", runnerSlot: "slot", createdAt: "now" };
+    const input = { requestId: "duplicate", chainId: "chain-1", hopId: "hop-a", position: 1, deviceId: "device-a", provider: "provider-a", mac: "mac", volume: "vol", runnerSlot: "slot", runnerImage: "image", runnerNetwork: "network", dataPath: "/data", createdAt: "now" };
     const pending = request.request(input);
     const requestPath = join(dirs.requests, "duplicate.json");
     for (let attempt = 0; attempt < 20; attempt += 1) { try { await readFile(requestPath, "utf8"); break; } catch { await new Promise((resolve) => setTimeout(resolve, 2)); } }

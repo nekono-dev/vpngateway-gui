@@ -72,6 +72,8 @@ VPN_PROVIDERS=adguardvpn
 
 複数の fragment を使う場合は、root の `docker-compose.yml` を先頭にし、選択する `vendors/<ID>/compose.yml` を後ろへ追加します。`COMPOSE_FILE` の代わりに、すべての Compose command で `-f docker-compose.yml -f vendors/<ID>/compose.yml` のように指定することもできます。Compose の file 指定は root を先に、vendor fragment を後に並べてください。
 
+`proxy` は host network で動作し、選択した VPN runner は専用 bridge network 上で動作します。proxy と runner は共有 UDS volume を通じて制御し、runner 内のトンネルと出口・中継用の nftables 規則は runner のネットワーク名前空間で扱います。AdGuard runner は CLI が必要とする既存のパスワードなし sudo で `ip` を実行し、Proton runner は root で `ip` と `nft` を直接実行します。両 runner に `iproute2`・`nftables` を含め、runner ごとに固定したローカル管理 MAC を割り当てます。
+
 `check` は前提条件、Docker version、daemon 設定、実効 FORWARD policy を読むだけの検査です。Docker 28 未満では必要な daemon option が使えないため失敗します。LAN interface が未設定なら既定ルートの interface を候補として表示しますが、`.env` は作成・変更しません。候補を確認して `.env` に `LAN_IFACE` を明記してから再実行してください。`apply` は sysctl、boot guard、Docker forwarding 設定を適用し、Docker 再起動後に FORWARD policy を再確認します。Docker の再起動では稼働中の他のコンテナも再起動されます。
 
 | daemon.json の状態 | `apply` の動作 |

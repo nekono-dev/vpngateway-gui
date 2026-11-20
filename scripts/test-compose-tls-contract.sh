@@ -65,7 +65,15 @@ for vendor_set in none proton adguard both; do
         for (const name of ["api-data", "gateway-socket", "ctl-socket"]) if (!config.volumes?.[name]) throw new Error(`root volume ${name} missing`);
         if (proxy.network_mode !== "host" || !(proxy.cap_add ?? []).includes("NET_ADMIN")) throw new Error("proxy host networking or NET_ADMIN contract changed");
         const expectedVendors = { none: [], proton: ["runner-protonvpn"], adguard: ["runner-adguardvpn"], both: ["runner-protonvpn", "runner-adguardvpn"] }[process.env.VENDOR_SET];
-        for (const runner of ["runner-protonvpn", "runner-adguardvpn"]) if (Boolean(config.services[runner]) !== expectedVendors.includes(runner)) throw new Error(`unexpected runner ${runner}`);
+        for (const runner of ["runner-protonvpn", "runner-adguardvpn"]) {
+          if (Boolean(config.services[runner]) !== expectedVendors.includes(runner)) throw new Error(`unexpected runner ${runner}`);
+          if (expectedVendors.includes(runner)) {
+            const network = runner === "runner-protonvpn" ? "runner-protonvpn-net" : "runner-adguardvpn-net";
+            const networkName = runner === "runner-protonvpn" ? "vpngwgui-runner-protonvpn" : "vpngwgui-runner-adguardvpn";
+            if (config.services[runner].network_mode !== undefined || !Object.hasOwn(config.services[runner].networks ?? {}, network)) throw new Error(`${runner} must use its dedicated bridge`);
+            if (config.networks?.[network]?.driver !== "bridge" || config.networks?.[network]?.name !== networkName) throw new Error(`${runner} bridge definition changed`);
+          }
+        }
         const webTls = process.env.WEB_TLS === "true";
         const gatewayTls = process.env.GATEWAY_TLS === "true";
         if (enabled(web, "WEB_HTTPS_ENABLED") !== String(webTls)) throw new Error("web flag mismatch");
