@@ -181,12 +181,15 @@ export interface ExecResult {
  * 失敗時の方針: ゲートウェイへの接続失敗（証明書未配置・未起動等）はProxyUnavailableError、
  *              応答タイムアウトはProxyTimeoutErrorへ変換して投げる（呼び出し元で502/504にマッピングする）。
  */
-export async function executeVendorCommand(providerId: string, input: ExecInput): Promise<ExecResult> {
+export async function executeVendorCommand(providerId: string, input: ExecInput, runnerSlot?: string): Promise<ExecResult> {
   const bodyTimeout = input.timeoutMs + 2000;
+  if (runnerSlot !== undefined && !/^[a-z0-9-]+$/.test(runnerSlot)) {
+    throw new Error("runner slot の形式が不正です");
+  }
 
   try {
     const response = await requestGateway({
-      path: `/runners/${providerId}/exec`,
+      path: runnerSlot === undefined ? `/runners/${providerId}/exec` : `/runners/${providerId}/${runnerSlot}/exec`,
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(input),

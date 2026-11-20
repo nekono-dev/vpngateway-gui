@@ -231,6 +231,12 @@ describe("宛先のパス（Phase 25: ゲートウェイ1台のmTLS TCPを共有
     // Agentは初回使用時に1つだけ生成される（ベンダーごとの個別プールを持たない）。
     expect(agentConnectOptions).toHaveLength(1);
   });
+
+  it("runnerSlot が指定された場合だけ段ランナーのパスを使う", async () => {
+    requestMock.mockResolvedValue(jsonResponse({ exitCode: 0, stdout: "", stderr: "" }));
+    await executeVendorCommand("provider-a", { vendor: "provider-a", binary: "/x", resolvedArgv: ["status"], timeoutMs: 1000 }, "slot-2");
+    expect(requestMock).toHaveBeenLastCalledWith(expect.objectContaining({ path: "/runners/provider-a/slot-2/exec" }));
+  });
 });
 
 describe("checkRunnerHealth", () => {

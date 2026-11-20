@@ -11,6 +11,7 @@ export interface HopPlan {
   position: number;
   locationId: string;
   provider: string;
+  hopId: string;
   deviceId: string;
   onFailure: HopFailurePolicy;
 }
@@ -34,10 +35,10 @@ export interface PlanInput {
   ruleFor: (provider: string) => { value: string } | undefined;
   // 提供元のプランで、多段接続に使えるか。
   supports: (provider: string) => boolean;
-  // 提供元のデバイスがログイン済みか。
-  loggedIn: (provider: string) => LoginCheckResult;
-  // 提供元のデバイス（段）の識別子。未登録なら undefined。
-  deviceFor: (provider: string) => string | undefined;
+  // 段のデバイスがログイン済みか。
+  loggedIn: (deviceId: string) => LoginCheckResult;
+  // 段位置・hopId・提供元から段専用デバイスを解決する。未登録なら undefined。
+  deviceFor: (hop: { hopId: string; position: number; provider: string }) => string | undefined;
 }
 
 // 段の指定が具体的な提供元を指すとき、その提供元（"any" は具体的な提供元を持たない）。
@@ -47,10 +48,8 @@ function concreteProvider(hop: HopSpec, exitProvider: string): string | undefine
   return hop.provider;
 }
 
-function checkProviderState(provider: string, hopIndex: number, input: PlanInput): ChainError | undefined {
+function checkProviderSupport(provider: string, hopIndex: number, input: PlanInput): ChainError | undefined {
   if (!input.supports(provider)) return { kind: "plan-unavailable", hopIndex, reason: "plan" };
-  if (input.loggedIn(provider) !== "loggedIn") return { kind: "relogin-required", hopIndex };
-  if (input.deviceFor(provider) === undefined) return { kind: "plan-unavailable", hopIndex, reason: "device" };
   return undefined;
 }
 
@@ -61,15 +60,18 @@ function toChainError(error: HopSelectionError, hopIndex: number): ChainError {
 }
 
 export function planChain(spec: ChainSpec, input: PlanInput): Result<ChainPlan, ChainError> {
-  const exitDevice = input.deviceFor(input.exitProvider);
+  const exitDevice = input.deviceFor({ hopId: "exit", position: 0, provider: input.exitProvider });
   const exit: HopPlan = {
     position: 0,
     locationId: input.exitLocationId,
     provider: input.exitProvider,
+    hopId: "exit",
     deviceId: exitDevice ?? "",
     onFailure: "blockAll",
   };
   if (exitDevice === undefined) return err({ kind: "plan-unavailable", hopIndex: -1, reason: "device" });
+  if (input.loggedIn(exitDevice) !== "loggedIn") return err({ kind: "relogin-required", hopIndex: -1 });
+  const usedDeviceIds = new Set([exitDevice]);
 
   // spec.hops は出口に近い順（hops[0] が出口の 1 つ前）。計画は外段から並べ直す。
   const planned: HopPlan[] = [];
@@ -77,7 +79,7 @@ export function planChain(spec: ChainSpec, input: PlanInput): Result<ChainPlan, 
     const hop = spec.hops[hopIndex];
     const declared = concreteProvider(hop, input.exitProvider);
     if (declared !== undefined) {
-      const declaredError = checkProviderState(declared, hopIndex, input);
+      const declaredError = checkProviderSupport(declared, hopIndex, input);
       if (declaredError) return err(declaredError);
     }
 
@@ -91,13 +93,17 @@ export function planChain(spec: ChainSpec, input: PlanInput): Result<ChainPlan, 
 
     // 提供元を「どれでも」にしたときは、選ばれた候補の提供元も同じ検査を受ける。
     const provider = selected.value.provider;
-    const chosenError = checkProviderState(provider, hopIndex, input);
+    const chosenError = checkProviderSupport(provider, hopIndex, input);
     if (chosenError) return err(chosenError);
-    const deviceId = input.deviceFor(provider) as string;
+    const deviceId = input.deviceFor({ hopId: hop.hopId, position: hopIndex + 1, provider });
+    if (deviceId === undefined || usedDeviceIds.has(deviceId)) return err({ kind: "plan-unavailable", hopIndex, reason: "device" });
+    if (input.loggedIn(deviceId) !== "loggedIn") return err({ kind: "relogin-required", hopIndex });
+    usedDeviceIds.add(deviceId);
     planned.push({
       position: hopIndex + 1,
       locationId: selected.value.locationId,
       provider,
+      hopId: hop.hopId,
       deviceId,
       onFailure: hop.onFailure,
     });

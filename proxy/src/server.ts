@@ -6,7 +6,8 @@
 //   POST /net/checks           : 設定の動作検証の1項目を実行（L1・L2）
 //   POST /net/check-nonces     : 設定の動作検証で使う検証名の登録
 //   GET  /net/check-nonces/<名前>: 検証名の受信の記録と、53番リダイレクトで誘導した送信元の数
-//   /runners/<ベンダーID>/*    : 対応するランナーのUDS（runner-<ベンダーID>.sock）へ転送（gateway-channel/runner-forward.ts）
+//   /runners/<ベンダーID>/*    : 既存ランナーのUDSへ転送（gateway-channel/runner-forward.ts）
+//   /runners/<ベンダーID>/<段ID>/* : 段ランナーのUDSへ転送
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { logAuditEvent } from "./lib/audit-event.js";
@@ -223,7 +224,7 @@ const handleGatewayRequest = createGatewayRequestHandler({
   }
   const runnerTarget = matchRunnerPath(req.url);
   if (runnerTarget) {
-    forwardToRunner(runnerTarget.vendorId, runnerTarget.runnerPath, req, res);
+    forwardToRunner(runnerTarget.vendorId, runnerTarget.runnerPath, req, res, runnerTarget.slot);
     return;
   }
   sendJson(res, 404, { error: "not_found" });
