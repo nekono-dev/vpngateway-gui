@@ -77,65 +77,78 @@ export function buildExitGatewayRules(input: ExitGatewayInput): AppliedRules {
 
 export interface RelayInput {
   chainId: string;
-  failedHopPosition: number;
-  activeHops: ReadonlyArray<{
-    position: number;
-    gateway: string;
-    tunnelIface: string;
-    ingressIface: string;
-    innerNet: string;
-  }>;
-  onFailure: "dropHop" | "blockAll";
+  hop: RelayHop;
 }
 
-/** 中継コンテナ内で残存段に沿うNAT・転送規則と既定経路を生成する。 */
+export interface RelayHop {
+  position: number;
+  address: string;
+  bridgeSubnet: string;
+  bridgeGateway: string;
+  gateway: string;
+  tunnelIface: string;
+  ingressIface: string;
+  innerNet: string;
+}
+
+export interface RelayChainInput {
+  chainId: string;
+  hops: ReadonlyArray<RelayHop>;
+}
+
+export interface RelayStageRules {
+  hop: RelayHop;
+  rules: AppliedRules;
+}
+
+/** 段ごとの設定から規則を組み立てる。 */
 export function buildRelayRules(input: RelayInput): AppliedRules {
   if (!/^[A-Za-z0-9_-]{1,20}$/.test(input.chainId)) throw new Error(`invalid chain id: ${input.chainId}`);
-  if (!Number.isInteger(input.failedHopPosition) || input.failedHopPosition < 1) throw new Error("invalid failed hop position");
-  for (const hop of input.activeHops) {
-    if (!Number.isInteger(hop.position) || hop.position < 1 || !validAddress(hop.gateway) || !isIpv4Cidr(hop.innerNet)) throw new Error("invalid active hop");
-    requireInterface(hop.tunnelIface);
-    requireInterface(hop.ingressIface);
-  }
-  const activeHops = [...input.activeHops]
-    .filter((hop) => input.onFailure !== "dropHop" || hop.position !== input.failedHopPosition)
-    .sort((a, b) => b.position - a.position);
-  const table = `${TABLE}_${input.chainId}`;
-  if (input.onFailure === "blockAll" || activeHops.length === 0) {
-    return { nftRules: script([
-      `add table inet ${table}`,
-      `add chain inet ${table} forward { type filter hook forward priority 0 ; policy drop ; }`,
-    ]), ipCommands: [] };
-  }
+  const hop = input.hop;
+  if (!Number.isInteger(hop.position) || hop.position < 1 || !validAddress(hop.gateway) || !isIpv4Cidr(hop.innerNet)) throw new Error("invalid relay hop");
+  requireInterface(hop.tunnelIface);
+  requireInterface(hop.ingressIface);
+  const table = `${TABLE}_${input.chainId}_${hop.position}`;
   const lines = [
     `add table inet ${table}`,
     `add chain inet ${table} forward { type filter hook forward priority 0 ; policy drop ; }`,
     `add chain inet ${table} postrouting { type nat hook postrouting priority 100 ; }`,
+    `add rule inet ${table} forward iifname "${hop.ingressIface}" oifname "${hop.tunnelIface}" accept`,
+    `add rule inet ${table} forward iifname "${hop.tunnelIface}" oifname "${hop.ingressIface}" ct state established,related accept`,
+    `add rule inet ${table} postrouting ip saddr ${hop.innerNet} oifname "${hop.tunnelIface}" masquerade`,
   ];
-  const teardownCommands: string[] = [];
-  for (const hop of input.activeHops) {
-    teardownCommands.push(
-      `ip rule flush from ${hop.innerNet}`,
-      `ip route flush table ${100 + hop.position}`,
-    );
+  return {
+    nftRules: script(lines),
+    ipCommands: [
+      `ip route replace ${hop.gateway}/32 dev ${hop.ingressIface}`,
+      `ip route replace default dev ${hop.tunnelIface}`,
+    ],
+    teardownCommands: [`ip route del default dev ${hop.tunnelIface}`, `ip route del ${hop.gateway}/32 dev ${hop.ingressIface}`],
+  };
+}
+
+/** 失敗段を外した列で入口 IF をつなぎ直し、段ごとの規則を返す。 */
+export function buildDropHopRelayRules(input: RelayChainInput & { failedHopPosition: number }): RelayStageRules[] {
+  if (!/^[A-Za-z0-9_-]{1,20}$/.test(input.chainId)) throw new Error(`invalid chain id: ${input.chainId}`);
+  if (!Number.isInteger(input.failedHopPosition) || input.failedHopPosition < 1) throw new Error("invalid failed hop position");
+  const ordered = [...input.hops].sort((a, b) => a.position - b.position);
+  for (const hop of ordered) {
+    if (!validAddress(hop.address) || !validAddress(hop.bridgeGateway) || !isIpv4Cidr(hop.bridgeSubnet)) throw new Error("invalid relay bridge address");
+    requireInterface(hop.ingressIface);
   }
-  const ipCommands: string[] = [];
-  for (const [index, hop] of activeHops.entries()) {
-    const ingressIface = index === 0 ? hop.ingressIface : activeHops[index - 1].tunnelIface;
-    lines.push(
-      `add rule inet ${table} forward iifname "${ingressIface}" oifname "${hop.tunnelIface}" accept`,
-      `add rule inet ${table} forward iifname "${hop.tunnelIface}" oifname "${ingressIface}" ct state established,related accept`,
-      `add rule inet ${table} postrouting ip saddr ${hop.innerNet} oifname "${hop.tunnelIface}" masquerade`,
-    );
-    ipCommands.push(
-      `ip rule replace from ${hop.innerNet} table ${100 + hop.position}`,
-      `ip route replace default via ${hop.gateway} dev ${hop.tunnelIface} table ${100 + hop.position}`,
-    );
-    // 各段のトンネル外側通信は、直近の外側段の入口ネットワークへ送る。
-    const outer = activeHops[index - 1];
-    if (outer !== undefined) {
-      ipCommands.push(`ip route replace ${hop.gateway}/32 via ${outer.gateway} dev ${outer.tunnelIface} table ${100 + hop.position}`);
-    }
+  const remaining = ordered.filter((hop) => hop.position !== input.failedHopPosition);
+  const bridgeSubnet = ordered[0]?.bridgeSubnet;
+  if (ordered.some((hop) => hop.bridgeSubnet !== bridgeSubnet || hop.ingressIface !== ordered[0]?.ingressIface)) {
+    throw new Error("relay hops must share one bridge network");
   }
-  return { nftRules: script(lines), teardownCommands, ipCommands };
+  return remaining.map((hop, index) => {
+    const outer = remaining[index + 1];
+    const adjusted = { ...hop, gateway: outer?.address ?? hop.bridgeGateway, innerNet: hop.innerNet };
+    const rules = buildRelayRules({ chainId: input.chainId, hop: adjusted });
+    rules.teardownCommands = ordered.flatMap((stage) => [
+      `ip rule flush from ${stage.innerNet}`,
+      `ip route flush table ${100 + stage.position}`,
+    ]);
+    return { hop: adjusted, rules };
+  });
 }

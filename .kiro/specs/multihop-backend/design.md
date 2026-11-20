@@ -470,7 +470,8 @@ type ExitContainerInput = {
 };
 
 interface RelayRules {
-  buildRelayRules(input: RelayInput): AppliedRules; // nft ruleset と中継コンテナで実行する ip コマンドを分離
+  buildRelayRules(input: RelayInput): AppliedRules; // 1 段（1 コンテナ）だけの nft 規則・ip コマンド
+  buildDropHopRelayRules(input: RelayChainInput): RelayStageRules[]; // 失敗段を除き、各残存段の規則を再生成
 }
 type AppliedRules = {
   nftRules: string;       // nft -f に渡す nftables ruleset
@@ -479,20 +480,31 @@ type AppliedRules = {
 };
 type RelayInput = {
   chainId: string;
+  hop: RelayHop;             // この namespace（コンテナ）に属する唯一の段
+};
+type RelayHop = {
+  position: number;
+  address: string;           // 自段の共有 bridge 上のアドレス
+  bridgeSubnet: string;      // 全段が共有する bridge のサブネット
+  bridgeGateway: string;     // 最外段から使う bridge の外向き既定ゲートウェイ
+  gateway: string;           // トンネル搬送路の次ホップ（再計算前の値）
+  tunnelIface: string;       // この段自身のトンネル
+  ingressIface: string;      // この段の namespace 内で内側から受ける入口 IF
+  innerNet: string;           // この段がトンネルへ NAT する送信元 CIDR
+};
+type RelayChainInput = {
+  chainId: string;
+  hops: ReadonlyArray<RelayHop>; // 出口側から外側へ並べる
   failedHopPosition: number;
-  activeHops: ReadonlyArray<{
-    position: number;
-    gateway: string;         // この段が次の外側へ送るゲートウェイ
-    tunnelIface: string;     // この段自身のトンネル（出口側）
-    ingressIface: string;    // 内側から受ける入口。再生成時に残存列から組み直す
-    innerNet: string;        // この段に入る内側の通信元
-  }>;
-  onFailure: "dropHop" | "blockAll";
+};
+type RelayStageRules = {
+  hop: RelayHop;              // 残存列に合わせて再計算済み
+  rules: AppliedRules;
 };
 ```
 
-`nftRules` には `add table` / `add chain` / `add rule` など nft が解釈する規則だけを出力し、適用側は `nft -f` に渡す。経路やポリシールーティングは `ipCommands` に `ip route ...` / `ip rule ...` の1行単位で出力し、適用側は行を分割して `ip` コマンドとして実行する。ExitGateway は許可状態で出口コンテナへの既定経路を出力し、遮断状態では ip コマンドを出力しない。RelayRules は `dropHop` の再生成時に、入力された全段の送信元ルールと経路表を冪等な flush コマンドで `teardownCommands` に出力し、その後の残存段のテーブル別ポリシールール、既定経路、外側ゲートウェイへの到達経路を `ipCommands` に出力する。適用順は teardown → nft → ip とする。ExitContainerRules は nft 規則だけを出力する。
-- `activeHops` は外側から内側へ並ぶ。各段の `innerNet` はその段自身の `tunnelIface` から NAT して送出し、段ごとの送信元経路表で既定経路を `gateway` / `ingressIface` に向ける。内側段の入口は直前の外側段の出口トンネルへ接続するため、段ごとに入口・出口・既定経路の組を持ち、1 本の `outerGateway` を共有しない。`dropHop` の再生成では失敗段を除くだけでなく、隣接する残存段の `ingressIface` と経路表を残存列から再構成する（例: 3 段の中央段を除けば、最内段の入口を最外段へ付け替える）。
+`nftRules` には `add table` / `add chain` / `add rule` など nft が解釈する規則だけを出力し、適用側は対象コンテナ内で `nft -f` に渡す。経路は `ipCommands` に `ip route ...` の1行単位で出力し、同じコンテナ内で実行する。ExitGateway は許可状態で出口コンテナへの既定経路を出力し、遮断状態では ip コマンドを出力しない。RelayRules は必ず単一段の入口 IF・トンネル IF・NAT だけを出力し、他段のトンネルを含めない。各段の既定経路は自段の tunnelIface、トンネル搬送路は gateway を介した外側ネットワークとする。再生成は teardown → nft → ip の順に段ごとに行う。ExitContainerRules は出口段の nft 規則を出力する。
+- `buildDropHopRelayRules` は出口側から外側へ並ぶ列から失敗段を除き、共有 bridge 上の残存隣接関係から各段の次ホップを再計算した `RelayStageRules[]` を返す。次ホップは直近の外側に残る段の `address` とし、最外段では `bridgeGateway` を使う。入口 IF は共有 bridge の IF のまま、`innerNet` は各段自身の値を維持し、失敗段の値をコピーしない。呼び出し側は失敗段を含む全段の既存規則・経路を撤去し、その段の nft と ip を適用する。1 つのコンテナの規則集合に他段のトンネルを入れない。
 - 各段の `gateway` は、その段の `ingressIface` 側に接続されたサブネット上にあり、次ホップとして到達可能であることを前提とする。生成規則上の設定だけで実カーネルの往復経路が成立することまでは保証せず、実カーネル上での往復経路は検証タスク 8.1 で確認する。
 - `dropHop` は規則生成だけでは完結しない。`ConnectionMonitor` が proxy 側で各段のトンネルを監視し、切断した段の位置を `ChainOrchestrator` に通知する。Orchestrator は `ChainStatus` と `onFailure` を照合し、出口切断または `blockAll` なら `ExitGateway` を遮断し、切断状態と `ChainEvent`（位置・動作・理由）を保存・発行する。`dropHop` なら失敗段を除いた残りの経路が成立するか（出口が残り、隣接する段の到達先・既定経路を再構成でき、MTU を再計測できるか）を判定する。成立時は通信をいったん遮断したまま `RelayRules` を残存段の列で再生成・適用し、状態を照合する。全て成功した場合だけ `ChainStatus` を更新して通過を再開し、切断段の位置と `continued` の `ChainEvent` を発行する。判定・適用・照合のいずれかが失敗した場合は遮断を維持し、ChainStatus を disconnected/blocked に更新し、`blocked` の ChainEvent と失敗理由を発行する。監視結果が unknown の場合も再設定が確認できるまで遮断する。
 - Preconditions: インターフェース名・アドレス・CIDR は形式を検証してから規則へ埋め込む（既存の `ruleset.ts` と同じ方針）。
