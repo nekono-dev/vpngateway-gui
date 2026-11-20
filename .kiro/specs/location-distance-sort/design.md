@@ -6,7 +6,7 @@
 
 **Users**: ProtonVPN を使い、接続先を ping の代わりに距離で判断したい利用者。利用者の場所を設定する運用者。
 
-**Impact**: 接続先一覧（`GET /v1/connection/locations`）とプランの参考一覧（`GET /v1/connection/available-locations`）の応答に、任意の `distanceKm` が加わる。設定画面に「利用者の場所」のタブが加わる。座標は配布物に同梱するデータから引き、実行時に外部へ通信しない。
+**Impact**: 接続先一覧（`GET /v1/connection/locations`）とプランの参考一覧（`GET /v1/connection/available-locations`）の応答に、任意の `distanceKm` が加わる。設定画面の「メンテナンス」タブ内に「利用者の場所」パネルが加わる。座標は配布物に同梱するデータから引き、実行時に外部へ通信しない。
 
 ### Goals
 - ping を計測できないとき、国の行と都市の行を利用者の国の首都からの距離の近い順に並べる（要件 1・4・5）
@@ -29,7 +29,7 @@
 - 大圏距離の計算と、表示用の丸め（小数点以下第一位）
 - 距離による並べ替えの規則（お気に入りの都市の先頭配置、距離が無い接続先の後ろ配置）
 - 利用者の場所の決定（保存された値 → ブラウザの言語設定の地域 → 無し）と、その保存先（`$STATE_DIR/user-location.json`）
-- 利用者の場所の API（`/v1/user-location`）と、設定画面の「利用者の場所」タブ
+- 利用者の場所の API（`/v1/user-location`）と、設定画面の「メンテナンス」タブ内の「利用者の場所」パネル
 - 一覧・参考一覧の各行の距離の表示と、応答の `distanceKm` フィールド
 
 ### Out of Boundary
@@ -94,7 +94,7 @@ graph TB
 
 | Layer | Choice / Version | Role in Feature | Notes |
 |-------|------------------|-----------------|-------|
-| Frontend | React 18・Vite 5（既存） | 距離の表示、「利用者の場所」タブ | 生成クライアント（orval）経由で API を呼ぶ |
+| Frontend | React 18・Vite 5（既存） | 距離の表示、「利用者の場所」パネル | 生成クライアント（orval）経由で API を呼ぶ |
 | Backend | Fastify 5・TypeBox（既存） | 距離の注釈、利用者の場所の API | 既存の `schemas/` と同じ作法 |
 | Data | Natural Earth 5.1.2 populated places（同梱 JSON） | 国の首都と都市の座標 | パブリックドメイン。生成スクリプトで作る（`scripts/build-geo-places.mjs`） |
 | Storage | `$STATE_DIR/user-location.json` | 利用者の場所（保存された国コード） | 単一 JSON。読めなければ未保存扱い |
@@ -128,7 +128,7 @@ api/src/routes/
 └── user-location.ts                # GET/PUT/DELETE /v1/user-location
 
 web/src/components/dashboard/
-└── UserLocationPanel.tsx           # 設定画面の「利用者の場所」タブの内容
+└── UserLocationPanel.tsx           # 設定画面の「メンテナンス」タブ内の「利用者の場所」パネルの内容
 ```
 
 ### Modified Files
@@ -142,7 +142,7 @@ web/src/components/dashboard/
 - `vendors/protonvpn/profile.json` — 最上位の `countryAliases` に `UK→GB`、`XK→KOS` を宣言する。参考一覧で使っていた `availableLocations.countryAliases`（`UK→GB`）は削除し、この共通の対応に統合する。
 - `web/src/components/dashboard/LocationRow.tsx` — `distanceKm` があれば「約 N km」を表示する。
 - `web/src/components/dashboard/AvailableLocations.tsx` — 参考一覧の国の行に距離を表示する。
-- `web/src/components/dashboard/SettingsDialog.tsx` — タブ `userLocation`（「利用者の場所」）を、「メンテナンス」の前に加える。
+- `web/src/components/dashboard/SettingsDialog.tsx` — 「メンテナンス」タブ内に「利用者の場所」パネルを配置する。独立タブは追加しない。
 - `web/src/generated/api/**` — `npm run generate:api-client` で再生成する（手で編集しない）。
 
 ## System Flows
@@ -217,7 +217,7 @@ sequenceDiagram
 | PingPolicy | capabilities | ping 計測の可否（既存の判定を export） | 1.3 | profile (P0) | Service |
 | UserLocationRoute | routes | 利用者の場所の取得・保存・既定へ戻す | 6.1, 6.3, 6.5 | UserLocationResolver (P0), GeoIndex (P0) | API |
 | LocationRow / AvailableLocations | web | 距離の表示 | 4.3, 4.4 | 生成型 (P1) | — |
-| UserLocationPanel | web | 設定の「利用者の場所」タブ | 6.1, 6.3, 6.4 | 生成クライアント (P0) | — |
+| UserLocationPanel | web | 設定の「利用者の場所」パネル | 6.1, 6.3, 6.4 | 生成クライアント (P0) | — |
 
 ### geo
 
@@ -456,7 +456,7 @@ interface UserLocation {
 
 - `LocationRow`: `location.distanceKm` があれば「約 N km」を、`toFixed(1)` の値で表示する。ping の列とは排他で、どちらも無い行は何も出さない（要件 4-3・4-4）。
 - `AvailableLocations`: 国の行に同じ表示を加える。
-- `UserLocationPanel`（設定の「利用者の場所」タブ）:
+- `UserLocationPanel`（設定の「メンテナンス」タブ内のパネル）:
   - 初期表示で `GET /v1/user-location` を読み、現在の国を示す。
   - 国の選択（`countries` の一覧）と「保存」（`PUT`）、「既定値に戻す」（`DELETE`）を置く。
   - `source === "browser"` のとき、「既定値はブラウザの言語設定から推定したもので、現在の場所と異なる場合があります」を表示する（要件 6-4）。
@@ -507,7 +507,7 @@ interface UserLocation {
 ### E2E/UI Tests
 - `UserLocationPanel`: 初期表示の国、保存の送信、既定値へ戻す、`browser` 時の注記の表示。
 - `LocationRow`: 距離がある行は「約 N km」（小数点以下第一位）、無い行は何も表示しない、ping の列と排他。
-- `SettingsDialog`: 「利用者の場所」タブが「メンテナンス」の前にあり、「出典」タブが無いこと。
+- `SettingsDialog`: 「利用者の場所」パネルが「メンテナンス」タブ内にあり、独立タブや「出典」タブが無いこと。
 
 ### Performance
 - 距離の注釈は一覧の行数（数百件）に対して線形で、外部通信を伴わない。同梱データは初回のみ読む。
