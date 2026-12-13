@@ -105,7 +105,7 @@
   - _Boundary: StageEndpoints_
   - _Requirements: 2.2, 6.2_
 
-- [ ] 2.9 (P) ホストの VPN 用の規則に、出口が仮想ネットワークの場合の形を足す
+- [x] 2.9 (P) ホストの VPN 用の規則に、出口が仮想ネットワークの場合の形を足す
   - NAT と許可を「LAN から出口の網へ」の通信とその戻りに限り、出口の網から入る通信を一律に破棄する行を置かない
   - 規則の点検（監査）を同じ形に合わせる。通信の扱いが「通す」「遮断」「設定に従う」の 3 通りで、それぞれの形になる
   - 流用: `ruleset.ts` と `rule-audit.ts`（表の置き換え、迂回ドメイン、DNS の誘導）
@@ -438,3 +438,4 @@
 - 2.7 の受け入れ済みの限界（利用者が承認）: ① 状態を読むだけの `ip`・`nft list` は、未確認の有無の確認を通さずに起動する（変更を伴う起動はすべて起動直前の確認を通る）。② 確認の時点でまだ終了処理中のコマンドは検出できない。③ 実機の sudo が配下を同じプロセスグループに置くこと、`--init` による刈り取り、`ip -j` の対応は未確認（5.x で実機確認）。④ 未確認の記録はプロセス内だけで、手で解除する手段はない。⑤ `readRequestBody` に長さの上限がない（共有部品。2.8 の前に判断する）。⑥ 期限 10 秒＋猶予は API 側の待ち 30 秒に収まるか、2.10 で確かめる。
 - 2.8: 段コンテナの `POST /stage/mtu-probe`（`{payload}` 1252〜1472、宛先は暫定の定数 `1.1.1.1`。design の Q1 に合わせて変える）、`/stage/mtu`（`{mtu}` 1280〜1500、検出したトンネルだけ）、`/stage/cache-file`（`{path}` 相対パス。置き場は環境変数 `STAGE_CACHE_DIR`、上限 4 MiB、置き場の外・記号リンクの脱出・通常ファイル以外は 404）。入力検査は `exec/stage-input.ts` の 1 か所、本文は 4 KiB 上限の `exec/stage-body.ts`。常駐処理は `cacheDir` を宣言した提供元にだけ `--env STAGE_CACHE_DIR` を渡す（既存の段コンテナは設定の印が変わり 1 度作り直される。保存領域は残る）。ping は同時 1 件、MTU 設定と規則適用の待機は 4 件までで、超えたら 429（API 側の再試行は 2.10 で扱う）。proxy の転送は、API 側・ランナー側のどちらかが応答の途中で閉じたら、もう一方も閉じる。
 - 2.8 の確認が残る点（5.x の実機）: 一覧キャッシュの実際の大きさ（上限 4 MiB で足りるか）、非 root での ping と ip の権限（sudoers）、キャッシュ置き場をランナーのユーザーが読めること。`slot-worker.sh` の `cacheDir` の形式は API の schema より厳しい（空白などを含む宣言は常駐処理が拒否する）。
+- 2.9: ホストの `inet vpngwgui` の出口 bridge の形は `buildGatewayRuleset` の `exitBridge: {mode: "open"|"blocked", bridgeIface}` で足した（`ruleset.ts`）。open は LAN→出口の網の NAT・許可と `ct state established` の戻りだけで、出口の網から入る破棄は置かない。blocked は出口への規則を置かず Kill Switch を強制する（Kill Switch 有効と同じ文字列）。off は従来と同一の出力。出口の網の名前が LAN・WAN と同じなら拒否し、`vpnIface` と `transparentGateway: false` の併用も拒否する。監査（`rule-audit.ts`）は、出口の指定があるとき forward と postrouting を生成関数の出力と順序を含めて完全一致で照合する（迂回の印の行だけ、チェーンごとの正確な行で除外）。旧形式 `multihop-rules.ts` の `buildExitGatewayRules` は未変更。2.10 の配線では、`gateway-controller.ts` が出口管理のとき `transparentGateway: false` を渡している点を直す必要がある（出口の形では例外になる）。Kill Switch 監査（`killSwitchOnly` の分岐）の対象の扱いも 2.10 で決める。実機の nft の表記は 5.x で確認する。
