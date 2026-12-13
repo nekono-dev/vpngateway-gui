@@ -64,7 +64,7 @@
 ## Phase 4（二段接続。バックエンドを先に扱い、画面は保留）
 
 ### Phase 4 Specs
-- [ ] multihop-backend（実装中: 子タスク 23/27 完了。残りは経路の HTTP API と検証サーバでの確認）-- 二段接続のバックエンド（段ごとのネットワーク・MAC の固定・中継、ゲートウェイの複数トンネル、入口の 3 方式（ランダム既定・プロバイダ選択は出口と同じ提供元・手動）、段の失敗時の動作（既定は遮断）、接続 API と接続状態）。Dependencies: location-city-selection（入口の候補の一覧）。実装は location-distance-sort と location-city-selection の対応後に行う（両者と接続のコードが重なるため）
+- [ ] multihop-backend（実装中: 2026-12-13 の再設計で作業一覧を作り直し、小タスク 1/48 完了。段コンテナ方式で、段数 1 から実機で通す）-- 二段接続のバックエンド（段ごとのネットワーク・MAC の固定・中継、ゲートウェイの複数トンネル、入口の 3 方式（ランダム既定・プロバイダ選択は出口と同じ提供元・手動）、段の失敗時の動作（既定は遮断）、接続 API と接続状態）。Dependencies: location-city-selection（入口の候補の一覧）。実装は location-distance-sort と location-city-selection の対応後に行う（両者と接続のコードが重なるため）
 
 ### Phase 4 の制約
 - 画面（`multihop-ui`）は保留。タブ・スイッチ・一覧の構成は、既存の spec（`location-city-selection`・`location-distance-sort`）の変更後に、改めて discovery から始める。利用者の意思の記録は `.kiro/discovery/multihop-user-intent.md`。
