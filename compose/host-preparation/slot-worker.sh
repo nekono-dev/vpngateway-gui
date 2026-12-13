@@ -69,7 +69,8 @@ runtime_schema='(.slotRuntime | type == "object")
   and (.slotRuntime.volumes | type == "array" and all(.[]; type == "object"
     and (.name | type == "string" and test("^[a-z0-9][a-z0-9_-]{0,63}\\z"))
     and (.path | type == "string" and test("^/[A-Za-z0-9_./-]{1,200}\\z"))))
-  and (.slotRuntime.devices | type == "array" and all(.[]; type == "string" and test("^/dev/[A-Za-z0-9/_-]{1,100}\\z")))'
+  and (.slotRuntime.devices | type == "array" and all(.[]; type == "string" and test("^/dev/[A-Za-z0-9/_-]{1,100}\\z")))
+  and (.slotRuntime.cacheDir == null or (.slotRuntime.cacheDir | type == "string" and test("^/[A-Za-z0-9_./-]{1,200}\\z")))'
 
 # 依頼や登録を読む。記号リンク・通常ファイル以外は開かない。
 # 開いた記述子が通常ファイルで、今のパスと同じ実体で、上限バイト以下のときだけ、記述子から内容を読む。
@@ -169,6 +170,8 @@ load_runtime() {
   runtime_image=$(jq -r '.slotRuntime.image' "$profile")
   runtime_volumes=$(jq -r '.slotRuntime.volumes[] | "\(.name):\(.path)"' "$profile")
   runtime_devices=$(jq -r '.slotRuntime.devices[]' "$profile")
+  # 一覧キャッシュの置き場。宣言がなければ空（段コンテナへ渡さない）。
+  runtime_cache_dir=$(jq -r '.slotRuntime.cacheDir // empty' "$profile")
 }
 
 # 外の網が無ければ作る。
@@ -223,6 +226,8 @@ ensure_slot() {
     -v "$control_volume:$control_dir" \
     -v "$resolv_file:/etc/resolv.conf" \
     --label "vpngwgui.role=$role" --label "vpngwgui.slot=$device"
+  # 宣言された一覧キャッシュの置き場があれば、段コンテナのランナーに渡す（宣言がなければ渡さない）。
+  if [ -n "$runtime_cache_dir" ]; then set -- "$@" --env "STAGE_CACHE_DIR=$runtime_cache_dir"; fi
   # 出口の保存領域は今の名前、入口の保存領域は段ごとの名前（印を付けて作る）。
   for mapping in $runtime_volumes; do
     volume_path=${mapping#*:}

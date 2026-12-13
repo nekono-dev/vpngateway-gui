@@ -18,7 +18,7 @@ fail() {
   exit 1
 }
 
-mkdir -p "$temporary/bin" "$temporary/requests" "$temporary/responses" "$temporary/processed" "$temporary/state" "$temporary/vendors/alpha" "$temporary/vendors/beta" "$temporary/vendors/broken"
+mkdir -p "$temporary/bin" "$temporary/requests" "$temporary/responses" "$temporary/processed" "$temporary/state" "$temporary/vendors/alpha" "$temporary/vendors/beta" "$temporary/vendors/broken" "$temporary/vendors/gamma" "$temporary/vendors/cachebad"
 export DOCKER_LOG="$temporary/docker.log" DOCKER_STATE="$temporary/state"
 : > "$DOCKER_LOG"
 # compose が作った出口の保存領域を模す（ラベルなし）。出口の削除で残ることを確かめる。
@@ -167,6 +167,13 @@ JSON
 cat > "$temporary/vendors/broken/profile.json" <<'JSON'
 {"slotRuntime":{"image":"vpngwgui-runner-broken","volumes":[{"name":"../escape","path":"/var/lib/broken"}],"devices":[]}}
 JSON
+# 一覧キャッシュの置き場を宣言するベンダー（宣言あり）と、相対パスの置き場を宣言するベンダー（拒否される）。
+cat > "$temporary/vendors/gamma/profile.json" <<'JSON'
+{"slotRuntime":{"image":"vpngwgui-runner-gamma","volumes":[],"devices":[],"cacheDir":"/home/vpngwgui/.cache/gamma"}}
+JSON
+cat > "$temporary/vendors/cachebad/profile.json" <<'JSON'
+{"slotRuntime":{"image":"vpngwgui-runner-cachebad","volumes":[],"devices":[],"cacheDir":"cache/relative"}}
+JSON
 
 # 登録の役割は登録側が持つ（依頼から変えられない）。deviceId は 11 桁の 16 進。
 EXIT_A=0a1b2c3d4e5
@@ -179,6 +186,8 @@ BROKEN=6f7a8b9c0d1
 CRASH2=7a8b9c0d1e2
 CHAIN_1=9a0b1c2d3e4
 EXIT_C=6d3e4f5a6b7
+GAMMA_A=7b8c9d0e1f2
+BADCACHE_A=8c9d0e1f2a3
 cat > "$temporary/registry.json" <<JSON
 [
   {"deviceId":"$EXIT_A","provider":"alpha","role":"exit","mac":"02:00:00:00:00:01","loginState":"unknown"},
@@ -190,7 +199,9 @@ cat > "$temporary/registry.json" <<JSON
   {"deviceId":"$BROKEN","provider":"broken","role":"exit","mac":"02:00:00:00:00:07","loginState":"unknown"},
   {"deviceId":"$CRASH2","provider":"alpha","role":"hop","mac":"02:00:00:00:00:08","loginState":"unknown"},
   {"deviceId":"$CHAIN_1","provider":"alpha","role":"hop","mac":"02:00:00:00:00:21","loginState":"unknown"},
-  {"deviceId":"$EXIT_C","provider":"alpha","role":"exit","mac":"02:00:00:00:00:31","loginState":"unknown"}
+  {"deviceId":"$EXIT_C","provider":"alpha","role":"exit","mac":"02:00:00:00:00:31","loginState":"unknown"},
+  {"deviceId":"$GAMMA_A","provider":"gamma","role":"exit","mac":"02:00:00:00:00:41","loginState":"unknown"},
+  {"deviceId":"$BADCACHE_A","provider":"cachebad","role":"exit","mac":"02:00:00:00:00:42","loginState":"unknown"}
 ]
 JSON
 
@@ -779,6 +790,20 @@ before_multi=$(count_log '')
 submit multi-4097 "$(place_request multi-4097 "$EXIT_C" alpha exit 02:00:00:00:00:31 4097 4097 false)"
 expect_error multi-4097 'multi-stage placement is not supported yet'
 [ "$(count_log '')" -eq "$before_multi" ] || fail "a multi-stage placement reached docker"
+
+# 34. 一覧キャッシュの置き場（cacheDir）は、宣言があるときだけ --env STAGE_CACHE_DIR で渡す。宣言がなければ渡さない（既存の段は変わらない）
+submit place-gamma "$(place_request place-gamma "$GAMMA_A" gamma exit 02:00:00:00:00:41 1 1 false)"
+expect_ok place-gamma
+expect_in_run "vpngwgui-slot-$GAMMA_A" '--env STAGE_CACHE_DIR=/home/vpngwgui/.cache/gamma' '--env CTL_SOCKET_PATH='
+case "$(run_line "vpngwgui-slot-$EXIT_C")" in
+  *STAGE_CACHE_DIR*) fail "a declaration without cacheDir passed STAGE_CACHE_DIR" ;;
+esac
+
+# 34a. 相対パスの置き場は宣言として拒否し、docker を呼ばない（シェルへ渡す前に止める）
+before_cachebad=$(count_log '')
+submit place-cachebad "$(place_request place-cachebad "$BADCACHE_A" cachebad exit 02:00:00:00:00:42 1 1 false)"
+expect_error place-cachebad 'runtime declaration is invalid'
+[ "$(count_log '')" -eq "$before_cachebad" ] || fail "a relative cacheDir reached docker"
 
 stop_worker
 printf '%s\n' 'host-preparation slot-worker cases passed'

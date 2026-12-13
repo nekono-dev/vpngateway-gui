@@ -196,7 +196,6 @@ export function runStageCommand(binary: string, args: string[], timeoutMs: numbe
     // error は pid の有無にかかわらず、pid 判定より前に登録する（spawn 失敗の未処理の error でランナーを落とさないため）。
     child.on("error", (error) => conclude({ kind: "error", error }));
     child.on("close", (code) => conclude({ kind: "exit", code }));
-    child.on("close", (code) => conclude({ kind: "exit", code }));
     timer = setTimeout(() => conclude({ kind: "timeout" }), timeoutMs);
   });
 }

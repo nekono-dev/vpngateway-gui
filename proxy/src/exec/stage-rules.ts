@@ -192,8 +192,27 @@ export function findStateMismatch(parsed: ParsedStageRules, state: StageState): 
 // 段の適用は 1 つずつ行う（同じ段への要求が重なると、別の適用が遮断を上書きするため）。
 let stageQueue: Promise<void> = Promise.resolve();
 
-function withStageLock<T>(task: () => Promise<T>): Promise<T> {
-  const result = stageQueue.then(task);
+// 段の直列化の待ち行列の上限（実行中の 1 件を除き、待機は 4 件まで）。超えたら待たせずに拒否する（429）。
+export const STAGE_QUEUE_MAX_WAITING = 4;
+// 待ち行列が上限に達していて、待たずに拒否した。
+export class StageQueueFullError extends Error {
+  constructor() {
+    super("stage queue is full");
+    this.name = "StageQueueFullError";
+  }
+}
+
+// 待機中（まだ始まっていない）の件数。
+let waitingTasks = 0;
+
+// 段の直列化（規則の適用と MTU の設定が、同じ段で重ならないようにする）。待機は上限まで。
+export function withStageLock<T>(task: () => Promise<T>): Promise<T> {
+  if (waitingTasks >= STAGE_QUEUE_MAX_WAITING) return Promise.reject(new StageQueueFullError());
+  waitingTasks++;
+  const result = stageQueue.then(() => {
+    waitingTasks--;
+    return task();
+  });
   stageQueue = result.then(
     () => undefined,
     () => undefined,
@@ -299,7 +318,7 @@ export async function applyStageRules(
 /**
  * 目的: POST /stage-rules の要求を読み、検査して適用し、結果を JSON で返す。
  * 入力: req(受信リクエスト。本体は JSON の規則), res(応答先), run(外部コマンドの実行), isRoot(root かどうか)。
- * 出力: なし（副作用として応答を書く）。400: 本体の形が違う、422: 実状態と合わない（何も変えていない）、
+ * 出力: なし（副作用として応答を書く）。400: 本体の形が違う、409: 未確認のコマンドが残る、429: 待ち行列が上限、422: 実状態と合わない（何も変えていない）、
  *   500: 適用に失敗（blocked で遮断を確かめられたかを返す）。
  */
 export async function handleStageRules(
@@ -315,6 +334,10 @@ export async function handleStageRules(
     await applyStageRules(body, run, isRoot);
     sendJson(res, 200, { ok: true });
   } catch (error) {
+    if (error instanceof StageQueueFullError) {
+      sendJson(res, 429, { error: "stage_busy" });
+      return;
+    }
     if (error instanceof StageRulesRejectedError) {
       if (error.reason === "command_unconfirmed") {
         sendJson(res, 409, { error: "stage_command_unconfirmed" });

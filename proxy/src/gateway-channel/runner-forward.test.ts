@@ -3,13 +3,16 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer as createHttpServer, request, type Server } from "node:http";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { AddressInfo } from "node:net";
+import { fileURLToPath } from "node:url";
 import { forwardToRunner, matchRunnerPath } from "./runner-forward.js";
 import { createRunnerHandler } from "../runner-router.js";
 import { FakeStageContainer, generatedRules, isAllowScript, STAGE_SCENARIOS } from "../exec/stage-fake-container.test-helper.js";
+import { FakeMtuContainer } from "../exec/stage-mtu.test-helper.js";
+import { activeCacheStreams } from "../exec/stage-cache-file.js";
 import { overrideGroupProbeForTest } from "../exec/stage-shared.js";
 
 describe("matchRunnerPath", () => {
@@ -315,5 +318,216 @@ describe("段の状態と規則の転送（本番のランナー振り分け＋�
     expect(results.map((result) => result.status)).toEqual([200, 200]);
     expect(active.maxActive).toBe(1);
     expect(active.table()).toBe(generatedRules(scenario).nftScript);
+  });
+});
+
+describe("段の通信サイズと一覧キャッシュの読み取り（本番のランナー振り分け＋偽の外部コマンド）", () => {
+  // 段のデバイス ID 付きソケット（slot-c）へ、本番の振り分けを載せる。外部コマンドは ping と ip link set を含む偽の段コンテナで置き換える。
+  const dir = mkdtempSync(join(tmpdir(), "vpngwgui-stage-probe-forward-"));
+  const slotSocketPath = join(dir, "runner-testvendor-slot-c.sock");
+  // 一覧キャッシュの置き場は、このワークツリーの .cc-sdd-bootstrap/tmp の下に作る（UDS の経路長の制限はないため、ソケットと違って置ける）。
+  const projectTmp = fileURLToPath(new URL("../../../.cc-sdd-bootstrap/tmp/", import.meta.url));
+  mkdirSync(projectTmp, { recursive: true });
+  const cacheRoot = join(mkdtempSync(join(projectTmp, "forward-cache-")), "Proton");
+  let active: FakeMtuContainer = new FakeMtuContainer(STAGE_SCENARIOS[0]!.container);
+  let slotServer: Server;
+  let previousCacheDir: string | undefined;
+
+  beforeAll(async () => {
+    process.env.CTL_SOCKET_DIR = dir;
+    previousCacheDir = process.env.STAGE_CACHE_DIR;
+    mkdirSync(join(cacheRoot, "VPN"), { recursive: true });
+    writeFileSync(join(cacheRoot, "VPN", "serverlist.json"), '{"LogicalServers":[]}');
+    // 途中切断の試験用の大きいファイル（上限いっぱいの 4 MiB）。
+    writeFileSync(join(cacheRoot, "VPN", "large.json"), Buffer.alloc(4 * 1024 * 1024, 0x61));
+    slotServer = createHttpServer(createRunnerHandler({ stageRun: (binary, args) => active.run(binary, args), isRoot: () => true }));
+    await new Promise<void>((resolve) => slotServer.listen(slotSocketPath, resolve));
+  });
+
+  afterAll(() => {
+    slotServer.close();
+    rmSync(dirname(cacheRoot), { recursive: true, force: true });
+    if (previousCacheDir === undefined) delete process.env.STAGE_CACHE_DIR;
+    else process.env.STAGE_CACHE_DIR = previousCacheDir;
+  });
+
+  /** 利用者側の経路（matchRunnerPath と forwardToRunner、デバイス ID 付き）を通して、段のランナーへ POST を送る。 */
+  function sendThroughProxy(path: string, body: string): Promise<{ status: number; body: Buffer }> {
+    return new Promise((resolve, reject) => {
+      const frontend = createHttpServer((req, res) => {
+        const target = matchRunnerPath(req.url);
+        if (target) forwardToRunner(target.vendorId, target.runnerPath, req, res, target.slot);
+        else {
+          res.writeHead(404);
+          res.end();
+        }
+      });
+      frontend.listen(0, "127.0.0.1", () => {
+        const port = (frontend.address() as AddressInfo).port;
+        const req = request({ host: "127.0.0.1", port, path, method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) } }, (res) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (chunk: Buffer) => chunks.push(chunk));
+          res.on("end", () => {
+            frontend.close();
+            resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks) });
+          });
+        });
+        req.on("error", (error) => {
+          frontend.close();
+          reject(error);
+        });
+        req.end(body);
+      });
+    });
+  }
+
+  const base = "/runners/testvendor/slot-c";
+
+  /**
+   * 実際の転送経路（利用者側 → forwardToRunner → ランナー）へ POST し、クライアントに届いた結果を返す。
+   * end: 最後まで届いた（本文つき）。aborted・error・close（終わりが届かない）は途中で閉じられた。stalled: 3 秒以内に終わらなかった。
+   * onFirstData は、応答の最初の断片を受けたときに 1 回呼ぶ（途中で読み取り元を変える試験に使う）。
+   */
+  type FetchOutcome = { kind: "end"; body: Buffer } | { kind: "aborted" } | { kind: "error" } | { kind: "stalled" };
+  function fetchThroughProxy(path: string, body: string, onFirstData?: () => void): Promise<FetchOutcome> {
+    return new Promise((resolve) => {
+      const frontend = createHttpServer((req, res) => {
+        const target = matchRunnerPath(req.url);
+        if (target) forwardToRunner(target.vendorId, target.runnerPath, req, res, target.slot);
+        else {
+          res.writeHead(404);
+          res.end();
+        }
+      });
+      frontend.listen(0, "127.0.0.1", () => {
+        const port = (frontend.address() as AddressInfo).port;
+        let settled = false;
+        const finish = (outcome: FetchOutcome): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          req.destroy();
+          frontend.close();
+          resolve(outcome);
+        };
+        const req = request({ host: "127.0.0.1", port, path, method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) } }, (res) => {
+          const chunks: Buffer[] = [];
+          let first = true;
+          res.on("data", (chunk: Buffer) => {
+            chunks.push(chunk);
+            if (first) {
+              first = false;
+              onFirstData?.();
+            }
+          });
+          res.on("end", () => finish({ kind: "end", body: Buffer.concat(chunks) }));
+          res.on("aborted", () => finish({ kind: "aborted" }));
+          res.on("error", () => finish({ kind: "error" }));
+          res.on("close", () => finish({ kind: "aborted" }));
+        });
+        req.on("error", () => finish({ kind: "error" }));
+        const timer = setTimeout(() => finish({ kind: "stalled" }), 3000);
+        req.end(body);
+      });
+    });
+  }
+
+  /** 応答の最初の断片を受けたところで、クライアント側から要求を切断する（途中切断の再現）。 */
+  function abortAfterFirstChunk(path: string, body: string): Promise<void> {
+    return new Promise((resolve) => {
+      const frontend = createHttpServer((req, res) => {
+        const target = matchRunnerPath(req.url);
+        if (target) forwardToRunner(target.vendorId, target.runnerPath, req, res, target.slot);
+        else {
+          res.writeHead(404);
+          res.end();
+        }
+      });
+      frontend.listen(0, "127.0.0.1", () => {
+        const port = (frontend.address() as AddressInfo).port;
+        const req = request({ host: "127.0.0.1", port, path, method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) } }, (res) => {
+          res.on("error", () => undefined);
+          res.once("data", () => req.destroy());
+        });
+        req.on("error", () => undefined);
+        req.on("close", () => {
+          frontend.close();
+          resolve();
+        });
+        req.end(body);
+      });
+    });
+  }
+
+  it("matchRunnerPath は 3 つの新しい POST を段のランナー側パスへ振り分ける", () => {
+    expect(matchRunnerPath(`${base}/stage/mtu-probe`)).toEqual({ vendorId: "testvendor", slot: "slot-c", runnerPath: "/stage/mtu-probe" });
+    expect(matchRunnerPath(`${base}/stage/mtu`)).toEqual({ vendorId: "testvendor", slot: "slot-c", runnerPath: "/stage/mtu" });
+    expect(matchRunnerPath(`${base}/stage/cache-file`)).toEqual({ vendorId: "testvendor", slot: "slot-c", runnerPath: "/stage/cache-file" });
+  });
+
+  it("通信サイズの測定（ping）は、本番の振り分けを通って偽の ping まで届く", async () => {
+    active = new FakeMtuContainer(STAGE_SCENARIOS[0]!.container);
+    const result = await sendThroughProxy(`${base}/stage/mtu-probe`, JSON.stringify({ payload: 1300 }));
+    expect(result.status).toBe(200);
+    expect(JSON.parse(result.body.toString("utf8"))).toEqual({ passed: true });
+    expect(active.commands).toEqual(["ping -4 -M do -c 1 -W 1 -s 1300 1.1.1.1"]);
+  });
+
+  it("MTU の設定は、本番の振り分けを通ってトンネルの指定だけが設定される", async () => {
+    active = new FakeMtuContainer(STAGE_SCENARIOS[0]!.container);
+    const result = await sendThroughProxy(`${base}/stage/mtu`, JSON.stringify({ mtu: 1400 }));
+    expect(result.status).toBe(200);
+    expect(active.commands).toEqual(["ip link set dev wg0 mtu 1400"]);
+  });
+
+  it("範囲外の大きさと、大きすぎる本文は、外部コマンドを起動せずに拒否される", async () => {
+    active = new FakeMtuContainer(STAGE_SCENARIOS[0]!.container);
+    expect((await sendThroughProxy(`${base}/stage/mtu`, JSON.stringify({ mtu: 1501 }))).status).toBe(400);
+    expect((await sendThroughProxy(`${base}/stage/mtu-probe`, JSON.stringify({ payload: 1473 }))).status).toBe(400);
+    expect((await sendThroughProxy(`${base}/stage/mtu`, `{"mtu":1400${" ".repeat(5000)}}`)).status).toBe(413);
+    expect(active.commands).toEqual([]);
+  });
+
+  it("宣言された置き場の下のファイルは、本番の振り分けを通って読める", async () => {
+    process.env.STAGE_CACHE_DIR = cacheRoot;
+    const result = await sendThroughProxy(`${base}/stage/cache-file`, JSON.stringify({ path: "VPN/serverlist.json" }));
+    expect(result.status).toBe(200);
+    expect(result.body.toString("utf8")).toBe('{"LogicalServers":[]}');
+  });
+
+  it("キャッシュ応答の途中で API 側が切断したら、ランナー側の接続も閉じて残らない", async () => {
+    process.env.STAGE_CACHE_DIR = cacheRoot;
+    await abortAfterFirstChunk(`${base}/stage/cache-file`, JSON.stringify({ path: "VPN/large.json" }));
+    // ランナー側の読み取り（応答の書き込み）が、切断の後に終わって後始末されることを確かめる。残れば、ソケットと読み取りが残っている。
+    const deadline = Date.now() + 3000;
+    while (activeCacheStreams() > 0) {
+      if (Date.now() > deadline) throw new Error("runner-side cache stream was not released after the client disconnected");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  });
+
+  it("読み取り中にファイルが縮むと、ランナーが応答を中止し、API 側の応答も途中で閉じられる", async () => {
+    process.env.STAGE_CACHE_DIR = cacheRoot;
+    const shrinking = join(cacheRoot, "VPN", "shrink.json");
+    writeFileSync(shrinking, Buffer.alloc(4 * 1024 * 1024, 0x62));
+    const outcome = await fetchThroughProxy(`${base}/stage/cache-file`, JSON.stringify({ path: "VPN/shrink.json" }), () => truncateSync(shrinking, 0));
+    expect(["aborted", "error"]).toContain(outcome.kind);
+  });
+
+  it("正常な 192 KiB の応答は、最後まで届き、本文が一致する", async () => {
+    process.env.STAGE_CACHE_DIR = cacheRoot;
+    const content = Buffer.alloc(192 * 1024);
+    for (let index = 0; index < content.length; index++) content[index] = index % 251;
+    writeFileSync(join(cacheRoot, "VPN", "normal.json"), content);
+    const outcome = await fetchThroughProxy(`${base}/stage/cache-file`, JSON.stringify({ path: "VPN/normal.json" }));
+    expect(outcome.kind).toBe("end");
+    if (outcome.kind === "end") expect(outcome.body.equals(content)).toBe(true);
+  });
+
+  it("置き場の外のパスは 400 で拒否され、宣言がなければ 404 になる", async () => {
+    process.env.STAGE_CACHE_DIR = cacheRoot;
+    expect((await sendThroughProxy(`${base}/stage/cache-file`, JSON.stringify({ path: "../secret" }))).status).toBe(400);
+    delete process.env.STAGE_CACHE_DIR;
+    expect((await sendThroughProxy(`${base}/stage/cache-file`, JSON.stringify({ path: "VPN/serverlist.json" }))).status).toBe(404);
   });
 });

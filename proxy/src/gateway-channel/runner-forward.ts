@@ -46,16 +46,36 @@ export function matchRunnerPath(url: string | undefined): RunnerTarget | undefin
 export function forwardToRunner(vendorId: string, runnerPath: string, req: IncomingMessage, res: ServerResponse, slot?: string): void {
   const socketName = slot === undefined ? `runner-${vendorId}.sock` : `runner-${vendorId}-${slot}.sock`;
   const socketPath = join(socketDir(), socketName);
+  let runnerResponse: IncomingMessage | undefined;
+  let clientGone = false;
   const forwardedReq = httpRequest({ socketPath, path: runnerPath, method: req.method, headers: req.headers }, (runnerRes) => {
+    runnerResponse = runnerRes;
     res.writeHead(runnerRes.statusCode ?? 502, runnerRes.headers);
     runnerRes.pipe(res);
+    // ランナーの応答が完了する前に途切れたら（ランナーが途中で中止した）、API 側の応答も閉じて、途中で終わったことを伝える。
+    // 正常に完了した応答（complete）には何もしない。Content-Length つきの応答を途中で閉じれば、API 側は不完全だと判別できる。
+    const onRunnerIncomplete = (): void => {
+      if (!runnerRes.complete) res.destroy();
+    };
+    runnerRes.once("aborted", onRunnerIncomplete);
+    runnerRes.once("error", onRunnerIncomplete);
+    runnerRes.once("close", onRunnerIncomplete);
   });
   forwardedReq.on("error", () => {
+    if (clientGone) return;
     if (!res.headersSent) {
       sendJson(res, 502, { error: "runner_unavailable" });
     } else {
       res.destroy();
     }
+  });
+  // API 側の応答が終わる前に閉じられたら（途中切断）、ランナーへの要求と応答を破棄し、ランナー側のソケットとバッファを解放する。
+  // 応答が完了した後の close は何もしない（ランナーの応答はすでに終わっている）。
+  res.on("close", () => {
+    if (res.writableFinished) return;
+    clientGone = true;
+    runnerResponse?.destroy();
+    forwardedReq.destroy();
   });
   req.pipe(forwardedReq);
 }
