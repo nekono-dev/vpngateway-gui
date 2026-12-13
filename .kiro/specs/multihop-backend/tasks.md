@@ -81,7 +81,7 @@
   - _Boundary: SlotRequest_
   - _Requirements: 1.2, 8.1_
 
-- [ ] 2.6 (P) 段コンテナの経路と中継規則、ホストの経路表の内容を作る
+- [x] 2.6 (P) 段コンテナの経路と中継規則、ホストの経路表の内容を作る
   - 段の位置（段 1、中段、出口、段数 1 の出口）ごとの既定の経路と規則を作る。転送は既定で拒否し、トンネルがあるときだけ、決めた向きの通信の中継、NAT、TCP の大きさの調整を許可する
   - ホストの経路表の内容（LAN の通信と DNS 中継を出口へ送る。予備に到達不可を置く）を作る
   - 流用: `multihop-rules.ts` の値の検査と試験の形（中身は置き換える。古いファイルは 2.11 で消す）
@@ -433,3 +433,4 @@
 - 2.5: API の依頼は `SlotRequest.place`（ensure。placement・restart は任意）と `remove`。応答は `{requestId, ok, error?}`。`ok:false` は error の有無によらず failed。待ちは 180 秒で、期限以降に始めた読み取りで応答が見えなければ timeout とし、期限をまたいだ読み取りで見えた応答は採用する（公開時刻は比べない。設計に「期限後の応答の拒否」はない）。DeviceRegistry は role（exit|hop）を持ち、変更を拒否する。役割と位置の対応（出口は段数の最後、入口はそれより前）は API と常駐処理の両方で検査する。
 - 2.5 と 5.1 の境界: 常駐処理は placement の形式検査と restart の実行、段数 1 の出口の配置だけを行い、段数 2 以上は `multi-stage placement is not supported yet` で拒否する。段の間の網（網名・/28 の割り方・eth1 の付け外し・IP の固定 .2/.3）は 5.1 で実装する。メモは `notes-5-1-worker-network-draft.md`。段数の上限は設けない（桁数の上限 9 桁だけ）。位置・段数の数値表記は、jq が採用した値の `tojson` で検査する（jq 1.7 で確認。jq 1.6 では未確認）。
 - 2.5 の受け入れ済みの限界（利用者が承認）: ① 注入時計が止まったままだと、応答がない場合にポーリングが終わらない（本番は `performance.now` の単調時計で、止まらない）。② 期限後に公開され最終読み取りで見えなかった応答は timeout になる。③ DeviceRegistry に volume・runnerSlot・runnerImage・runnerNetwork・dataPath が残っている（識別の項目だけにする整理は後続）。
+- 2.6: 規則の生成は `proxy/src/network/chain-rules.ts`（入力検査は `checkStageInput`/`checkHostInput` の 2 か所だけ）。段コンテナの網の名前（eth0/eth1）は位置から決め、トンネル名は文字列で eth0/eth1 以外に限る。戻りは `ct state established` のみ。ホストの出口の表は 200、優先度は 200〜203（除外ドメイン用の表 100・優先度 100 と衝突しない）。main 表を引く規則はすべて `suppress_prefixlength 0` を付け、DNS 中継は LAN 宛てに限る。nft/ip の実構文は未確認で、実機確認は 5.x。旧 multihop-rules.ts/stage-rules.ts は 2.11 で削除する。
