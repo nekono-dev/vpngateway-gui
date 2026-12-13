@@ -7,6 +7,7 @@ import type { DnsRelayController } from "../dns-relay/dns-relay-controller.js";
 import type { ExplicitProxyController } from "../explicit-proxy/explicit-proxy-controller.js";
 import type { GatewayController } from "../network/gateway-controller.js";
 import type { GatewayGuard } from "../network/gateway-guard.js";
+import type { ChainApplyResult, ChainGateway } from "../network/chain-gateway.js";
 import { parseSettingsRequest, toDnsRelaySettings, toGatewayDnsSettings } from "../settings-request.js";
 import type { SettingsRequestQueue } from "../settings-request-queue.js";
 
@@ -20,6 +21,8 @@ export interface GatewayRequestHandlerDependencies {
   lanCidr: string | undefined;
   dnsRelayPort: number;
   logAuditEvent?: (event: Record<string, unknown>) => void;
+  // 経路の内容に実物を合わせる（PUT /net/chain）。省略時はこのルートを持たない（残りのルートへ回す）。
+  chainGateway?: Pick<ChainGateway, "apply">;
 }
 
 type FallbackHandler = (req: IncomingMessage, res: ServerResponse) => void;
@@ -90,7 +93,26 @@ export function createGatewayRequestHandler(
     sendJson(res, 200, { succeeded: outcome.succeeded, applied: outcome.applied });
   }
 
+  // 経路の内容を実物へ合わせる。本文の検査と処理は ChainGateway が行い、ここは読み取りと応答だけを担う。
+  async function handleChain(req: IncomingMessage, res: ServerResponse, chainGateway: Pick<ChainGateway, "apply">): Promise<void> {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(await readRequestBody(req));
+    } catch {
+      if (res.destroyed) return;
+      sendJson(res, 400, { error: "invalid_json" });
+      return;
+    }
+    const result: ChainApplyResult = await chainGateway.apply(parsed);
+    sendJson(res, result.status, result.body);
+  }
+
   return (req, res) => {
+    if (req.method === "PUT" && req.url === "/net/chain" && dependencies.chainGateway !== undefined) {
+      const chainGateway = dependencies.chainGateway;
+      handleChain(req, res, chainGateway).catch(() => sendJson(res, 500, { error: "internal_error" }));
+      return;
+    }
     if (req.method === "GET" && req.url === "/net/status") {
       sendJson(res, 200, {
         transparentGateway: dependencies.gatewayController.getStatus(),

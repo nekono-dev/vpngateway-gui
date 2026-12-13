@@ -11,11 +11,14 @@ const STAGE_TABLE = "vpngw_stage";
 export const HOST_EXIT_TABLE = 200;
 // ホストのルールの優先度。除外ドメイン用のルール（優先度 100、fwmark で先に評価される）より後ろに置く。
 // LAN と DNS 中継で、LAN 宛て（または main 表の既定以外）を先に引き、次に出口の表を引く。
-const HOST_RULE_PRIORITY = { lanMain: 200, lanExit: 201, dnsLan: 202, dnsExit: 203 } as const;
+export const HOST_RULE_PRIORITY = { lanMain: 200, lanExit: 201, dnsLan: 202, dnsExit: 203 } as const;
 // 出口が使えないときに返す到達不可の経路の大きさ（出口の既定経路より大きくする）。
-const HOST_UNREACHABLE_METRIC = 1000;
-// 段数の上限は桁数（9 桁）だけで決める。
-const MAX_STAGE_COUNT = 999999999;
+export const HOST_UNREACHABLE_METRIC = 1000;
+// LAN と DNS 中継の規則の優先度の一覧（ホストの経路表の規則を、この優先度で識別する）。
+export const HOST_RULE_PRIORITIES: readonly number[] = Object.values(HOST_RULE_PRIORITY);
+// 段数の上限。段の間の網は 10.213.0.0/16 を /28 に分けたもの（設計の「段数ごとの網のつなぎ方」）で、4096 本ある。
+// 段数 n の経路には段の間の網が n−1 本要るため、n ≤ 4097。
+export const MAX_STAGE_COUNT = 4097;
 
 // Linux のインターフェース名（先頭は英数字、全体で 15 文字以内）。nft・ip の引数へ埋め込むため、この形式だけを通す。
 const INTERFACE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,14}$/;
@@ -69,20 +72,20 @@ function requireString(value: unknown, label: string): string {
   return value;
 }
 
-function requireInterface(value: unknown): string {
+export function requireInterface(value: unknown): string {
   const name = requireString(value, "interface name");
   if (!INTERFACE_NAME.test(name)) throw new Error(`invalid interface name: ${JSON.stringify(name)}`);
   return name;
 }
 
 // 段コンテナの網（外側と内側）の名前は、トンネルには使わせない。
-function requireTunnel(value: unknown): string {
+export function requireTunnel(value: unknown): string {
   const name = requireInterface(value);
   if (name === OUTER_IFACE || name === INNER_IFACE) throw new Error(`tunnel interface must not be a network interface: ${name}`);
   return name;
 }
 
-function requireAddress(value: unknown): string {
+export function requireAddress(value: unknown): string {
   const address = requireString(value, "IPv4 address");
   if (!IPV4_ADDRESS.test(address)) throw new Error(`invalid IPv4 address: ${JSON.stringify(address)}`);
   if (address.split(".").some((octet) => Number(octet) > 255)) throw new Error(`invalid IPv4 address: ${address}`);
@@ -208,4 +211,15 @@ export function buildHostRules(input: HostRulesInput): HostRules {
       `ip rule add from ${hostSide} lookup ${table} priority ${HOST_RULE_PRIORITY.dnsExit}`,
     ],
   };
+}
+
+/**
+ * 目的: buildHostRules が入れた LAN と DNS 中継の規則と出口の表の内容を外す ip コマンドの列を生成する（LAN の経路を外すとき）。
+ * 入力: なし（固定の優先度と表の番号から決まる）。
+ * 出力: 規則の削除（4 つの優先度）と、出口の表の消去。存在しない規則の削除は失敗するため、呼び出し側は現在の状態を読み、
+ *      消えたことを読み直して確かめる。main 表の既定経路は変えない。
+ * 例: buildHostRemoval()[0] // => "ip rule del priority 200"
+ */
+export function buildHostRemoval(): string[] {
+  return [...Object.values(HOST_RULE_PRIORITY).map((priority) => `ip rule del priority ${priority}`), `ip route flush table ${HOST_EXIT_TABLE}`];
 }

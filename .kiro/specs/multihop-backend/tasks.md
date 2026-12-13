@@ -113,7 +113,7 @@
   - _Boundary: GatewayController_
   - _Requirements: 4.1, 4.7, 6.1_
 
-- [ ] 2.10 経路の内容を受け取り、段コンテナとホストの実際の状態を合わせる操作を proxy に作る
+- [x] 2.10 経路の内容を受け取り、段コンテナとホストの実際の状態を合わせる操作を proxy に作る
   - 段の一覧と段数と通信の扱いを受け取り、段コンテナの経路と規則、LAN の経路の順で適用する。外すときは LAN の経路を先に外す。住所は実物から読む。失敗したら遮断にして失敗を返す
   - 段がない内容（切断中、切断後の遮断中）も受け付けて適用する
   - 流用: `gateway-controller.ts` の再構成、`policy-routing.ts`
@@ -439,3 +439,5 @@
 - 2.8: 段コンテナの `POST /stage/mtu-probe`（`{payload}` 1252〜1472、宛先は暫定の定数 `1.1.1.1`。design の Q1 に合わせて変える）、`/stage/mtu`（`{mtu}` 1280〜1500、検出したトンネルだけ）、`/stage/cache-file`（`{path}` 相対パス。置き場は環境変数 `STAGE_CACHE_DIR`、上限 4 MiB、置き場の外・記号リンクの脱出・通常ファイル以外は 404）。入力検査は `exec/stage-input.ts` の 1 か所、本文は 4 KiB 上限の `exec/stage-body.ts`。常駐処理は `cacheDir` を宣言した提供元にだけ `--env STAGE_CACHE_DIR` を渡す（既存の段コンテナは設定の印が変わり 1 度作り直される。保存領域は残る）。ping は同時 1 件、MTU 設定と規則適用の待機は 4 件までで、超えたら 429（API 側の再試行は 2.10 で扱う）。proxy の転送は、API 側・ランナー側のどちらかが応答の途中で閉じたら、もう一方も閉じる。
 - 2.8 の確認が残る点（5.x の実機）: 一覧キャッシュの実際の大きさ（上限 4 MiB で足りるか）、非 root での ping と ip の権限（sudoers）、キャッシュ置き場をランナーのユーザーが読めること。`slot-worker.sh` の `cacheDir` の形式は API の schema より厳しい（空白などを含む宣言は常駐処理が拒否する）。
 - 2.9: ホストの `inet vpngwgui` の出口 bridge の形は `buildGatewayRuleset` の `exitBridge: {mode: "open"|"blocked", bridgeIface}` で足した（`ruleset.ts`）。open は LAN→出口の網の NAT・許可と `ct state established` の戻りだけで、出口の網から入る破棄は置かない。blocked は出口への規則を置かず Kill Switch を強制する（Kill Switch 有効と同じ文字列）。off は従来と同一の出力。出口の網の名前が LAN・WAN と同じなら拒否し、`vpnIface` と `transparentGateway: false` の併用も拒否する。監査（`rule-audit.ts`）は、出口の指定があるとき forward と postrouting を生成関数の出力と順序を含めて完全一致で照合する（迂回の印の行だけ、チェーンごとの正確な行で除外）。旧形式 `multihop-rules.ts` の `buildExitGatewayRules` は未変更。2.10 の配線では、`gateway-controller.ts` が出口管理のとき `transparentGateway: false` を渡している点を直す必要がある（出口の形では例外になる）。Kill Switch 監査（`killSwitchOnly` の分岐）の対象の扱いも 2.10 で決める。実機の nft の表記は 5.x で確認する。
+- 2.10: `PUT /net/chain` の本体は `proxy/src/network/chain-gateway.ts`（段のクライアントは `stage-client.ts`、`gateway-routes.ts` に任意依存 `chainGateway` で配線。`server.ts` への組み込みは未実施）。外部操作の結果は「確認済み／未確認」で扱い、未確認の後は読み取りを含め `ip` を起動しない。経路を変える前に nft を遮断にし、全段とホスト経路が揃ってから最後に開く。失敗・期限切れ・未確認のときは、nft の遮断の完了を待ってから LAN の撤去を行い、遮断と撤去の両方を確認できたときだけ `blocked: true` を返す（例外は投げない）。`off`/`blocked` は、LAN の経路が残っていなければ中間の遮断を挟まず、状態が揃っていれば nft にも ip にも触れない。段数の上限は 4097、要求全体の期限は 15 秒（最悪 28 秒で API の待ち 30 秒に収まる見積もり）。`gateway-controller.ts` は `setExitBridge` を追加（出口の形があるとき透過ゲートウェイを強制）。
+- 2.10 の受け入れ済みの限界: ① 最後のレビュー（4 回目）は、codex が利用上限で使えず、会話の中で自分が行った（指摘 1〜4 の解消と、遮断の順序・冪等・未確認の扱いを読んで確認）。② 規則を優先度で全消去する `wipePriority` は、自分の優先度（200〜203）以外の優先度を許さない確認がない。表 200 を参照する別の持ち主の規則が、別の優先度にあって曖昧な削除になるときだけ起きる（通常は起きない）。2.11 のあとの整理か 5.x で、優先度の限定を足す。③ 実機の `ip rule del` の照合、`ip` の表記、sudo 配下のプロセスグループ、期限の数値は 5.x で確認する。④ 段コンテナ側の適用の記録はプロセス内だけで、再起動後は 1 回送り直す。⑤ `PUT /net/chain` の本文に上限のバイト数がない（共有部品）。⑥ API 側 `proxy-client.ts` の `applyStageRules` は旧形式のまま（API 側のタスクで直す）。

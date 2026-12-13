@@ -83,6 +83,9 @@ async function checkGatewayRules(deps: GatewayCheckDependencies, killSwitchOnly:
     vpnIface: state.vpnIface,
     killSwitch: state.settings.killSwitch,
     ipForwardEnabled: deps.ipForwardEnabled(),
+    // 出口の形を設定しているときは、Kill Switch の監査も同じ形で照合する（出口の形は、LAN から実回線へ抜ける許可を持たないため、
+    // Kill Switch の監査の期待する形と矛盾しない。出口の形を無視すると、正しく適用された規則が不合格になる）。
+    exitBridge: state.exitBridge,
   };
   const chains = await deps.listTable();
   return killSwitchOnly ? auditKillSwitchRules(chains, input) : auditGatewayRules(chains, input);

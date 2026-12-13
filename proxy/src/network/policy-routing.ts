@@ -1,8 +1,13 @@
 // 責務: ドメイン迂回のポリシールーティング（`ip rule`・ルーティングテーブル100）を管理する。fwmarkが付いた通信を、
 // VPNトンネルではなく実回線（LAN側インターフェースのデフォルトゲートウェイ）へ向ける
 
-import { spawn } from "node:child_process";
 import { isValidInterfaceName } from "../lib/interface-name.js";
+import {
+  isStageCommandUnconfirmed,
+  runStageCommand,
+  StageCommandTimeoutError,
+  StageCommandUnconfirmedError,
+} from "../exec/stage-shared.js";
 import { BYPASS_FWMARK, BYPASS_ROUTE_TABLE } from "./ruleset.js";
 
 const IP_BIN = process.env.IP_BIN ?? "ip";
@@ -13,22 +18,42 @@ export const BYPASS_RULE_PRIORITY = 100;
 export interface IpCommandResult {
   exitCode: number;
   stdout: string;
+  // 終了コードが非 0 のときの標準エラー（表が無い、などの判定に使う）。
+  stderr?: string;
+  // 停止を確認できなかった（この結果を成功として扱わず、後続の変更へ進まない）。
+  unconfirmed?: boolean;
 }
 
-// `ip`コマンドの実行（テストで差し替える境界）。changesRouting=trueの場合はsudoを付ける。
-export type IpRunner = (args: readonly string[], changesRouting: boolean) => Promise<IpCommandResult>;
+// `ip`コマンドの実行（テストで差し替える境界）。changesRouting=trueの場合はsudoを付ける。timeoutMsを超えたら、プロセスグループごと止める。
+export type IpRunner = (args: readonly string[], changesRouting: boolean, timeoutMs?: number) => Promise<IpCommandResult>;
 
-function runIpCommand(args: readonly string[], changesRouting: boolean): Promise<IpCommandResult> {
-  return new Promise((resolve) => {
-    const [command, commandArgs] = changesRouting ? [SUDO_BIN, [IP_BIN, ...args]] : [IP_BIN, [...args]];
-    const child = spawn(command, commandArgs, { stdio: ["ignore", "pipe", "ignore"] });
-    let stdout = "";
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString("utf8");
-    });
-    child.on("error", () => resolve({ exitCode: -1, stdout }));
-    child.on("exit", (code) => resolve({ exitCode: code ?? -1, stdout }));
-  });
+/**
+ * 目的: ipコマンド（sudo経由を含む）を実行する。実行は段コンテナと同じ共有の仕組み（stage-shared の runStageCommand）に任せる:
+ *      専用のプロセスグループで起動し、期限切れは SIGTERM → 猶予 → SIGKILL で止め、グループの消滅を確認してから結果を返す。
+ *      sudo の配下もグループに入るため、特権側の ip も止まる。
+ * 入力: args(ipの引数), changesRouting(sudoを付けるか), timeoutMs(期限のミリ秒。省略時は共有の既定値)。
+ * 出力: 終了コード。期限切れ・起動失敗は -1、標準エラーは終了コード非 0 のときの stderr。
+ *      消滅を確認できなければ unconfirmed を真にする（以後の起動も、確認できるまで行わない）。
+ */
+export function runIpCommand(args: readonly string[], changesRouting: boolean, timeoutMs?: number): Promise<IpCommandResult> {
+  // 未確認の停止が残るあいだは、読み取りも含めて起動しない（確認できないまま後続の変更へ進まない）。
+  if (isStageCommandUnconfirmed()) return Promise.resolve({ exitCode: -1, stdout: "", stderr: "", unconfirmed: true });
+  const [command, commandArgs] = changesRouting ? [SUDO_BIN, [IP_BIN, ...args]] : [IP_BIN, [...args]];
+  const run = timeoutMs === undefined ? runStageCommand(command, commandArgs) : runStageCommand(command, commandArgs, timeoutMs);
+  return run.then(
+    (stdout): IpCommandResult => ({ exitCode: 0, stdout }),
+    (error: unknown): IpCommandResult => {
+      if (error instanceof StageCommandUnconfirmedError) return { exitCode: -1, stdout: "", stderr: "", unconfirmed: true };
+      if (error instanceof StageCommandTimeoutError) return { exitCode: -1, stdout: error.stdout, stderr: "" };
+      const code = (error as { code?: unknown }).code;
+      const stderr = (error as { stderr?: unknown }).stderr;
+      return {
+        exitCode: typeof code === "number" ? code : -1,
+        stdout: "",
+        stderr: typeof stderr === "string" ? stderr : "",
+      };
+    },
+  );
 }
 
 /**
