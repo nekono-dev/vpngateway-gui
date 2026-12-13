@@ -29,3 +29,4 @@ e2e/artifacts/
 
 # hosted E2E の証明書・秘密鍵の作業場所（実行ごとに作り直す。git の対象外）
 e2e/hosted/.work/
+.worktree/

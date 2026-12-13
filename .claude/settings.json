@@ -1,4 +1,18 @@
 {
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v node >/dev/null 2>&1 || { echo \"node not found: bmw hook disabled\" >&2; exit 2; }; node \"$(git rev-parse --show-toplevel)/.branch-manage-workflow/bmw.mjs\" hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
   "enabledPlugins": {
     "password-form-repair@nekono-dev": true
   },
@@ -9,5 +23,10 @@
         "repo": "nekono-dev/claude-plugins"
       }
     }
+  },
+  "permissions": {
+    "allow": [
+      "Bash(node .branch-manage-workflow/bmw.mjs finish:*)"
+    ]
   }
 }
