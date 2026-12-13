@@ -5,10 +5,12 @@ hp_slot_worker_unit_name=${hp_slot_worker_unit_name:-vpngwgui-slot-worker.servic
 # shellcheck disable=SC2154
 
 hp_slot_worker_unit_content() {
-  printf '[Unit]\nDescription=VPN Gateway GUI slot request worker\nAfter=docker.service\nRequires=docker.service\n\n[Service]\nType=simple\nExecStart=/bin/sh %s/host-preparation/slot-worker.sh\nRestart=always\nRestartSec=2\n\n[Install]\nWantedBy=multi-user.target\n' "$script_dir"
+  # 準備（ExecStartPre、--prepare）は Docker の起動後に、起動のたびに一度だけ走る。ExecStart（--run）は巡回だけ行う。
+  printf '[Unit]\nDescription=VPN Gateway GUI slot request worker\nAfter=docker.service\nRequires=docker.service\n\n[Service]\nType=simple\nExecStartPre=/bin/sh %s/host-preparation/slot-worker.sh --prepare\nExecStart=/bin/sh %s/host-preparation/slot-worker.sh --run\nRestart=always\nRestartSec=2\n\n[Install]\nWantedBy=multi-user.target\n' "$script_dir" "$script_dir"
 }
 
 hp_apply_slot_worker() {
+  # 規則と依頼の置き場の準備は、この関数では直接行わない。unit の ExecStartPre が、Docker の起動後に行う。
   temporary="${hp_slot_worker_unit_path}.tmp.$$"
   mkdir -p "${hp_slot_worker_unit_path%/*}" || return 1
   (umask 022; hp_slot_worker_unit_content > "$temporary") || return 1
@@ -16,7 +18,8 @@ hp_apply_slot_worker() {
     rm -f "$temporary"
     return 1
   fi
-  systemctl daemon-reload && systemctl enable --now "$hp_slot_worker_unit_name"
+  # restart は、停止中なら起動、稼働中なら作り直しになり、どちらでも ExecStartPre（準備）が必ず一度走る。
+  systemctl daemon-reload && systemctl enable "$hp_slot_worker_unit_name" && systemctl restart "$hp_slot_worker_unit_name"
 }
 
 hp_remove_slot_worker() {

@@ -66,7 +66,7 @@
   - _Boundary: SlotWorker_
   - _Requirements: 1.2, 7.1, 8.1_
 
-- [ ] 2.4 常駐処理で、経路に依存しない固定の転送規則と、起動時の準備を行う
+- [x] 2.4 常駐処理で、経路に依存しない固定の転送規則と、起動時の準備を行う
   - 設計の固定の規則 4 行を、決めた順で `DOCKER-USER` に入れる（起動のたびと配置のたび。重複させない）
   - 起動時に依頼の置き場の所有者を整え、API のユーザーが書けるようにする。Docker の起動後に動くようにする
   - 流用: `slot-worker-service.sh` の常駐登録の配置と撤去
@@ -428,3 +428,5 @@
 - 2.3: 依頼は `{requestId, action, deviceId, provider, role, mac}`、応答は `{requestId, ok, error?}`。役割は登録（devices.json）が決め、依頼の role が違えば拒否する。そのため 2.5 では、api 側の依頼の書き手（`slot-request.ts`）と応答の読み手を新しい形に直し、デバイス登録に role を入れる。段の配置（eth1）と再起動の依頼キーは 2.5 以降で足す（今は拒否される）。DNS は環境変数 `SLOT_DNS`（既定 1.1.1.1）で、ホスト準備の設定値への接続は 4.2 で行う。
 - 2.3 の受け入れ済みの限界（利用者が承認。API が侵害された場合でも自己妨害に限る）: ① 応答ファイルに NUL バイトが混ざると、`response_is_valid` が変数経由で読むため NUL が落ち、不正な応答を有効と判定し得る（直すなら応答を変数に入れず jq へ直接渡す）。② 依頼の件数上限、`processed` の掃除、docker 呼び出しの timeout はない。③ 依頼パスの差し替えの瞬間の競合は、試験で決定的に注入できない（記述子と device:inode の一致で緩和）。④ deviceId のハッシュの算出方法が設計に無く、形（11 桁の小文字 16 進）だけを検査する。
 - 試験の実行には時間がかかる（slot-worker.test.sh は 1 回 60〜100 秒）。`TMPDIR` はプロジェクト内の `.cc-sdd-bootstrap/tmp` に向けて実行する。
+- 2.4: 固定の規則 4 行は `DOCKER-USER` を `iptables-restore --noflush` の 1 回の置き換えで入れる（利用者の規則は 4 行の後ろに残す）。準備は unit の `ExecStartPre=--prepare`（Docker の起動後に 1 回）、巡回は `ExecStart=--run`。配置は `enable` の後に `restart`（稼働中の再配置でも準備を通す）。LAN 名の検査は `common.sh` の `hp_lan_iface_valid` を前提検査と共有する。実機の iptables（nft 版を含む）の一覧の形式と `iptables-restore` の原子性は、5.x の実機で確かめる。固定の規則の撤去は 4.2、`flock` を必要コマンドの一覧に足すのも 4.2 で行う。
+- 2.4 の受け入れ済みの限界: `iptables -S` の読み取りと `iptables-restore` の間に第三者が `DOCKER-USER` を更新すると、その更新が失われる（同時編集の排他は範囲外）。配置の再起動は、処理中の依頼を中断するが、処理は冪等。

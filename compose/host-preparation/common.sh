@@ -24,6 +24,11 @@ hp_os_supported() {
   esac
 }
 
+# LAN_IFACE の名前が、nft・iptables の引数として安全な形か（英数・._-、先頭は - 以外、15 文字以内）。事前検査と常駐処理で共有する。
+hp_lan_iface_valid() {
+  printf '%s\n' "$1" | grep -Eq '^[A-Za-z0-9._][A-Za-z0-9._-]{0,14}$'
+}
+
 hp_read_lan_iface() {
   env_file=$1/.env
   [ -f "$env_file" ] || return 1
@@ -67,7 +72,7 @@ hp_check_prerequisites() {
     hp_default_route_candidate
     printf '%s\n' 'NG: repository root の .env に LAN_IFACE を一つ設定してください' >&2
     failed=1
-  elif ! printf '%s' "$iface" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+  elif ! hp_lan_iface_valid "$iface"; then
     printf '%s\n' 'NG: LAN_IFACE に使用できない文字が含まれています' >&2
     failed=1
   elif ! ip link show dev "$iface" >/dev/null 2>&1; then

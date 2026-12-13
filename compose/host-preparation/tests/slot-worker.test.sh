@@ -125,6 +125,32 @@ if [ -f "$DOCKER_STATE/stat-fail" ]; then exit 1; fi
 exec "$REAL_STAT" "$@"
 MOCK
 chmod +x "$temporary/bin/stat"
+# 起動時の固定の規則（iptables）と依頼の置き場の所有者（chown）は、実機に触れないよう偽のコマンドにする。
+# 規則は無い状態として答え、変更は成功させる（規則の中身は slot-worker-host.test.sh で確かめる）。
+cat > "$temporary/bin/iptables" <<'MOCK'
+#!/bin/sh
+case "$*" in
+  *-C*) exit 1 ;;
+esac
+exit 0
+MOCK
+cat > "$temporary/bin/chown" <<'MOCK'
+#!/bin/sh
+exit 0
+MOCK
+# 規則の置き換え（iptables-restore）も偽にする。入力を読み捨てて成功させる。
+cat > "$temporary/bin/iptables-restore" <<'MOCK'
+#!/bin/sh
+cat > /dev/null
+exit 0
+MOCK
+chmod +x "$temporary/bin/iptables" "$temporary/bin/chown" "$temporary/bin/iptables-restore"
+# 準備の排他ロックも試験用の場所に置く（既定の /run には触れない）。
+SLOT_LOCK_FILE="$temporary/slot-worker.lock"
+export SLOT_LOCK_FILE
+# LAN_IFACE は .env から読むため、試験用の .env を置く（実際のリポジトリの .env には触れない）。
+mkdir -p "$temporary/env"
+printf 'LAN_IFACE=lan0\n' > "$temporary/env/.env"
 
 # 試験用の宣言。実在のベンダー名は、ベンダー中立性の検査の対象になるため使わない。
 cat > "$temporary/vendors/alpha/profile.json" <<'JSON'
@@ -159,7 +185,7 @@ cat > "$temporary/registry.json" <<JSON
 ]
 JSON
 
-export SLOT_REQUEST_DIR="$temporary/requests" SLOT_RESPONSE_DIR="$temporary/responses" DEVICE_REGISTRY_FILE="$temporary/registry.json" SLOT_PROCESSED_DIR="$temporary/processed" SLOT_VENDORS_DIR="$temporary/vendors" SLOT_RESOLV_DIR="$temporary/resolv" SLOT_DNS=1.1.1.1
+export SLOT_REQUEST_DIR="$temporary/requests" SLOT_RESPONSE_DIR="$temporary/responses" DEVICE_REGISTRY_FILE="$temporary/registry.json" SLOT_PROCESSED_DIR="$temporary/processed" SLOT_VENDORS_DIR="$temporary/vendors" SLOT_RESOLV_DIR="$temporary/resolv" SLOT_DNS=1.1.1.1 SLOT_ENV_ROOT="$temporary/env"
 export PATH="$temporary/bin:$PATH"
 start_worker() {
   sh "$root/compose/host-preparation/slot-worker.sh" &
