@@ -68,6 +68,11 @@ case "$1 $2" in
       *'{{.Id}}'*) printf 'cid-%s\n' "$name" ;;
       *) exit 1 ;;
     esac ;;
+  "restart "*)
+    if [ -f "$DOCKER_STATE/restart-fail" ]; then printf '%s\n' 'restart failed' >&2; exit 1; fi
+    if [ ! -f "$DOCKER_STATE/container-$2" ]; then printf '%s\n' "Error: No such container: $2" >&2; exit 1; fi
+    : > "$DOCKER_STATE/running-$2"
+    exit 0 ;;
   "rm -f")
     if [ ! -f "$DOCKER_STATE/container-$3" ]; then printf '%s\n' "Error: No such container: $3" >&2; exit 1; fi
     rm -f "$DOCKER_STATE/container-$3" "$DOCKER_STATE/running-$3" "$DOCKER_STATE/cnet-$3"
@@ -172,6 +177,8 @@ CRASH=4d5e6f7a8b9
 NOPROF=5e6f7a8b9c0
 BROKEN=6f7a8b9c0d1
 CRASH2=7a8b9c0d1e2
+CHAIN_1=9a0b1c2d3e4
+EXIT_C=6d3e4f5a6b7
 cat > "$temporary/registry.json" <<JSON
 [
   {"deviceId":"$EXIT_A","provider":"alpha","role":"exit","mac":"02:00:00:00:00:01","loginState":"unknown"},
@@ -181,7 +188,9 @@ cat > "$temporary/registry.json" <<JSON
   {"deviceId":"$CRASH","provider":"alpha","role":"hop","mac":"02:00:00:00:00:05","loginState":"unknown"},
   {"deviceId":"$NOPROF","provider":"nosuch","role":"exit","mac":"02:00:00:00:00:06","loginState":"unknown"},
   {"deviceId":"$BROKEN","provider":"broken","role":"exit","mac":"02:00:00:00:00:07","loginState":"unknown"},
-  {"deviceId":"$CRASH2","provider":"alpha","role":"hop","mac":"02:00:00:00:00:08","loginState":"unknown"}
+  {"deviceId":"$CRASH2","provider":"alpha","role":"hop","mac":"02:00:00:00:00:08","loginState":"unknown"},
+  {"deviceId":"$CHAIN_1","provider":"alpha","role":"hop","mac":"02:00:00:00:00:21","loginState":"unknown"},
+  {"deviceId":"$EXIT_C","provider":"alpha","role":"exit","mac":"02:00:00:00:00:31","loginState":"unknown"}
 ]
 JSON
 
@@ -443,10 +452,14 @@ submit bad-action "$(request bad-action restart "$EXIT_A" alpha exit 02:00:00:00
 expect_error bad-action 'request format is invalid'
 submit bad-role "$(request bad-role ensure "$EXIT_A" alpha standby 02:00:00:00:00:01)"
 expect_error bad-role 'request format is invalid'
-submit extra-placement "{\"requestId\":\"extra-placement\",\"action\":\"ensure\",\"deviceId\":\"$EXIT_A\",\"provider\":\"alpha\",\"role\":\"exit\",\"mac\":\"02:00:00:00:00:01\",\"placement\":{\"position\":1,\"length\":2}}"
+submit extra-placement "{\"requestId\":\"extra-placement\",\"action\":\"ensure\",\"deviceId\":\"$EXIT_A\",\"provider\":\"alpha\",\"role\":\"exit\",\"mac\":\"02:00:00:00:00:01\",\"placement\":{\"position\":1,\"length\":1,\"extra\":1}}"
 expect_error extra-placement 'request format is invalid'
-submit extra-restart "{\"requestId\":\"extra-restart\",\"action\":\"ensure\",\"deviceId\":\"$EXIT_A\",\"provider\":\"alpha\",\"role\":\"exit\",\"mac\":\"02:00:00:00:00:01\",\"restart\":true}"
-expect_error extra-restart 'request format is invalid'
+submit remove-placement "{\"requestId\":\"remove-placement\",\"action\":\"remove\",\"deviceId\":\"$EXIT_A\",\"provider\":\"alpha\",\"role\":\"exit\",\"mac\":\"02:00:00:00:00:01\",\"placement\":{\"position\":1,\"length\":1}}"
+expect_error remove-placement 'request format is invalid'
+submit remove-restart "{\"requestId\":\"remove-restart\",\"action\":\"remove\",\"deviceId\":\"$EXIT_A\",\"provider\":\"alpha\",\"role\":\"exit\",\"mac\":\"02:00:00:00:00:01\",\"restart\":true}"
+expect_error remove-restart 'request format is invalid'
+submit restart-string "{\"requestId\":\"restart-string\",\"action\":\"ensure\",\"deviceId\":\"$EXIT_A\",\"provider\":\"alpha\",\"role\":\"exit\",\"mac\":\"02:00:00:00:00:01\",\"restart\":\"yes\"}"
+expect_error restart-string 'request format is invalid'
 submit bad-device-upper "$(request bad-device-upper ensure 0A1B2C3D4E5 alpha exit 02:00:00:00:00:01)"
 expect_error bad-device-upper 'request format is invalid'
 submit bad-device-short "$(request bad-device-short ensure abc alpha exit 02:00:00:00:00:01)"
@@ -673,6 +686,99 @@ submit fifo-response-2 "$(request fifo-response-2 ensure "$EXIT_B" beta exit 02:
 submit after-fifo-response "$(request after-fifo-response ensure "$EXIT_B" beta exit 02:00:00:00:00:03)"
 wait_ok_response fifo-response-2
 expect_ok after-fifo-response
+
+# 33. 配置の依頼（段数 1 の出口）と再起動。段数 2 以上・役割の不一致・数の表記は、docker を呼ばずに拒否する
+# 配置の依頼の JSON を作る。引数: requestId deviceId provider role mac position length restart(true|false)
+place_request() {
+  printf '{"requestId":"%s","action":"ensure","deviceId":"%s","provider":"%s","role":"%s","mac":"%s","placement":{"position":%s,"length":%s},"restart":%s}\n' "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8"
+}
+# 待機の依頼（配置なし）の JSON を作る。引数: requestId deviceId provider role mac restart(true|false)
+standby_request() {
+  printf '{"requestId":"%s","action":"ensure","deviceId":"%s","provider":"%s","role":"%s","mac":"%s","restart":%s}\n' "$1" "$2" "$3" "$4" "$5" "$6"
+}
+count_restarts() {
+  grep -c -- "^restart $1\$" "$DOCKER_LOG" || :
+}
+
+# 33a. 段数 1 の出口を配置する: eth0 は外の網だけ。eth1 の接続はしない（段の間の網は 5.1）
+submit place-exit-c "$(place_request place-exit-c "$EXIT_C" alpha exit 02:00:00:00:00:31 1 1 false)"
+expect_ok place-exit-c
+expect_in_run "vpngwgui-slot-$EXIT_C" '--network name=vpngwgui-out,driver-opt=com.docker.network.endpoint.ifname=eth0' '--mac-address 02:00:00:00:00:31'
+refute_log 'network connect'
+refute_log "restart vpngwgui-slot-$EXIT_C"
+
+# 33b. 同じ配置で再起動の指定があれば、作り直さずに 1 回再起動する
+runs_before=$(count_runs "vpngwgui-slot-$EXIT_C")
+restarts_before=$(count_restarts "vpngwgui-slot-$EXIT_C")
+submit restart-exit-c "$(place_request restart-exit-c "$EXIT_C" alpha exit 02:00:00:00:00:31 1 1 true)"
+expect_ok restart-exit-c
+[ "$(count_runs "vpngwgui-slot-$EXIT_C")" -eq "$runs_before" ] || fail "a restart request recreated the container"
+[ "$(count_restarts "vpngwgui-slot-$EXIT_C")" -eq "$((restarts_before + 1))" ] || fail "a restart request did not restart the container once"
+
+# 33c. 待機の依頼でも、再起動の指定は効く。指定がなければ再起動しない
+restarts_before=$(count_restarts "vpngwgui-slot-$EXIT_C")
+submit standby-restart "$(standby_request standby-restart "$EXIT_C" alpha exit 02:00:00:00:00:31 true)"
+expect_ok standby-restart
+[ "$(count_restarts "vpngwgui-slot-$EXIT_C")" -eq "$((restarts_before + 1))" ] || fail "a standby request with restart did not restart"
+restarts_before=$(count_restarts "vpngwgui-slot-$EXIT_C")
+submit standby-no-restart "$(standby_request standby-no-restart "$EXIT_C" alpha exit 02:00:00:00:00:31 false)"
+expect_ok standby-no-restart
+[ "$(count_restarts "vpngwgui-slot-$EXIT_C")" -eq "$restarts_before" ] || fail "a request without restart restarted the container"
+
+# 33d. 再起動が失敗したら、失敗として返す
+: > "$DOCKER_STATE/restart-fail"
+submit restart-fail "$(place_request restart-fail "$EXIT_C" alpha exit 02:00:00:00:00:31 1 1 true)"
+expect_error restart-fail 'slot container could not be restarted'
+rm -f "$DOCKER_STATE/restart-fail"
+
+# 33e. 段数 2 以上、役割と位置の不一致は、docker を呼ばずに拒否する
+before_reject=$(count_log '')
+submit multi-exit-end "$(place_request multi-exit-end "$EXIT_C" alpha exit 02:00:00:00:00:31 3 3 false)"
+expect_error multi-exit-end 'multi-stage placement is not supported yet'
+submit multi-hop "$(place_request multi-hop "$CHAIN_1" alpha hop 02:00:00:00:00:21 1 3 false)"
+expect_error multi-hop 'multi-stage placement is not supported yet'
+submit exit-in-middle "$(place_request exit-in-middle "$EXIT_C" alpha exit 02:00:00:00:00:31 1 2 false)"
+expect_error exit-in-middle 'placement does not match role'
+submit hop-alone "$(place_request hop-alone "$CHAIN_1" alpha hop 02:00:00:00:00:21 1 1 false)"
+expect_error hop-alone 'placement does not match role'
+[ "$(count_log '')" -eq "$before_reject" ] || fail "a rejected placement reached docker"
+
+# 33f. 配置の数は、採用された値の原文が整数の表記（9 桁以内）のときだけ受ける。
+#      1.0・負の数・文字列・0・10 桁以上は、位置と段数のどちらでも docker を呼ばずに拒否する
+before_form=$(count_log '')
+n=0
+for value in '1.0' '-1' '"1"' '0' '99999999999999999999' '1.5'; do
+  for placement in "{\"position\":$value,\"length\":1}" "{\"position\":1,\"length\":$value}"; do
+    n=$((n + 1))
+    submit "form-$n" "{\"requestId\":\"form-$n\",\"action\":\"ensure\",\"deviceId\":\"$EXIT_C\",\"provider\":\"alpha\",\"role\":\"exit\",\"mac\":\"02:00:00:00:00:31\",\"placement\":$placement}"
+    expect_error "form-$n" 'request format is invalid'
+  done
+done
+[ "$(count_log '')" -eq "$before_form" ] || fail "a placement with a non-integer count reached docker"
+
+# 33g. jq が採用した原文で判断する。1e0 と 01 は jq 1.7 で 1 に正規化されるため、整数の表記として受け、シェルへは 1 を渡す
+submit form-exp-one "{\"requestId\":\"form-exp-one\",\"action\":\"ensure\",\"deviceId\":\"$EXIT_C\",\"provider\":\"alpha\",\"role\":\"exit\",\"mac\":\"02:00:00:00:00:31\",\"placement\":{\"position\":1e0,\"length\":1}}"
+expect_ok form-exp-one
+submit form-exp-zero-one "{\"requestId\":\"form-exp-zero-one\",\"action\":\"ensure\",\"deviceId\":\"$EXIT_C\",\"provider\":\"alpha\",\"role\":\"exit\",\"mac\":\"02:00:00:00:00:31\",\"placement\":{\"position\":01,\"length\":1}}"
+expect_ok form-exp-zero-one
+
+# 33h. 重複キーは jq が最後の値を採用するので、採用された値（最後の値）が検査される
+submit dup-last-ok "{\"requestId\":\"dup-last-ok\",\"action\":\"ensure\",\"deviceId\":\"$EXIT_C\",\"provider\":\"alpha\",\"role\":\"exit\",\"mac\":\"02:00:00:00:00:31\",\"placement\":{\"position\":1.0,\"position\":1,\"length\":1}}"
+expect_ok dup-last-ok
+before_dup=$(count_log '')
+submit dup-last-bad "{\"requestId\":\"dup-last-bad\",\"action\":\"ensure\",\"deviceId\":\"$EXIT_C\",\"provider\":\"alpha\",\"role\":\"exit\",\"mac\":\"02:00:00:00:00:31\",\"placement\":{\"position\":1,\"position\":1.0,\"length\":1}}"
+expect_error dup-last-bad 'request format is invalid'
+[ "$(count_log '')" -eq "$before_dup" ] || fail "a duplicate-key placement whose adopted value is not an integer reached docker"
+
+# 33i. requestId が placement という文字列の従来形式の依頼は、拒否されない（配置の検査は placement の項目だけを見る）
+submit placement "{\"requestId\":\"placement\",\"action\":\"ensure\",\"deviceId\":\"$EXIT_C\",\"provider\":\"alpha\",\"role\":\"exit\",\"mac\":\"02:00:00:00:00:31\"}"
+expect_ok placement
+
+# 33j. 段数 2 以上（4097 段を含む）は、docker を呼ばずに多段の未対応として拒否する
+before_multi=$(count_log '')
+submit multi-4097 "$(place_request multi-4097 "$EXIT_C" alpha exit 02:00:00:00:00:31 4097 4097 false)"
+expect_error multi-4097 'multi-stage placement is not supported yet'
+[ "$(count_log '')" -eq "$before_multi" ] || fail "a multi-stage placement reached docker"
 
 stop_worker
 printf '%s\n' 'host-preparation slot-worker cases passed'

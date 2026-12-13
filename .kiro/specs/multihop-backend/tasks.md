@@ -74,7 +74,7 @@
   - _Boundary: SlotWorker_
   - _Requirements: 4.1, 6.1_
 
-- [ ] 2.5 (P) API から、段コンテナの配置と削除を依頼する
+- [x] 2.5 (P) API から、段コンテナの配置と削除を依頼する
   - 依頼を配置（作成・作り直し・つなぎ替え、再起動の指定を含む）と削除の 2 種類にし、応答がなければ 180 秒で時間切れにする
   - 流用: `slot-request.ts` の一時ファイルからの置き換えと応答待ち、その試験
   - 完了条件: 2.3 の常駐処理が受け付ける形の依頼が置かれ、成功・失敗・時間切れを呼び出し側が区別できることを試験で確かめる
@@ -430,3 +430,6 @@
 - 試験の実行には時間がかかる（slot-worker.test.sh は 1 回 60〜100 秒）。`TMPDIR` はプロジェクト内の `.cc-sdd-bootstrap/tmp` に向けて実行する。
 - 2.4: 固定の規則 4 行は `DOCKER-USER` を `iptables-restore --noflush` の 1 回の置き換えで入れる（利用者の規則は 4 行の後ろに残す）。準備は unit の `ExecStartPre=--prepare`（Docker の起動後に 1 回）、巡回は `ExecStart=--run`。配置は `enable` の後に `restart`（稼働中の再配置でも準備を通す）。LAN 名の検査は `common.sh` の `hp_lan_iface_valid` を前提検査と共有する。実機の iptables（nft 版を含む）の一覧の形式と `iptables-restore` の原子性は、5.x の実機で確かめる。固定の規則の撤去は 4.2、`flock` を必要コマンドの一覧に足すのも 4.2 で行う。
 - 2.4 の受け入れ済みの限界: `iptables -S` の読み取りと `iptables-restore` の間に第三者が `DOCKER-USER` を更新すると、その更新が失われる（同時編集の排他は範囲外）。配置の再起動は、処理中の依頼を中断するが、処理は冪等。
+- 2.5: API の依頼は `SlotRequest.place`（ensure。placement・restart は任意）と `remove`。応答は `{requestId, ok, error?}`。`ok:false` は error の有無によらず failed。待ちは 180 秒で、期限以降に始めた読み取りで応答が見えなければ timeout とし、期限をまたいだ読み取りで見えた応答は採用する（公開時刻は比べない。設計に「期限後の応答の拒否」はない）。DeviceRegistry は role（exit|hop）を持ち、変更を拒否する。役割と位置の対応（出口は段数の最後、入口はそれより前）は API と常駐処理の両方で検査する。
+- 2.5 と 5.1 の境界: 常駐処理は placement の形式検査と restart の実行、段数 1 の出口の配置だけを行い、段数 2 以上は `multi-stage placement is not supported yet` で拒否する。段の間の網（網名・/28 の割り方・eth1 の付け外し・IP の固定 .2/.3）は 5.1 で実装する。メモは `notes-5-1-worker-network-draft.md`。段数の上限は設けない（桁数の上限 9 桁だけ）。位置・段数の数値表記は、jq が採用した値の `tojson` で検査する（jq 1.7 で確認。jq 1.6 では未確認）。
+- 2.5 の受け入れ済みの限界（利用者が承認）: ① 注入時計が止まったままだと、応答がない場合にポーリングが終わらない（本番は `performance.now` の単調時計で、止まらない）。② 期限後に公開され最終読み取りで見えなかった応答は timeout になる。③ DeviceRegistry に volume・runnerSlot・runnerImage・runnerNetwork・dataPath が残っている（識別の項目だけにする整理は後続）。

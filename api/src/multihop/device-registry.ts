@@ -3,9 +3,13 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
+// 段の役割。出口（exit）は経路の最後の段、入口（hop）はそれより前の段。登録の時点で決まり、変えられない。
+export type DeviceRole = "exit" | "hop";
+
 export interface DeviceRecord {
   deviceId: string;
   provider: string;
+  role: DeviceRole;
   mac: string;
   volume: string;
   runnerSlot: string;
@@ -18,6 +22,7 @@ export interface DeviceRecord {
 export interface DeviceRegistration {
   deviceId: string;
   provider: string;
+  role: DeviceRole;
   mac: string;
   volume: string;
   runnerSlot: string;
@@ -48,8 +53,14 @@ export class DeviceRegistry {
   async register(input: DeviceRegistration): Promise<DeviceRecord> {
     await this.load();
     const records = this.records as Map<string, DeviceRecord>;
+    if (input.role !== "exit" && input.role !== "hop") {
+      throw new Error("役割は exit か hop で指定してください");
+    }
     const existing = records.get(input.deviceId);
     if (existing) {
+      if (existing.role !== input.role) {
+        throw new Error("登録済みデバイスの役割は変更できません");
+      }
       if (existing.mac !== input.mac || existing.volume !== input.volume) {
         throw new Error("登録済みデバイスの MAC と volume は変更できません");
       }

@@ -36,13 +36,32 @@ api_uid=10001
 
 # 依頼の形。1 つの JSON オブジェクトを読んだ後の値に対して使う。
 # deviceId は設計の「ハッシュ値の先頭 11 桁（16 進）」、MAC はユニキャスト（最下位ビットが 0）。
-object_schema='(keys == ["action","deviceId","mac","provider","requestId","role"])
+# 必須は requestId・action・deviceId・provider・role・mac。配置（placement）と再起動（restart）は任意。
+# placement の位置と段数は、jq が採用した値の原文（tojson）が「1 以上の整数の表記（9 桁以内）」のときだけ受ける。
+# jq は 1.0 や 1e0 などの数値リテラルを原文のまま保持するため、1.0 は弾かれる（jq のバージョンにより 1e0 や 01 は正規化されて 1 になるが、その場合も値は整数の表記になる）。
+# 重複キーは jq が最後の値を採用するので、採用された値が検査される。段数の上限は設けない（多段は常駐処理が拒否する）。
+# 削除（remove）には配置と再起動を付けない。
+object_schema='(["action","deviceId","mac","provider","requestId","role"] - keys | length == 0)
+  and (keys - ["action","deviceId","mac","placement","provider","requestId","restart","role"] | length == 0)
   and (.requestId | type == "string" and test("^[A-Za-z0-9_-]{1,128}\\z"))
   and (.action | type == "string" and (. == "ensure" or . == "remove"))
   and (.role | type == "string" and (. == "exit" or . == "hop"))
   and (.deviceId | type == "string" and test("^[0-9a-f]{11}\\z"))
   and (.provider | type == "string" and test("^[a-z][a-z0-9-]{0,31}\\z"))
-  and (.mac | type == "string" and test("^[0-9A-Fa-f][02468ACEace]:([0-9A-Fa-f]{2}:){4}[0-9A-Fa-f]{2}\\z"))'
+  and (.mac | type == "string" and test("^[0-9A-Fa-f][02468ACEace]:([0-9A-Fa-f]{2}:){4}[0-9A-Fa-f]{2}\\z"))
+  and (if has("restart") then (.restart | type == "boolean") else true end)
+  and (if has("placement") then (.action == "ensure") and (.placement | type == "object"
+    and keys == ["length","position"]
+    and (.position | type == "number" and (tojson | test("^[1-9][0-9]{0,8}$")))
+    and (.length | type == "number" and (tojson | test("^[1-9][0-9]{0,8}$")))
+    and (.position <= .length)) else true end)
+  and (if .action == "remove" then (has("restart") | not) else true end)'
+
+# 段の数の表記（1 以上の整数の文字列、9 桁以内）かを確かめる。jq の検査の後に、シェルへ渡す値だけを見る二重の確認。引数: 値
+is_slot_count() {
+  case "$1" in ''|*[!0-9]*|0*) return 1 ;; esac
+  [ "${#1}" -le 9 ]
+}
 
 # 提供元の宣言（vendors/<提供元>/profile.json の slotRuntime）の形。イメージ・保存領域・装置はここから読む。
 runtime_schema='(.slotRuntime | type == "object")
@@ -185,11 +204,14 @@ write_resolv() {
   printf 'nameserver %s\n' "$dns_server" > "$resolv_file"
 }
 
-# 待機の段コンテナを配置する。印（設定）・実行中・網の ID が今と一致すれば何もしない。違えば作り直す。
-# 入力: device・provider・mac・role と runtime_*。失敗時は reason を入れて 1 を返す。
-ensure_standby() {
+# 段コンテナを配置する。印（設定）・実行中・網の ID が今と一致すれば作り直さない。違えば作り直す。
+# 今回の配置は段数 1 の出口（外の網だけ）だけ。段の間の網は 5.1 で扱う。
+# 入力: device・provider・mac・role と runtime_*、restart_requested。失敗時は reason を入れて 1 を返す。
+ensure_slot() {
   container="vpngwgui-slot-$device"
   control_socket="$control_dir/runner-$provider-$device.sock"
+  # 前の依頼の印を持ち越さないよう、毎回空にする。
+  keep=
   if ! ensure_outer_network; then reason='outer network could not be prepared'; return 1; fi
   if ! query network inspect -f '{{.Id}}' "$outer_network"; then reason='outer network could not be inspected'; return 1; fi
   outer_id=$query_output
@@ -227,11 +249,20 @@ ensure_standby() {
     running=$query_output
     query inspect -f '{{with index .NetworkSettings.Networks "vpngwgui-out"}}{{.NetworkID}}{{end}}' "$container" || { reason='slot container could not be inspected'; return 1; }
     attached=$query_output
-    if [ "$current" = "$spec" ] && [ "$running" = true ] && [ "$attached" = "$outer_id" ]; then return 0; fi
-    if ! docker rm -f "$container" >/dev/null 2>&1; then reason='existing slot container could not be removed'; return 1; fi
+    if [ "$current" = "$spec" ] && [ "$running" = true ] && [ "$attached" = "$outer_id" ]; then
+      keep=1
+    elif ! docker rm -f "$container" >/dev/null 2>&1; then
+      reason='existing slot container could not be removed'
+      return 1
+    fi
   fi
-  if ! docker run -d --label "vpngwgui.spec=$spec" "$@" "$runtime_image" >/dev/null 2>&1; then
+  if [ -z "$keep" ] && ! docker run -d --label "vpngwgui.spec=$spec" "$@" "$runtime_image" >/dev/null 2>&1; then
     reason='docker container creation failed'
+    return 1
+  fi
+  # 再起動の指定があれば、配置の後に再起動する（指定がなければ再起動しない）。
+  if [ "$restart_requested" = true ] && ! docker restart "$container" >/dev/null 2>&1; then
+    reason='slot container could not be restarted'
     return 1
   fi
 }
@@ -288,6 +319,14 @@ process_request() {
   provider=$(printf '%s\n' "$object" | jq -r '.provider')
   mac=$(printf '%s\n' "$object" | jq -r '.mac')
   requested_role=$(printf '%s\n' "$object" | jq -r '.role')
+  # 配置（段の位置と段数）と再起動の指定は任意。無ければ空（待機）と false。
+  placement_position=$(printf '%s\n' "$object" | jq -r '.placement.position // empty')
+  placement_length=$(printf '%s\n' "$object" | jq -r '.placement.length // empty')
+  restart_requested=$(printf '%s\n' "$object" | jq -r '.restart // false')
+  if [ -n "$placement_position" ] && { ! is_slot_count "$placement_position" || ! is_slot_count "$placement_length"; }; then
+    finish "$request_id" false 'request format is invalid'
+    return 0
+  fi
   reason=
   # 役割は登録が持つ。依頼の役割が登録と違えば拒否する。
   role=$(registration_role "$device" "$provider" "$mac")
@@ -299,11 +338,24 @@ process_request() {
     if remove_standby; then finish "$request_id" true; else finish "$request_id" false "$reason"; fi
     return 0
   fi
+  # 配置は役割と段の位置が合うときだけ行う。出口は経路の最後の段、入口はそれより前の段。
+  if [ -n "$placement_position" ]; then
+    if { [ "$role" = exit ] && [ "$placement_position" -ne "$placement_length" ]; } \
+      || { [ "$role" = hop ] && [ "$placement_position" -eq "$placement_length" ]; }; then
+      finish "$request_id" false 'placement does not match role'
+      return 0
+    fi
+    # 段数 2 以上の配置（段の間の網と eth1 が要る）は、5.1 で実装する。ここでは docker を呼ばずに拒否する。
+    if [ "$placement_length" -gt 1 ]; then
+      finish "$request_id" false 'multi-stage placement is not supported yet'
+      return 0
+    fi
+  fi
   if ! load_runtime "$provider"; then
     finish "$request_id" false 'runtime declaration is invalid'
     return 0
   fi
-  if ensure_standby; then finish "$request_id" true; else finish "$request_id" false "$reason"; fi
+  if ensure_slot; then finish "$request_id" true; else finish "$request_id" false "$reason"; fi
 }
 
 # DOCKER-USER の一覧（iptables -S）から、利用者の規則の行（-A DOCKER-USER の行）だけを取り出す。
