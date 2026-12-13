@@ -51,7 +51,7 @@
 ## Phase 3（都市の選択と、都市単位の距離順）
 
 ### Phase 3 Existing Spec Updates
-- [x] location-distance-sort -- 国と都市の座標を、配布物に同梱した Natural Earth の公開データから引き、利用者の国の首都からの距離で、国の行と都市の行を並べる。設定画面に利用者の場所のタブを追加する。距離は小数点以下第一位まで表示する。2 spec は統合せず別々に進める（2026-11-08 の判断）。Dependencies: none（都市の一覧の入力の形（国コード・国名・都市名）は location-city-selection と揃える）
+- [x] location-distance-sort -- 国と都市の座標を、配布物に同梱した Natural Earth の公開データから引き、利用者の国の首都からの距離で、国の行と都市の行を並べる。設定画面の「メンテナンス」内に利用者の場所の設定を追加する。距離は小数点以下第一位まで表示する。2 spec は統合せず別々に進める（2026-11-08 の判断）。Dependencies: none（都市の一覧の入力の形（国コード・国名・都市名）は location-city-selection と揃える）
 
 ### Phase 3 Specs
 - [x] location-city-selection -- ProtonVPN と AdGuard VPN で、同じ UI の国の行の下に都市を並べ、国または都市を指定して接続する（ProtonVPN の国ごとの都市の一覧の取得と保存、AdGuard VPN の一覧の組み替え、profile の宣言、E2E のモック）。Dependencies: none
@@ -64,7 +64,7 @@
 ## Phase 4（二段接続。バックエンドを先に扱い、画面は保留）
 
 ### Phase 4 Specs
-- [ ] multihop-backend（実装中: 6/33 タスク完了。経路の指定・段の選び方・経路の計画まで）-- 二段接続のバックエンド（段ごとのネットワーク・MAC の固定・中継、ゲートウェイの複数トンネル、入口の 3 方式（ランダム既定・プロバイダ選択は出口と同じ提供元・手動）、段の失敗時の動作（既定は遮断）、接続 API と接続状態）。Dependencies: location-city-selection（入口の候補の一覧）。実装は location-distance-sort と location-city-selection の対応後に行う（両者と接続のコードが重なるため）
+- [ ] multihop-backend（実装中: 子タスク 23/27 完了。残りは経路の HTTP API と検証サーバでの確認）-- 二段接続のバックエンド（段ごとのネットワーク・MAC の固定・中継、ゲートウェイの複数トンネル、入口の 3 方式（ランダム既定・プロバイダ選択は出口と同じ提供元・手動）、段の失敗時の動作（既定は遮断）、接続 API と接続状態）。Dependencies: location-city-selection（入口の候補の一覧）。実装は location-distance-sort と location-city-selection の対応後に行う（両者と接続のコードが重なるため）
 
 ### Phase 4 の制約
 - 画面（`multihop-ui`）は保留。タブ・スイッチ・一覧の構成は、既存の spec（`location-city-selection`・`location-distance-sort`）の変更後に、改めて discovery から始める。利用者の意思の記録は `.kiro/discovery/multihop-user-intent.md`。
