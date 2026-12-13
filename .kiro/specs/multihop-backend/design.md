@@ -2,18 +2,19 @@
 
 ## Overview
 
-LAN の機器の通信を、1 つ以上の入口を経由してから出口の接続先へ送る仕組みを作る。経路上の 1 本の接続を「段」と呼び、段ごとに専用のコンテナ（**段コンテナ**）を 1 つ持つ。出口も段コンテナであり、段数 1（出口だけ）は段数 n の特別な場合として同じ仕組みで動く。これに伴い、ベンダーごとに 1 つだった今の VPN コンテナ（`runner-<ベンダーID>`）は廃止する。
+LAN の機器の通信を、1 つ以上の入口を経由してから出口の接続先へ送る仕組みを作る。経路上の 1 本の接続を「段」と呼び、段ごとに専用のコンテナ（**段コンテナ**）を 1 つ持つ。全段のコンテナは、1 つの共有の仮想ネットワークに置く。出口も段コンテナであり、段数 1（出口だけ）は段数 n の特別な場合として同じ仕組みで動く。これに伴い、ベンダーごとに 1 つだった今の VPN コンテナ（`runner-<ベンダーID>`）は廃止する。
 
 今の画面は、出口の段コンテナを操作する。入口のある経路は、この spec では API だけで操作する（画面は `multihop-ui`）。
 
 用語:
-- **bridge**: Docker がホスト内に作る仮想のネットワーク機器。段ごとに 1 つ作る。
+- **bridge**: Docker がホスト内に作る仮想のネットワーク機器。全段で 1 つを共有する（**共有 bridge**）。
 - **経路表の使い分け**: Linux の `ip rule` で、送信元などの条件に応じて参照する経路表を変える仕組み。ホストが通常使う経路表を「main 表」と呼ぶ。
 - **NAT**: 中継する通信の送信元アドレスを、中継役のアドレスに書き換える処理。
 - **nftables**: Linux の通信規則の仕組み。
 - **Kill Switch**: VPN が切れているときに通信を止める仕組み。
 - **MTU**: 一度に送れる通信の最大サイズ。**MSS 調整**は、TCP の 1 回分の大きさを MTU に合わせて書き換える処理。
 - **UDS**: 同じホスト内のプロセス同士が使う通信口のファイル。
+- **多段の要求**: 利用者が段数 2 以上で要求した経路。段を外して残りが 1 段になっても、多段の要求として扱う（**暫定**）。
 - **暫定**: 利用者の判断を待っている既定の扱い。末尾の Open Questions にまとめる。
 
 ### Goals
@@ -34,8 +35,8 @@ LAN の機器の通信を、1 つ以上の入口を経由してから出口の�
 ### This Spec Owns
 - 経路の指定、段の接続先の決定、経路の接続・切断・張り直し・状態の保存と監視
 - 段ごとのデバイス（1 回のログインに対応する、固定した MAC アドレスと保存領域の組）の登録、準備、ログイン、削除
-- 段コンテナと段の bridge の作成・削除（ホストの常駐処理）
-- LAN の通信と DNS 中継を経路へ送るホスト側の規則、段同士をつなぐ経路表、段コンテナ内の中継規則、MTU の設定
+- 段コンテナと共有 bridge の作成・削除（ホストの常駐処理）
+- LAN の通信と DNS 中継を経路へ送るホスト側の規則、内側の段が直接外へ出ないホスト側の保護規則、段コンテナ内の既定の経路と中継規則、MTU の設定
 - 今の接続系 API（`/v1/connection`・`/v1/session`・接続先の一覧・提供元の切替）の接続先を、出口の段コンテナへ付け替えること
 - 上記に伴う Compose、ホスト準備（`host-preparation.sh`）、ゲートウェイの検証機能、試験用モックの変更
 
@@ -54,8 +55,8 @@ LAN の機器の通信を、1 つ以上の入口を経由してから出口の�
 ### Revalidation Triggers
 - `ChainStatus`、`PUT /net/chain`、常駐処理への依頼ファイルの形式の変更
 - `profile.json` の `slotRuntime`・`hopSelection` の形式の変更
-- 段の bridge 名、アドレスの割り当て方、保存領域の名前の変更
-- Docker の版が変わり、bridge 間の転送の扱いが変わること
+- 共有 bridge の名前、アドレスの割り当て方、保存領域の名前の変更
+- Docker の版が変わり、bridge への転送の扱いが変わること
 - ホスト準備の必須条件の追加
 
 ## Architecture
@@ -77,28 +78,46 @@ LAN の機器の通信を、1 つ以上の入口を経由してから出口の�
 | 接続中の接続要求を扱わない | 張り直しとして扱う |
 | 監視の定期実行と、API 再起動後の引き継ぎがない | 経路を保存し、一定間隔で照合する |
 | 段の住所やインターフェース名の計算値が実物と一致しない | 計算をやめ、実物を読み取る |
+| 今の規則は「VPN のインターフェースから入る新しい転送」をすべて破棄し、そこへ出る通信をすべて NAT する。出口を bridge にすると、段コンテナ自身の通信が止まる | 共有 bridge 用の形にし、LAN との間の通信だけを対象にする |
 
 ### Architecture Pattern & Boundary Map
 
-段ごとに bridge を分け、**段と段の中継はホストの経路表で行う**。段コンテナは自分の bridge にだけつながり（インターフェースは `eth0` の 1 つ）、コンテナ内の既定の経路は書き換えない。ログインしたときと同じネットワーク構成のまま、経路の組み替えはホスト側の規則だけで行う。
+全段のコンテナを 1 つの共有 bridge に置き、**各段の既定の経路を、コンテナ内で前の段（1 つ外側）へ向ける**。これは、AdGuard VPN と ProtonVPN の 2 段接続が VPN ありで成立した構成である（discovery の section 15・16）。コンテナのインターフェースは `eth0` の 1 つなので、ログインしたときと同じネットワーク構成になる。
 
 ```mermaid
 graph LR
-    LAN[LAN device] --> HostRule[Host routing]
-    HostRule --> Exit[Exit stage container]
-    Exit --> Host3[Host routing]
-    Host3 --> Mid[Middle stage container]
-    Mid --> Host2[Host routing]
-    Host2 --> Outer[Outer stage container]
-    Outer --> WAN[Internet]
+    LAN[LAN device] --> Host[Host]
+    Host --> Exit[Exit stage]
+    Exit --> Mid[Middle stage]
+    Mid --> Outer[Outer stage]
+    Outer --> HostWan[Host]
+    HostWan --> WAN[Internet]
 ```
 
 通信の流れ（段の位置は、外側を 1、出口を n と数える）:
-1. LAN の通信は、ホストが出口の段コンテナへ送る。このときホストは送信元を bridge 側の自分のアドレスに書き換える（コンテナに LAN への戻り経路が要らない）。
-2. 段 k は通信を自分のトンネルへ中継する。トンネルの暗号化された通信は、段 k のアドレスからホストへ出る。
-3. ホストは、送信元が段 k のアドレスである通信を、段 k−1 のコンテナへ送る（k ≥ 2）。段 1 の通信は main 表の既定の経路で出る。
+1. LAN の通信は、ホストが出口の段コンテナへ送る。このときホストは送信元を共有 bridge 側の自分のアドレスに書き換える（コンテナに LAN への戻り経路が要らない）。
+2. 段 k は通信を自分のトンネルへ中継する。
+3. 段 k（k ≥ 2）のトンネルの暗号化された通信は、コンテナ内の既定の経路に従い、段 k−1 のコンテナへ直接届く。段 k−1 はそれを自分のトンネルへ中継する。
+4. 段 1 の暗号化された通信は、共有 bridge のホスト側アドレスを通って、ホストの経路で外へ出る。
 
-漏れない性質（検証サーバで VPN なしの構成で確認）: 中継役がトンネルへ出さずに通信をホストへ送り返すと、送信元がホスト自身のアドレスになっているため、ホストが破棄する。加えて、段コンテナの規則は「自分の bridge からトンネルへ」以外の転送を拒否する。
+#### VPN が未接続のときに漏れないこと
+「漏れる」は、通る予定の段を飛ばして外へ出ることを指す。コンテナは再起動すると、既定の経路がホスト向きに戻り、中の規則も消える。このため、ホスト側にも保護を置く。
+
+| 状況 | 止める仕組み |
+|---|---|
+| 出口のトンネルがない | 出口の段の規則が、トンネル以外への転送を拒否する |
+| 出口コンテナが再起動した直後 | LAN の通信は送信元がホスト自身のアドレスになっているため、送り返されるとホストが破棄する |
+| 中継の段のトンネルがない | 中継の段の規則が転送を拒否し、内側の段のトンネルは切れる |
+| 中継の段が再起動して規則がない、または内側の段の経路がホスト向きに戻った | ホストの保護規則「段 2 以降のアドレスから、共有 bridge の外への転送を破棄する」 |
+| 段数 1 で Kill Switch が切 | 仕様として通す（4.7） |
+
+経路に入っていない段（ログインや一覧取得に使う）は、ホストの経路で直接出る。LAN の通信はここを通らない。
+
+#### 段どうしが届くこと
+共有 bridge では、経路に入っていない段を含め、全段のコンテナが互いに届く。
+- 各段は、**次の段（1 つ内側）のアドレスから届いた通信だけ**をトンネルへ中継する。出口の段は、ホスト側アドレスからの通信だけを中継する。他のコンテナはトンネルを使えない。
+- 段コンテナは TCP の待ち受けを持たない。
+- 残る点は Security Considerations に記す。
 
 持ち主の分担と、使ってよい向き:
 
@@ -116,7 +135,7 @@ API の中では「型と宣言 → 保存 → 経路サービス → API ルー
 | Layer | Choice | Role | Notes |
 |---|---|---|---|
 | API / proxy | 既存の TypeScript・Fastify・Node | 経路の管理と規則の生成 | 新しい npm 依存はない |
-| ネットワーク | Docker bridge（`gateway_mode_ipv4=nat-unprotected`） | 段ごとの分離 | 通常の bridge は、外からの新しい接続を破棄するため、LAN と段の間の転送ができない |
+| ネットワーク | 共有の Docker bridge 1 つ（`gateway_mode_ipv4=nat-unprotected`） | 段の接続 | 通常の bridge は、外からの新しい接続を破棄するため、LAN と出口の段の間の転送ができない |
 | 規則 | nftables と `ip rule` | 転送、NAT、経路の選択 | ホストの表は毎回まとめて置き換える |
 | ホスト | `sh`・`jq`・systemd | 段コンテナの作成と削除 | 再起動依頼と同じ方式 |
 | 段コンテナ | 既存のランナーイメージと `ping` の追加 | MTU の測定 | Ubuntu は `iputils-ping`、Alpine は `iputils` |
@@ -135,7 +154,7 @@ api/src/routes/
   connection-chain-devices.ts  # デバイスの準備・ログイン・削除の API
 proxy/src/network/
   chain-gateway.ts         # PUT /net/chain の内容に実物を合わせる
-  chain-rules.ts           # 段コンテナの規則とホストの経路表の内容を作る
+  chain-rules.ts           # 段コンテナの経路と規則、ホストの経路表と保護規則の内容を作る
 proxy/src/exec/
   stage-endpoints.ts       # 段コンテナの状態・MTU・一覧キャッシュ読み取り
 ```
@@ -144,10 +163,10 @@ proxy/src/exec/
 
 | モジュール | 扱い | 内容 |
 |---|---|---|
-| `api/src/multihop/hop-selector.ts` | 維持 | 候補に接続名の項目が増えるだけ |
+| `api/src/multihop/hop-selector.ts` | 修正 | `"any"` の扱いを削除。候補に接続名の項目を足す |
 | `api/src/multihop/login-check.ts`・`result.ts` | 維持 | — |
-| `api/src/multihop/chain-spec.ts` | 修正 | 段の並びを入口から出口の順にする。段数の上限 64 を外す。出口の提供元と接続先を省略可にする。`hopId` の文字を限定する |
-| `api/src/multihop/chain-planner.ts` | 修正 | ログイン確認と住所の割り当てを外す。候補を段ごとに受け取る |
+| `api/src/multihop/chain-spec.ts` | 修正 | 段の並びを入口から出口の順にする。段数の上限 64 と `"any"` を外す。出口の提供元と接続先を省略可にする。`hopId` の文字を限定する |
+| `api/src/multihop/chain-planner.ts` | 修正 | ログイン確認、住所の割り当て、`"any"` を外す。候補を段ごとに受け取る |
 | `api/src/multihop/device-registry.ts` | 修正 | 記録を識別の項目だけにする（イメージや保存領域は宣言で決まる） |
 | `api/src/multihop/slot-request.ts` | 修正 | 依頼を「作成と確認」と「削除」の 2 種にする |
 | `api/src/multihop/connection-monitor.ts` | 修正 | 定期照合と、連続失敗の判定を足す |
@@ -160,12 +179,12 @@ proxy/src/exec/
 | `proxy/src/network/multihop-rules.ts` | 置き換え | `chain-rules.ts` へ |
 | `proxy/src/network/exit-runner-state.ts` | 削除 | — |
 | `proxy/src/network/path-mtu.ts` | 修正 | 二分探索の `findPathMtu` は維持。`docker exec` を段コンテナの呼び出しにする |
-| `proxy/src/exec/stage-rules.ts` | 修正 | 受け付ける規則の形を新しい規則に合わせる。コンテナ内の経路操作は廃止 |
+| `proxy/src/exec/stage-rules.ts` | 修正 | 受け付ける規則の形を新しい規則に合わせる。コンテナ内の経路操作は、既定の経路の置き換えだけにする |
 | `e2e/multihop-lab/*` | 置き換え | 新しい規則の確認にする |
 
 ### Other Modified Files
 - API の接続系: `connection-state/apply-connection.ts`（対象のデバイスを引数にする）、`connection-state/restore-connection.ts`（削除して経路サービスの復元にする）、`providers/provider-switcher.ts`、`routes/connection.ts`・`session.ts`・`connection-cities.ts`・`providers.ts`、`locations/location-fetcher.ts`、`session/session-probe.ts`（デバイスごとのキャッシュ）、`proxy-client/proxy-client.ts`、`profile/profile.schema.ts`（`slotRuntime` を定義し、`gatewayNetwork` を削除）。API の型定義が変わるため、web の生成クライアントを再生成する
-- proxy: `server.ts`（ホストの既定経路の置き換えと、ホストのトンネル監視を削除）、`gateway-channel/gateway-routes.ts`、`network/gateway-controller.ts`（出口専用の表を削除し、出口を経路から受け取る）、`network/tunnel-interface.ts`（判定を段コンテナ内へ移す）、`dns-relay/upstream.ts`・`relay.ts`（送信元アドレスの指定）、`runner.ts`、`verification/gateway-checks.ts`・`egress-probe.ts`（送信元アドレスを指定して出口を確認する）
+- proxy: `server.ts`（ホストの既定経路の置き換えと、ホストのトンネル監視を削除）、`gateway-channel/gateway-routes.ts`、`network/gateway-controller.ts`（出口専用の表を削除し、出口を経路から受け取る）、`network/ruleset.ts`（出口が共有 bridge のときの形を足す）、`verification/rule-audit.ts`（同じ形に合わせる）、`network/tunnel-interface.ts`（判定を段コンテナ内へ移す）、`dns-relay/upstream.ts`・`relay.ts`（送信元アドレスの指定）、`runner.ts`、`verification/gateway-checks.ts`・`egress-probe.ts`（送信元アドレスを指定して出口を確認する）
 - ベンダー: `vendors/*/profile.json`（`slotRuntime`）、`vendors/*/compose.yml`（ランナーは起動数 0 にしてイメージの作成定義だけを残し、専用ネットワークと固定 MAC を削除。保存領域の宣言は残す）、`vendors/*/Dockerfile`（`ping`）
 - ホスト: `compose/host-preparation/slot-worker.sh`（作り直し）、`common.sh`（`jq`）、`status.sh`・`remove.sh`（段コンテナと bridge の表示と削除）
 - 検査と試験: `scripts/test-compose-contract.sh`、`e2e/hosted`（モックのイメージを段コンテナとして使う）、`README.md`
@@ -186,7 +205,8 @@ sequenceDiagram
     A->>A: save plan
     loop outer to exit
         A->>P: PUT net chain with stages so far
-        P->>S: apply stage rules
+        P->>P: apply host guard
+        P->>S: set default route and rules
         A->>S: connect command
     end
     A->>P: PUT net chain with traffic open
@@ -195,30 +215,35 @@ sequenceDiagram
     P->>P: route LAN and DNS to exit
 ```
 
-- ログイン確認と候補の決定は、対象の段が経路表に入っていない状態で行う。このとき段コンテナはホストの経路で直接出るため、ping の値は VPN を通さない値になる。
+- ログイン確認と候補の決定は、対象の段が経路に入っていない状態で行う。このとき段コンテナはホストの経路で直接出るため、ping の値は VPN を通さない値になる。
+- 接続コマンドは、その段の既定の経路と保護規則ができてから実行する。
 - 途中で失敗したら、張った段を内側から切断し、失敗した段の位置と理由を返す。
 
 ### 通信の扱い
 
 | 状況 | 保存する意図 | LAN の通信（`traffic`） |
 |---|---|---|
-| 未接続、利用者が切断 | disconnected | 今の Kill Switch 設定に従う（`off`） |
+| 未接続、利用者が切断 | disconnected | 全体の Kill Switch の設定に従う（`off`） |
 | 全段が接続 | connected | 経路へ送る（`open`） |
-| 張り直し中、段の切断後 | connected または blocked | 段数 2 以上は遮断（`blocked`）。段数 1 は `off`（**暫定**、Q1） |
 | 最初の接続の途中 | disconnected | `off` |
+| 多段の要求の張り直し中、段の切断後（4.1、4.4、4.8） | connected または blocked | 遮断（`blocked`） |
+| 段数 1 の要求の張り直し中、切断後（4.7） | connected または blocked | `off` |
+
+張り直し中は、前と後のどちらかが多段の要求なら `blocked` にする。
 
 ### 段の切断と張り直し
-「位置 p から出口まで張り直す」処理を 1 つ作り、次の場面で使う。p より外側の段は接続を保つ。
+「位置 p から出口まで張り直す」処理を 1 つ作り、次の場面で使う。p より外側の段は接続を保つ。通信の扱いは上の表に従う。
 
 | きっかけ | 処理 |
 |---|---|
-| 出口の切断（4.4） | 遮断し、状態を切断にする |
-| `blockAll` の入口の切断（4.1） | 遮断し、状態を切断にする |
-| `dropHop` の入口の切断（4.2） | その段を指定と計画から外し、位置 p から同じ接続先で張り直す。張り直せなければ遮断して切断にする（4.5） |
+| 出口の切断（4.4、4.7） | 状態を切断にする |
+| `blockAll` の入口の切断（4.1） | 状態を切断にする |
+| `dropHop` の入口の切断（4.2） | その段を指定と計画から外し、位置 p から同じ接続先で張り直す。張り直せなければ状態を切断にする（4.5） |
 | 段の選び方の変更（2.7） | 変わる段の接続先だけを決め直し、位置 p から張り直す |
-| 接続中の新しい接続要求 | 位置 1 から張り直す |
+| 今の画面で出口の接続先を変更（10.2） | 入口を保ち、位置 n だけを張り直す |
+| 接続中の新しい経路の要求 | 位置 1 から張り直す |
 
-切断後の自動の再接続はしない（今の挙動と同じ）。遮断中は、利用者の接続か切断の操作を待つ。表の「遮断」は、段数 1 で Kill Switch 設定が無効の場合だけ、暫定で `off` になる（Q1）。
+切断後の自動の再接続はしない（今の挙動と同じ）。切断後は、利用者の接続か切断の操作を待つ。
 
 ## Requirements Traceability
 
@@ -239,12 +264,14 @@ sequenceDiagram
 | 3.1 | 段ごとに違う提供元 | DeviceRegistry, RouteController | ChainSpec | 経路の接続 |
 | 3.2 | 同じ提供元も同じ扱い | DeviceRegistry, RouteController | ChainSpec | 経路の接続 |
 | 3.3 | プランで使えない組み合わせ | ChainPlanner, DeviceService | ChainError | 経路の接続 |
-| 4.1 | 既定は遮断 | StageRules, RouteController, ChainGateway | `traffic: blocked` | 張り直し |
+| 4.1 | 多段は既定で必ず遮断 | RouteController, ChainGateway, HostRules | `traffic: blocked` | 張り直し |
 | 4.2 | 段を外して継続 | RouteController | `onFailure` | 張り直し |
 | 4.3 | 段ごとに指定 | chain-spec | ChainSpec | — |
-| 4.4 | 出口の切断は遮断 | RouteController | ChainStatus | 張り直し |
+| 4.4 | 多段の出口の切断は遮断 | RouteController | ChainStatus | 張り直し |
 | 4.5 | 成立しなければ遮断 | RouteController | ChainStatus | 張り直し |
 | 4.6 | 位置と動作を返す | RouteStore | `ChainStatus.lastDrop` | — |
+| 4.7 | 段数 1 の切断は設定に従う | RouteController, GatewayController | `traffic: off` | 張り直し |
+| 4.8 | 多段の張り直し中は遮断 | RouteController, ChainGateway | `traffic: blocked` | 張り直し |
 | 5.1 | 段の接続先と状態 | ChainService | GET chain | — |
 | 5.2 | 変化した位置と状態 | ConnectionMonitor, RouteStore | ChainStatus | 張り直し |
 | 5.3 | 段数 1 は今と同じ内容 | ChainService | `/v1/connection` | — |
@@ -254,6 +281,18 @@ sequenceDiagram
 | 6.4 | 段追加で設定し直し | ChainGateway | 張り直しのたびに測る | 張り直し |
 | 7.1 | 再作成でもログイン維持 | DeviceRegistry, SlotWorker | 固定 MAC と保存領域 | — |
 | 7.2 | 失われたら再ログインを返す | DeviceService | `relogin-required` | 経路の接続 |
+| 8.1 | 段の準備 | DeviceService, DeviceRegistry, SlotWorker | POST devices | — |
+| 8.2 | 段ごとのログイン操作 | DeviceService, session-service | devices session | — |
+| 8.3 | 準備、ログイン、接続の順 | DeviceService, RouteController | devices, POST chain | 経路の接続 |
+| 8.4 | 未準備・未ログインは開始しない | DeviceService | ChainError | 経路の接続 |
+| 9.1 | 計画の保存 | RouteStore | `route.json` | 経路の接続 |
+| 9.2 | 接続を保って引き継ぐ | ChainService, ConnectionMonitor | PUT net chain | 引き継ぎ |
+| 9.3 | 保存した接続先で張り直す | ChainService, RouteController | PUT net chain | 引き継ぎ |
+| 9.4 | 失敗時の扱い | ChainService | `traffic` | 引き継ぎ |
+| 9.5 | 遮断の引き継ぎ | ChainService, RouteStore | `traffic: blocked` | 引き継ぎ |
+| 10.1 | 今の操作は出口の段へ | ChainService, session-service | 今の接続系 API | — |
+| 10.2 | 入口を保って出口を変更 | ChainService, RouteController | `PUT /v1/connection` | 張り直し |
+| 10.3 | 切断は経路全体 | ChainService | `PUT /v1/connection` | — |
 
 ## Components and Interfaces
 
@@ -266,7 +305,7 @@ sequenceDiagram
 | RouteStore | `route-store.ts` | 指定・計画・意図の保存 | 1.5, 4.6 | State |
 | DeviceRegistry・DeviceService | `device-registry.ts`・`device-service.ts` | デバイスの登録、準備、ログイン、候補取得 | 3, 7 | Service, API, State |
 | ChainGateway・PathMtu | `chain-gateway.ts`・`path-mtu.ts` | 経路の内容を規則と MTU に反映する | 4.1, 6 | API |
-| HostRules・StageRules | `chain-rules.ts` | 経路表と中継規則の内容 | 6.1, 6.3 | Service |
+| HostRules・StageRules | `chain-rules.ts` | 経路表、保護規則、中継規則の内容 | 4.1, 6.1, 6.3 | Service |
 | StageEndpoints | `stage-endpoints.ts`・`stage-rules.ts` | 段コンテナ内の規則適用、状態、MTU、一覧読み取り | 2.2, 6.2 | API |
 | SlotWorker | `slot-worker.sh` | 段コンテナと bridge の作成・削除 | 1.2, 7.1 | Batch |
 
@@ -316,24 +355,24 @@ type ChainError = {
 };
 ```
 
-`provider` は `"exit"`（出口と同じ、既定）かベンダー ID。今のコードにある `"any"`（全提供元から選ぶ）は、その `hopId` でログイン済みのデバイスがある提供元だけを候補にする（**暫定**、Q3）。
+`provider` は `"exit"`（出口と同じ、既定）かベンダー ID。今のコードにある `"any"`（全提供元から選ぶ）は削除する。
 
 今の接続系 API との対応:
 
 | 今の操作 | 新しい実体 |
 |---|---|
-| `PUT /v1/connection` 接続 | 段数 1 の経路の接続。入口のある経路が接続中なら 409（**暫定**、Q2） |
+| `PUT /v1/connection` 接続 | 多段の要求が接続中なら、入口を保って出口を張り直す。切断後に遮断中の場合も同じ（**暫定**、Q2）。それ以外は段数 1 の経路の接続 |
 | `PUT /v1/connection` 切断 | 経路全体の切断 |
 | `GET /v1/connection` | 出口の段の状態（形式は変えない） |
 | `/v1/session`、接続先と都市の一覧 | 選択中の提供元の出口デバイス |
 | 提供元の一覧の利用可否 | 出口デバイスの UDS の応答 |
-| 提供元の切替 | 段数 1 なら切断して切替。入口のある経路が接続中なら拒否（今のまま） |
+| 提供元の切替 | 段数 1 なら切断して切替。入口のある経路が接続中なら拒否（今のまま、**暫定**、Q3） |
 
 #### RouteController と ConnectionMonitor
 - 接続コマンドの前に、`PUT /net/chain` の成功でその段の経路表ができたことを確かめる。
 - 監視は 10 秒間隔。全段の `status` を並行に実行し、今の内容の `PUT /net/chain` を送って規則のずれを直す。
 - 「接続していない」という応答は 1 回で切断とする。コマンドの失敗や時間切れは、2 回続いたら切断とする。
-- 通信は段コンテナと中継規則がその場で止める。監視の役目は、状態の更新と、`dropHop` の張り直しや `off` への切り替えである。
+- 漏れは段コンテナの規則とホストの保護規則がその場で止める。監視の役目は、状態の更新と、`dropHop` の張り直しや `off` への切り替えである。
 
 #### 再起動後の引き継ぎ
 API は起動時に、選択できる全提供元の出口デバイスを準備し、保存した意図に従う。
@@ -341,12 +380,12 @@ API は起動時に、選択できる全提供元の出口デバイスを準備�
 | 保存した意図 | 段の状態 | 処理 |
 |---|---|---|
 | connected | 全段接続 | そのまま引き継ぐ |
-| connected | 一部でも未接続（ホスト再起動など） | 保存した計画の接続先で張り直す。失敗したら blocked |
-| blocked | — | 遮断を送り直す |
+| connected | 一部でも未接続（ホスト再起動など） | 保存した計画の接続先で張り直す。失敗したら状態を切断にし、意図を blocked にする |
+| blocked | — | 保存した扱い（多段は遮断、段数 1 は `off`）を送り直す。再接続しない |
 | disconnected | — | 何もしない |
 
 #### DeviceRegistry と DeviceService
-- デバイスは、出口が提供元ごとに 1 つ、入口が `hopId` と提供元の組ごとに 1 つ。
+- デバイスは、出口が提供元ごとに 1 つ、入口が `hopId` と提供元の組ごとに 1 つ。準備していない、またはログインしていない段を含む接続は始めない（8.4）。
 - `deviceId` は、`exit:<提供元>` または `hop:<提供元>:<hopId>` のハッシュ値の先頭 11 桁（16 進）。MAC アドレスも同じ元から作り、以後変えない。段の位置が変わってもログインは保たれる（7.1）。
 - 接続の前に、各段で `account` コマンドによりログインとプランを確かめる。未ログインは `relogin-required`。接続先の指定を制限するプランは、入口では `plan-unavailable`、出口では今と同じく自動接続を使う。
 - 候補は、その段のデバイス自身で取得する（一覧コマンド、または段コンテナのキャッシュファイル）。他の段や出口のログインに依存しない。
@@ -357,42 +396,57 @@ API は起動時に、選択できる全提供元の出口デバイスを準備�
 送られた内容に実物を合わせる 1 本の API。何度呼んでも同じ結果で、差分だけを書き換える。
 
 ```typescript
+type StageRef = { deviceId: string; provider: string };
 type ChainApplyRequest = {
-  stages: Array<{ deviceId: string; provider: string }>;  // 入口から出口の順
+  stages: StageRef[];   // 経路の段。入口から出口の順
+  idle: StageRef[];     // 経路に入っていない登録済みデバイス
   traffic: "open" | "blocked" | "off";
 };
 type ChainApplyResponse = {
-  stages: Array<{ deviceId: string; tunnelInterface: string | null }>;
+  stages: Array<{ deviceId: string; address: string; tunnelInterface: string | null }>;
   traffic: "open" | "blocked" | "off";
   mtu?: number;
 };
 ```
-- 事前条件: 各段の bridge `vgw-<deviceId>` がホストにある。`open` は全段にトンネルがある。
-- 事後条件: 一覧にない段の経路表は消える。失敗したら `blocked` にして 409 を返す。
-- proxy は bridge のアドレス（ホスト側）を実物から読む。段コンテナは常にその次のアドレスを持つ。API は住所を渡さない。
+- 事前条件: 共有 bridge `vgw-chain` がホストにあり、各段コンテナが応答する。`open` は全段にトンネルがある。
+- 事後条件: `idle` の段は、既定の経路がホスト向きで、転送を全部拒否する。失敗したら `blocked` にして 409 を返す。
+- 適用の順: ホストの保護規則、段コンテナの経路と規則、MTU、LAN の経路。外すときは LAN の経路を先に外す。
+- proxy は共有 bridge のホスト側アドレスをホストから、各段のアドレスを段コンテナの `/stage/status` から読む。API は住所を渡さない。
 
 #### HostRules
 
 | 対象 | 内容 |
 |---|---|
-| 段同士（k ≥ 2） | 送信元が段 k のコンテナのとき、まず main 表の既定以外の経路、次に段 k 専用の表（既定経路は段 k−1 のコンテナ、予備に到達不可） |
+| 保護規則 | 専用の表 `inet vpngwgui_chain`。`vgw-chain` から入り、送信元が経路の段 2 以降のアドレスで、`vgw-chain` 以外へ出る転送を破棄する。proxy が起動時に消さない |
 | LAN（`open`） | `LAN_IFACE` から入る通信は、main 表の既定以外の経路、次に出口の表（出口コンテナ、予備に到達不可） |
-| DNS 中継（`open`） | 問い合わせの送信元を出口 bridge のホスト側アドレスにし、そのアドレスは出口の表を使う。LAN 内の上流 DNS へは main 表の経路で直接届く |
+| DNS 中継（`open`） | 問い合わせの送信元を共有 bridge のホスト側アドレスにし、そのアドレスは出口の表を使う。LAN 内の上流 DNS へは main 表の経路で直接届く |
 | DNS 中継（`blocked`） | 上流へ問い合わせず、失敗を返す |
 | `off` | LAN と DNS 中継の経路表の規則を消す |
-| nftables | 既存の `inet vpngwgui` を使う。`open` は「VPN のインターフェース」を出口 bridge にする。`blocked` は Kill Switch を強制する。`off` は設定に従う |
-| 保護 | LAN と `vgw-*` 以外から `vgw-*` への新しい転送を拒否する |
+| nftables | 既存の `inet vpngwgui` を使う。`open` は出口を `vgw-chain` にする。`blocked` は Kill Switch を強制する。`off` は設定に従う |
+| 外からの保護 | LAN と `vgw-chain` 以外から `vgw-chain` への新しい転送を拒否する |
 
-- 除外ドメインを VPN の外へ出す既存の経路（通信に目印を付けて別の表を使う）は、これより先に評価されるため今のまま働く。
+`inet vpngwgui` は、出口が `vgw-chain` のときは次の形にする（今の形のままでは、段コンテナどうしと段 1 の通信まで止まるか、送信元が書き換わる）。
+- NAT は「LAN から `vgw-chain` へ」の通信だけ。
+- 許可は「LAN から `vgw-chain` へ」と、その戻りの確立済み通信。
+- 「`vgw-chain` から入る転送をすべて破棄」の行は置かない。VPN 側からの新しい接続は、出口の段の規則が拒否する。
+
+その他:
+- 除外ドメインを VPN の外へ出す既存の経路（通信に目印を付けて別の表を使う）は、先に評価されるため今のまま働く。
 - ホストの既定経路は変えない。
-- proxy の再起動では経路表の規則を消さない。このため、次の照合までの間も LAN の通信が出口を外れて直接出ることはない。
+- proxy の再起動では経路表の規則と保護規則を消さない。
 
 #### StageRules
-全段に同じ規則を、表の削除と作成をまとめた 1 回の適用で置き換える。
+既定の経路と、nftables の表（削除と作成をまとめた 1 回の適用）を置き換える。
+
+| 段 | 既定の経路 | トンネルへ中継する送信元 |
+|---|---|---|
+| 段 1 | 共有 bridge のホスト側アドレス | 段 2（段数 1 なら出口なので下の行） |
+| 段 k（2 ≤ k < n） | 段 k−1 のアドレス | 段 k+1 |
+| 出口（段 n） | n ≥ 2 なら段 n−1、n = 1 ならホスト側アドレス | 共有 bridge のホスト側アドレス |
+| 経路外（`idle`） | ホスト側アドレス | なし |
 
 - 転送の既定は拒否。
-- トンネルがあるときだけ、`eth0` からトンネルへの転送を許可し、戻りは確立済みの通信だけを許可し、トンネルへ出る通信を NAT し、TCP の MSS を調整する。
-- 段コンテナは起動した直後に「転送を全部拒否」を自分で入れる。
+- トンネルがあるときだけ、上の表の送信元から `eth0` に入りトンネルへ出る転送を許可し、戻りは確立済みの通信だけを許可し、トンネルへ出る通信を NAT し、TCP の MSS を調整する。
 
 #### PathMtu
 `open` にするとき、出口のトンネルを 1500 にしてから、出口の段コンテナから固定の宛先へ分割禁止の ping を送り、通る最大の大きさを二分探索して設定する。測定できないときは 1280 にして警告を記録する。張り直しのたびに測り直す。
@@ -404,8 +458,8 @@ type ChainApplyResponse = {
 | Method | Endpoint | 内容 |
 |---|---|---|
 | GET・POST | `/health`・`/exec` | 既存のまま |
-| GET | `/stage/status` | トンネルのインターフェース名（なければ null）、規則の有無 |
-| POST | `/stage-rules` | 規則の適用。受け付ける行の形を限定する |
+| GET | `/stage/status` | `eth0` のアドレス、トンネルのインターフェース名（なければ null）、既定の経路、規則の有無 |
+| POST | `/stage-rules` | 既定の経路と規則の適用。受け付ける行の形を限定する |
 | POST | `/stage/mtu-probe`・`/stage/mtu` | 指定の大きさの ping、トンネルの MTU 設定 |
 | POST | `/stage/cache-file` | 宣言されたキャッシュ置き場の下のファイルだけを返す |
 
@@ -416,10 +470,10 @@ type ChainApplyResponse = {
 - Input: `{ requestId, action: "ensure" | "remove", deviceId, provider, role: "exit" | "hop", mac }`
 - Output: `{ requestId, ok, error? }`
 - 検証: 値の形式を確かめる。イメージ、保存領域、装置などは、依頼ではなくホストに導入した `vendors/<提供元>/profile.json` から読む（API が侵害されても任意の `docker run` はできない）。
-- `ensure`: bridge がなければ作る（名前 `vgw-<deviceId>`、割り当て範囲 `10.213.0.0/16` の空きの /28、`nat-unprotected`、送信元の経路確認 `rp_filter` は緩い方にする）。コンテナがないか、イメージや設定が違えば作り直す。
-- コンテナ: 名前 `vpngwgui-slot-<deviceId>`、固定の MAC とアドレス、`--restart always`、`--init`、`NET_ADMIN`、`ip_forward=1`、UDS の保存領域と `CTL_SOCKET_PATH`、宣言の保存領域と装置。
+- `ensure`: 共有ネットワーク `vpngwgui-chain` がなければ作る（bridge 名 `vgw-chain`、範囲 `10.213.0.0/16`、`nat-unprotected`、送信元の経路確認 `rp_filter` は緩い方にする）。コンテナがないか、イメージや設定が違えば作り直す。作り直しでは同じアドレスを使う。
+- コンテナ: 名前 `vpngwgui-slot-<deviceId>`、固定の MAC、作成時に空きから選んで固定するアドレス、`--restart always`、`--init`、`NET_ADMIN`、`ip_forward=1`、UDS の保存領域と `CTL_SOCKET_PATH`、宣言の保存領域と装置。
 - 保存領域: 出口は今の名前（`vpngwgui_proton-config` など。API が読み取る一覧キャッシュもそのまま使える）。入口は `vpngwgui-slot-<deviceId>-<名前>`。
-- `remove`: コンテナ、bridge、入口の保存領域を削除する。出口の保存領域は削除しない。
+- `remove`: コンテナと入口の保存領域を削除する。出口の保存領域は削除しない。共有ネットワークは、ホスト準備の `remove` でだけ削除する。
 - 冪等性: 同じ依頼は何度実行しても同じ結果になる。
 
 `profile.json` の宣言（`devices` は AdGuard VPN が `/dev/net/tun` を指定する）:
@@ -437,7 +491,7 @@ type ChainApplyResponse = {
 | データ | 置き場 | 内容 | 書き手 |
 |---|---|---|---|
 | デバイス登録 | API の `devices.json` | `deviceId`、提供元、役割、`hopId`、MAC | DeviceRegistry |
-| 経路 | API の `multihop/route.json` | 版、意図（connected・blocked・disconnected）、`ChainSpec`、計画（段ごとの `deviceId`、接続先 ID、接続名、国）、`lastDrop` | RouteStore |
+| 経路 | API の `multihop/route.json` | 版、意図（connected・blocked・disconnected）、多段の要求かどうか、`ChainSpec`、計画（段ごとの `deviceId`、接続先 ID、接続名、国）、`lastDrop` | RouteStore |
 | ログイン | デバイスごとの Docker の保存領域 | ベンダー CLI が管理する。API と proxy は中身を扱わない | ベンダー CLI |
 
 - 段が接続中かどうかは保存せず、毎回実物に問い合わせる。
@@ -458,22 +512,23 @@ type ChainApplyResponse = {
 
 ## Security Considerations
 - 常駐処理は root で動くため、依頼から受け取る値は識別子、提供元、役割、MAC に限る。
-- `nat-unprotected` の bridge は、外からコンテナへ転送できる。段コンテナは TCP の待ち受けを持たず、ホストの規則で LAN（出口への転送を除く）とその他からの転送を拒否する。
+- `nat-unprotected` の bridge は、外からコンテナへ転送できる。ホストの規則で、LAN（出口への転送）以外からの新しい転送を拒否する。
+- 共有 bridge では、侵害された段コンテナ（`NET_ADMIN` を持つ）が、他の段のアドレスになりすまして通信を横取りできる。出口へ向かう LAN の通信は、暗号化される前の状態でこの bridge を通る。共有 bridge を使う限り残る点である。
 - 全段コンテナは UDS の保存領域を共有する（今のランナーと同じ）。1 つの段が侵害されると他の段の UDS に届く点は残る。
 - `/stage-rules` と `/stage/cache-file` は、形とパスを限定して受け付ける。
 
 ## Testing Strategy
-- Unit: 計画（段の順、提供元、候補なし、プラン制限）、張り直し（位置 p、`dropHop` の番号の詰め直し、失敗時の遮断）、引き継ぎの 4 場合、段コンテナの規則と経路表の差分、nftables の `open`・`blocked`・`off`。
+- Unit: 計画（段の順、提供元、候補なし、プラン制限）、張り直し（位置 p、`dropHop` の番号の詰め直し）、段数と Kill Switch の組ごとの通信の扱い、今の画面での出口変更で入口が保たれること、引き継ぎの 4 場合、段コンテナの経路と規則、保護規則、nftables の `open`・`blocked`・`off`。
 - Integration: API と偽の proxy で呼び出し順を確認、今の接続系 API が出口デバイスに向くこと、常駐処理を偽の `docker` で実行して引数と拒否を確認、Compose の契約検査。
 - E2E（モック）: モック CLI は段コンテナ内にトンネル役のインターフェースを作る。今の画面の接続と切断が通る。
 - 実機（検証サーバ）:
   - 段数 1: LAN 役の端末から出口の国に出る。DNS 中継が経路を通る。コンテナ再作成後もログインが残る。出口コンテナを停止しても漏れない。ホスト再起動後に復元する。
-  - 段数 2・3・5: 出口の国、入口の停止で遮断または継続、設定した MTU で大きい通信が通る。
+  - 段数 2・3・5: 出口の国、入口の停止で遮断または継続、中継の段の再起動で段を飛ばした通信が出ないこと、経路外の段が中継を使えないこと、設定した MTU で大きい通信が通る。
 
 ## Performance & Scalability
 - 接続の時間は段数に比例する。POST は完了まで応答しない（今の web と API のコードに応答の時間制限は見当たらない。実機で 5 段の所要時間を確認する）。
 - 監視は段数分の CLI を並行に実行する。5 段で 1 回が 10 秒以内に終わることを確認する。
-- 段数の固定の上限はない。デバイス数は、割り当て範囲（/28 が 4096 個）とベンダーの同時接続数で決まる。
+- 段数の固定の上限はない。デバイス数は、割り当て範囲（`/16` のアドレス）とベンダーの同時接続数で決まる。
 
 ## Migration Strategy
 
@@ -487,11 +542,11 @@ graph TB
 ```
 
 0. **前提の確認（製品コードを書く前に手作業で）**
-   - 段コンテナと同じ条件（固定の MAC とアドレス、`nat-unprotected`）でログインし、作り直しても残ること（両ベンダー）。
-   - ホストの経路表で 2 つの bridge をつないだ状態で、VPN の 2 段接続が成立すること（両ベンダー）。成立しなければ、外側の段のコンテナを内側の段の bridge にも接続する方式を検討し、設計を見直す。
+   - 段コンテナと同じ条件（共有 bridge、固定の MAC とアドレス）でログインし、作り直しても残ること（両ベンダー）。
+   - ホストの保護規則を入れた状態で、3 段接続（両ベンダーを混ぜる）が成立すること。内側の段が名前解決でき、Proton の CLI が作るサーバ宛の経路も前の段を通ること。成立しなければ、設計を見直す。
    - Compose でランナーの起動数を 0 にして、イメージの作成と取得ができること。
 1. **段数 1 を通しで動かす**: 宣言と常駐処理 → デバイス登録と出口の準備 → 今の接続系 API の付け替え → `PUT /net/chain`、ホストの規則、DNS 中継 → MTU、監視、引き継ぎ → 今のランナーの廃止と、ホスト準備の更新。
-2. **段数 2 以上**: 段同士の経路表 → 入口のデバイス API → 候補の取得と計画 → 張り直し、`dropHop`、変更。
+2. **段数 2 以上**: 段の既定の経路と保護規則 → 入口のデバイス API → 候補の取得と計画 → 張り直し、`dropHop`、変更。
 3. **周辺**: ゲートウェイの検証機能、E2E モック、README。
 
 利用者への影響: ホスト準備の再実行が必須になる。出口のログインは一度やり直す。取り下げは、ホスト準備の `remove` で段コンテナを消してから、前の版の Compose に戻す（保存領域は残る）。
@@ -499,14 +554,15 @@ graph TB
 ## Open Questions / Risks
 
 利用者の判断が必要な点（本文は暫定の扱いで書いている）:
-- **Q1** 全体の Kill Switch 設定が無効のとき、段の切断で遮断するか。暫定は、段数 2 以上は遮断、段数 1 は今と同じく設定に従う。要件 1.3 と 4.1・4.4 が段数 1 で食い違う。
-- **Q2** 入口のある経路の接続中に、今の画面で接続先を変えたときの扱い。暫定は 409 で拒否する。
-- **Q3** 要件にない提供元指定 `"any"` を残すか。暫定は残す。
+- **Q1** 多段の要求で段を外して残りが 1 段になった後、出口が切れたときの扱い。暫定は、多段の要求として遮断を続ける。
+- **Q2** 多段の要求が切断され遮断中のときに、今の画面で接続した場合。暫定は、入口を保って張り直す。
+- **Q3** 入口のある経路の接続中の、今の画面での提供元の切替。暫定は、今と同じく拒否する（切断してから切り替える）。
 
 実機で確認するリスク:
-- VPN を張った状態で、ホストの経路表による段のつなぎが成立するか。VPN なしの構成では確認済み。これまでの VPN の多段の成功は、共有の bridge を使う構成である（Phase 0）。
-- Proton の CLI が作る経路が、中継を妨げないか（Phase 0）。
+- 共有 bridge で 3 段以上が成立するか。共有 bridge の 1 つの構成で記録が残るのは 2 段まで（Phase 0）。
+- 内側の段の名前解決と、Proton の CLI が作る経路が、前の段を通るか。通らない場合は、保護規則により接続に失敗する（漏れはしない）。
 - AdGuard のログインが、段コンテナの作成条件で保たれるか（Phase 0）。
+- 隣り合う段が同じサーバになると、前の段がそのサーバ宛をトンネルの外へ出そうとして拒否され、接続に失敗する可能性がある。
 - 接続先の一覧と ping の値が、段コンテナから今と同じように取れるか（Phase 1）。
 - 出口のサーバが ICMP を通さないと MTU を測れず、1280 になって速度が落ちる。
 - ホスト再起動の直後、API が起動するまでは、Kill Switch が無効だと LAN の通信が直接出る。
