@@ -13,6 +13,8 @@
 | `compose/` | root Compose の override fragment とホスト準備 CLI・処理 |
 | `scripts/` | bundle 作成、配布物・文書の検査などの開発支援 |
 | `e2e/` | hosted E2E、vendor-live E2E、共有クライアント |
+| `.github/workflows/` | bundle 検査、リリース、hosted E2E の CI |
+| `docs/` | 開発の運用規則（ブランチ運用など） |
 | `.kiro/steering/` | プロダクト・技術・構造・ロードマップの共有方針 |
 
 ### アプリケーション
@@ -35,4 +37,4 @@ Vitest の単体テストは機能の近くに置く。E2E は `e2e/hosted/`、`
 - `api/openapi.json`、`web/src/generated/`、`dist/` は生成物として扱い、直接編集しない。
 - 本体コードにベンダー分岐を追加せず、宣言を読んで動かす。
 
-_updated_at: 2026-11-19_
+_updated_at: 2026-12-13_（CI と docs のディレクトリを追記）

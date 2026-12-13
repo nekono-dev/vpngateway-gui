@@ -36,13 +36,13 @@
 - `package.json`（devDependencies と scripts）と `.gitignore` は E2E 基盤が所有する。`vendor-live-e2e` はこれを変更しない。
 
 ## Specs (dependency order)
-- [ ] e2e-tests -- 単一ノード Compose 構成の Web UI・API・Gateway lifecycle を検証する E2E と、hosted runner 上での実行基盤。Dependencies: none
+- [x] e2e-tests -- 単一ノード Compose 構成の Web UI・API・Gateway lifecycle を検証する E2E と、hosted runner 上での実行基盤。Dependencies: none
 - [ ] cicd -- push・PR でのテスト・検査・E2E の自動実行、失敗時のレポート保存、既存ワークフローとの統合。Dependencies: e2e-tests
 
 ## Phase 2（手動実行の実 VPN 試験。CI には載せない）
 
 ## Phase 2 Specs
-- [ ] vendor-live-e2e -- 検証サーバ（aitest）の実 runner を、端末から入力する資格情報と 2FA（準備処理）・AdGuard の保持セッションで、実 VPN に接続して出口 IP を確認する試験。Dependencies: e2e-tests（`e2e/common/` を共有。`e2e/hosted/` とモック構成は使わない）
+- [x] vendor-live-e2e -- 検証サーバ（aitest）の実 runner を、端末から入力する資格情報と 2FA（準備処理）・AdGuard の保持セッションで、実 VPN に接続して出口 IP を確認する試験。Dependencies: e2e-tests（`e2e/common/` を共有。`e2e/hosted/` とモック構成は使わない）
 
 ### Phase 2 の制約
 - `e2e-tests` の要件 1.6・Non-Goals（実 VPN アカウントを使わない）は変更しない。実 VPN の試験は別 spec に分ける。
@@ -51,10 +51,10 @@
 ## Phase 3（都市の選択と、都市単位の距離順）
 
 ### Phase 3 Existing Spec Updates
-- [ ] location-distance-sort -- 国と都市の座標を、配布物に同梱した Natural Earth の公開データから引き、利用者の国の首都からの距離で、国の行と都市の行を並べる。設定画面に利用者の場所のタブを追加する。距離は小数点以下第一位まで表示する。承認前（requirements-generated）のため、要件の見直しから行う（2026-11-08 の判断で、2 spec は統合せず別々に進める）。Dependencies: none（都市の一覧の入力の形（国コード・国名・都市名）は location-city-selection と揃える）
+- [x] location-distance-sort -- 国と都市の座標を、配布物に同梱した Natural Earth の公開データから引き、利用者の国の首都からの距離で、国の行と都市の行を並べる。設定画面に利用者の場所のタブを追加する。距離は小数点以下第一位まで表示する。2 spec は統合せず別々に進める（2026-11-08 の判断）。Dependencies: none（都市の一覧の入力の形（国コード・国名・都市名）は location-city-selection と揃える）
 
 ### Phase 3 Specs
-- [ ] location-city-selection -- ProtonVPN と AdGuard VPN で、同じ UI の国の行の下に都市を並べ、国または都市を指定して接続する（ProtonVPN の国ごとの都市の一覧の取得と保存、AdGuard VPN の一覧の組み替え、profile の宣言、E2E のモック）。Dependencies: none
+- [x] location-city-selection -- ProtonVPN と AdGuard VPN で、同じ UI の国の行の下に都市を並べ、国または都市を指定して接続する（ProtonVPN の国ごとの都市の一覧の取得と保存、AdGuard VPN の一覧の組み替え、profile の宣言、E2E のモック）。Dependencies: none
 
 ### Phase 3 の制約
 - `location-distance-sort` の要件は、都市の一覧が存在する前提で見直す。国と都市の座標は、配布物に同梱した Natural Earth の公開データ（パブリックドメイン）から引く。実行時に外部へ送る情報はない。距離の基点は、利用者の国の首都（都市単位の基点にはしない）。GeoNames は、利用者にアカウントを求めるため見送った（2026-11-08）。
@@ -81,7 +81,7 @@
 - **Rejected alternatives**: 既存インストーラを単一ノード専用として維持する案は不採用。ホスト準備まで全面廃止する案も採らない。
 
 ### Phase 5 Specs
-- [ ] single-node-deployment -- 全サービスを1 Linux ノードの Compose で運用する構成だけに統一し、分離トポロジー・遠隔配置・旧導入ツールを撤去する。ホスト準備は補助処理へ整理する。Dependencies: 現行の単一ホスト動作（都市選択完了後の 5ab7d2b を基点）
+- [x] single-node-deployment -- 全サービスを1 Linux ノードの Compose で運用する構成だけに統一し、分離トポロジー・遠隔配置・旧導入ツールを撤去する。ホスト準備は補助処理へ整理する。Dependencies: 現行の単一ホスト動作（都市選択完了後の 5ab7d2b を基点）
 
 ### Phase 5 の通信と責務
 - Web HTTPS は `WEB_HTTPS_ENABLED` で任意に有効化し、既定 OFF。Web→API は同一ノード内の HTTP とし、API の host port 公開と必須 CA 依存はない。
@@ -90,7 +90,11 @@
 - Kill Switch は透過ゲートウェイの LAN 転送を対象とし、明示的プロキシのみの利用では停止時遮断を保証しない。
 - Compose project 名は `vpngwgui` に固定。通常の `down` は named volume を保持し、`down -v` のみデータを削除する。host-preparation `remove` は Compose `down` の後に実行する。
 - 未リリースの旧方式に対する移行・互換対応・保存データ引き継ぎは行わない。README は新方式の新規導入を案内する。
-- この Phase の完了時には、旧導入ツールと専用の導入テストをリポジトリから撤去し、Compose bundle の検査 workflow を配布資材の検査に使う。現行 checkout では撤去タスクの完了まで旧資材が残る。
+- 旧導入ツールと専用の導入テストはリポジトリから撤去済みで、Compose bundle の検査 workflow を配布資材の検査に使う。
 - Compose、ホスト準備、ローカル通信、配布・文書の境界で仕様内の作業を分ける。Web/API のプロセス統合と多段接続本体の実装はこの Phase の範囲外。
 
 詳細: `.kiro/specs/single-node-deployment/brief.md`、意思記録 `.kiro/discovery/single-node-deployment-intent.md`。
+
+## ロードマップ外で完了した spec
+
+- [x] dark-mode -- Web UI の明暗テーマの切り替えと、テーマの保存。
