@@ -1,17 +1,5 @@
 # Codex 向け作業規約
 
-## cc-sdd の導入と更新
-
-このプロジェクトでは cc-sdd の Codex Skills を使う。セッション開始時に次を実行する。
-
-```sh
-sh scripts/cc-sdd-session-start.sh --codex
-```
-
-スクリプトは17個すべての `SKILL.md` が存在する場合は何も変更せず終了し、1つでも不足する場合だけ `--codex-skills --lang ja --overwrite force` で導入する。不足時は導入コマンドを実行し、必要な書き込み権限の承認は Codex に委ねる。`AGENTS.md` は実行に失敗した場合も退避・復元する。`--overwrite skip` は使わない。Codex で Claude のフックが動くとは仮定しない。
-
-生成先は `.agents/skills/kiro-*/`、共通テンプレートは `.kiro/settings/`。生成スキルは Git 管理せず、不足している環境でだけ導入する。書き込み権限やネットワークの制限で導入できない場合は、制限を報告し、導入済みとは扱わない。制限の回避や設定の緩和は行わない。スキルの自動検出に反映されない場合はセッションを開始し直す。
-
 ## 現在の作業の把握
 
 - 最初に `git status --short --branch` と差分を確認し、既存の未コミット変更を保持する。

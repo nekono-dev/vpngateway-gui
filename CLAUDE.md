@@ -91,10 +91,6 @@ Skills are located in `.claude/skills/kiro-*/SKILL.md`
 - Select skills from their descriptions or metadata first, then read only the selected skills and the references needed for the task.
 - Follow explicit host and project rules and retain required workflow checks. Do not skip relevant skills just because the task is small.
 
-## Skill Updates
-- At session start, the SessionStart hook in `.claude/settings.json` runs `scripts/cc-sdd-session-start.sh`. It installs or updates the skills and settings with cc-sdd (`--overwrite force`), and it restores this file afterwards, so the content of CLAUDE.md is never overwritten.
-- Do not use `--overwrite skip`: it also blocks the creation of new files, so a fresh environment would get no skills.
-
 ## Development Rules
 - 3-phase approval workflow: Requirements → Design → Tasks → Implementation
 - Human review required each phase; use `-y` only for intentional fast-track
