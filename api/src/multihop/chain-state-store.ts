@@ -4,7 +4,6 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, join } from "node:path";
 import { stateDir } from "../providers/provider-state-paths.js";
 import type { ConnectionStatus } from "../schemas/connection.js";
-import type { StageNetwork } from "./chain-network.js";
 
 export type ChainState = "connected" | "disconnected" | "blocked" | "unknown" | "blockFailed";
 export type ChainHopStatus = {
@@ -16,7 +15,6 @@ export type ChainHopStatus = {
   onFailure: "dropHop" | "blockAll";
   location?: string;
   country?: string;
-  network?: StageNetwork;
 };
 export type ChainStatus = { state: ChainState; hops: ReadonlyArray<ChainHopStatus>; exitMtu?: number };
 export type ChainEvent = {
