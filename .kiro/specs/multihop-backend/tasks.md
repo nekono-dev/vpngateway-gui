@@ -89,7 +89,7 @@
   - _Boundary: HostRules, StageRules_
   - _Requirements: 1.1, 4.1, 6.1, 6.3_
 
-- [ ] 2.7 段コンテナの中で、状態の取得と、経路・規則の適用を受け付ける
+- [x] 2.7 段コンテナの中で、状態の取得と、経路・規則の適用を受け付ける
   - 状態（各網のアドレス、トンネルの名前、既定の経路、規則の有無）を返し、既定の経路と規則を適用する。受け付ける行の形を限定し、失敗したら遮断する
   - 権限を落として動くランナーでも、必要な操作だけが実行できるようにする
   - 流用: `stage-rules.ts`（適用と失敗時の遮断）、`runner.ts`、段コンテナへの転送（`runner-forward.ts`）
@@ -434,3 +434,5 @@
 - 2.5 と 5.1 の境界: 常駐処理は placement の形式検査と restart の実行、段数 1 の出口の配置だけを行い、段数 2 以上は `multi-stage placement is not supported yet` で拒否する。段の間の網（網名・/28 の割り方・eth1 の付け外し・IP の固定 .2/.3）は 5.1 で実装する。メモは `notes-5-1-worker-network-draft.md`。段数の上限は設けない（桁数の上限 9 桁だけ）。位置・段数の数値表記は、jq が採用した値の `tojson` で検査する（jq 1.7 で確認。jq 1.6 では未確認）。
 - 2.5 の受け入れ済みの限界（利用者が承認）: ① 注入時計が止まったままだと、応答がない場合にポーリングが終わらない（本番は `performance.now` の単調時計で、止まらない）。② 期限後に公開され最終読み取りで見えなかった応答は timeout になる。③ DeviceRegistry に volume・runnerSlot・runnerImage・runnerNetwork・dataPath が残っている（識別の項目だけにする整理は後続）。
 - 2.6: 規則の生成は `proxy/src/network/chain-rules.ts`（入力検査は `checkStageInput`/`checkHostInput` の 2 か所だけ）。段コンテナの網の名前（eth0/eth1）は位置から決め、トンネル名は文字列で eth0/eth1 以外に限る。戻りは `ct state established` のみ。ホストの出口の表は 200、優先度は 200〜203（除外ドメイン用の表 100・優先度 100 と衝突しない）。main 表を引く規則はすべて `suppress_prefixlength 0` を付け、DNS 中継は LAN 宛てに限る。nft/ip の実構文は未確認で、実機確認は 5.x。旧 multihop-rules.ts/stage-rules.ts は 2.11 で削除する。
+- 2.7: 段コンテナの受け口は `proxy/src/exec/{stage-rules,stage-endpoints,stage-shared}.ts` と `proxy/src/runner-router.ts`。本体は 2.6 の生成結果 `{kind, routeCommands, nftScript}` の形だけを受け付け、旧形式は拒否する。トンネル名・経由先・送信元は段コンテナ自身の実状態（`ip -j`）と照合する。適用の順は、既定拒否、経路、許可規則の公開。同じ段への適用は直列化し、失敗時は遮断の確認結果を `blocked` で返す。外部コマンドは専用のプロセスグループで起動し、期限切れや異常終了のときはグループの消滅を確認する。確認できないものは未確認として記録し、以後の変更を伴う起動を拒否する（409）。テスト用の偽段コンテナは `*.test-helper.ts`（build 対象外）。API 側の `proxy-client.ts` の `applyStageRules` は旧形式のままなので、2.10 で直す。
+- 2.7 の受け入れ済みの限界（利用者が承認）: ① 状態を読むだけの `ip`・`nft list` は、未確認の有無の確認を通さずに起動する（変更を伴う起動はすべて起動直前の確認を通る）。② 確認の時点でまだ終了処理中のコマンドは検出できない。③ 実機の sudo が配下を同じプロセスグループに置くこと、`--init` による刈り取り、`ip -j` の対応は未確認（5.x で実機確認）。④ 未確認の記録はプロセス内だけで、手で解除する手段はない。⑤ `readRequestBody` に長さの上限がない（共有部品。2.8 の前に判断する）。⑥ 期限 10 秒＋猶予は API 側の待ち 30 秒に収まるか、2.10 で確かめる。
