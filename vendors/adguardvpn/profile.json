@@ -2,7 +2,11 @@
   "vendor": "adguardvpn",
   "displayName": "AdGuard VPN",
   "binary": "/usr/local/bin/adguardvpn-cli",
-  "slotRuntime": { "image": "vpngwgui-runner-adguardvpn", "network": "vpngwgui-runner-adguardvpn", "dataPath": "/home/vpngwgui/.local/share/adguardvpn-cli" },
+  "slotRuntime": {
+    "image": "vpngwgui-runner-adguardvpn",
+    "volumes": [{ "name": "adguard-data", "path": "/home/vpngwgui/.local/share/adguardvpn-cli" }],
+    "devices": ["/dev/net/tun"]
+  },
   "gatewayNetwork": { "bridgeIface": "br-vgw-adg", "runnerAddress": "172.31.40.2" },
   "locationTarget": { "city": "cityName", "unavailableFavorite": "countryFallback", "fallbackProvider": "adguard" },
   "outputFormat": "text",

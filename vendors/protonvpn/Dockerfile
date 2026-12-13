@@ -29,8 +29,9 @@ ENV DEBIAN_FRONTEND=noninteractive
 # - libsecret-tools: 検証用のsecret-tool（Secret Serviceの動作確認。実行には不要）。iproute2: 経路操作用。
 # - util-linux(setpriv): rootのエントリポイントから非root（vpngwgui）へ権限を落とすため。
 # - sudo: 非rootのrunner.jsが出口・中継規則を適用する際、nft/ipだけを実行するため。
+# - iputils-ping: 段の通信サイズ測定で分割禁止（ping -M do）を使うため（BusyBox の ping は分割禁止に対応しない）。
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl gnupg apt-transport-https dbus libsecret-tools iproute2 nftables util-linux procps sudo \
+  && apt-get install -y --no-install-recommends ca-certificates curl gnupg apt-transport-https dbus libsecret-tools iproute2 nftables util-linux procps sudo iputils-ping \
   && curl -fsSL -o /tmp/protonvpn-release.deb https://repo.protonvpn.com/debian/dists/stable/main/binary-all/protonvpn-stable-release_1.0.8_all.deb \
   && dpkg -i /tmp/protonvpn-release.deb \
   && apt-get update \

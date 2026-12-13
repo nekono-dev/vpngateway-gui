@@ -36,6 +36,7 @@ const PLACEHOLDER_TOKEN = /^%([A-Z_]+)%$/;
  *              - text形式では`output.connectedPattern`・`output.locationPattern`が必要（コード側に既定の書式を持たないため）。
  *              - `source: "secret"`のプレースホルダーは、argvに置かず、`pattern`が改行・制御文字を許さないこと。
  *              - `loginMethod: "credentials"`の`login`は、`stdin`を宣言し、`stdin`の`%KEY%`は`secret`のプレースホルダーであること。
+ *              - `slotRuntime`がある場合、保存領域の名前が重複せず、場所をPOSIXで正規化した後に重複・ルート（/）・`..`を含まないこと。
  * 例: validateProfile(profile) // 問題なければ何も返さない
  */
 export function validateProfile(profile: VendorProfile): void {
@@ -64,6 +65,9 @@ export function validateProfile(profile: VendorProfile): void {
       throw new Error('invalid vendor profile: "login.stdin" is required when loginMethod is "credentials"');
     }
   }
+  if (profile.slotRuntime !== undefined) {
+    assertUniqueSlotVolumes(profile.slotRuntime.volumes);
+  }
   const account = actions.account;
   if (account) {
     assertValidRegExp("account.notLoggedInPattern", account.notLoggedInPattern);
@@ -71,6 +75,51 @@ export function validateProfile(profile: VendorProfile): void {
       assertValidRegExp(`account.plans[${plan.id}].pattern`, plan.pattern);
       assertValidRegExp(`account.plans[${plan.id}].usageNote.pattern`, plan.usageNote?.pattern, "im");
     }
+  }
+}
+
+/**
+ * 目的: 保存領域の場所（絶対パス）を POSIX の規則で正規化する。Docker は同じ規則で場所を正規化して重複を判定するため、
+ *       生の文字列で比べると `/data` と `/data/` を別物として通してしまうので、比較の前にこれを通す。
+ * 入力: path(スキーマ検証済みの絶対パス)。
+ * 出力: 正規化した絶対パス（末尾の / を除き、連続する / を畳み、. 要素を除いたもの。ルートは "/"）。
+ * 失敗時の方針: `..` 要素を含む場合は例外を投げる（どこを指すかをロード時に確定できず、Docker の解釈とずれうるため）。
+ * 例: normalizeSlotVolumePath("//data/./x/") // => "/data/x"
+ */
+function normalizeSlotVolumePath(path: string): string {
+  const segments: string[] = [];
+  for (const segment of path.split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") {
+      throw new Error(`invalid vendor profile: slotRuntime.volumes path must not contain ".." (${path})`);
+    }
+    segments.push(segment);
+  }
+  return `/${segments.join("/")}`;
+}
+
+/**
+ * 目的: 段コンテナの保存領域の名前と場所が、それぞれ重複しないことを検証する（同じ名前・同じ場所を二重に付けると、起動時の衝突になるため）。
+ *       場所は正規化してから比べ、正規化後にルート（/）になる場所は拒否する（Docker がルートへのマウントを拒否するため）。
+ * 入力: volumes(スキーマ検証済みの保存領域の配列)。
+ * 出力: なし。重複・ルート・`..` を含む場所があれば例外を投げる。
+ */
+function assertUniqueSlotVolumes(volumes: { name: string; path: string }[]): void {
+  const names = new Set<string>();
+  const paths = new Set<string>();
+  for (const volume of volumes) {
+    if (names.has(volume.name)) {
+      throw new Error(`invalid vendor profile: slotRuntime.volumes has duplicate name "${volume.name}"`);
+    }
+    const normalized = normalizeSlotVolumePath(volume.path);
+    if (normalized === "/") {
+      throw new Error(`invalid vendor profile: slotRuntime.volumes path must not be the root (${volume.path})`);
+    }
+    if (paths.has(normalized)) {
+      throw new Error(`invalid vendor profile: slotRuntime.volumes has duplicate path "${volume.path}" (normalized: ${normalized})`);
+    }
+    names.add(volume.name);
+    paths.add(normalized);
   }
 }
 

@@ -42,7 +42,8 @@ FROM node:22-alpine
 # AdGuard VPN CLIは非rootユーザー実行時、TUNインターフェース設定（ip link等）の実行にsudoを要求する
 # （cap_add: NET_ADMINを付与していてもCLI内部の実装上sudo経由での昇格が必須）。
 # 既存のCLI要件によりvpngwguiにパスワードなしsudoを付与する（AdGuardのみ）。iproute2はCLIがip経路を操作するため。
-RUN apk add --no-cache sudo iproute2 nftables \
+# iputils（ping）は、段の通信サイズ測定で分割禁止（ping -M do）を使うために入れる。BusyBox の ping は分割禁止に対応しない。
+RUN apk add --no-cache sudo iproute2 nftables iputils \
   && addgroup -g 10001 vpngwgui && adduser -D -u 10001 -G vpngwgui vpngwgui \
   && echo "vpngwgui ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/vpngwgui \
   && chmod 0440 /etc/sudoers.d/vpngwgui
