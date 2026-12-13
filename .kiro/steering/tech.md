@@ -54,6 +54,24 @@ npm test
 npm run test:e2e-unit
 npm run build
 npm run generate:api-client
+npm run test:e2e          # hosted E2E（モックの VPN runner を使う）
+npm run test:vendor-live  # 実 VPN の試験。端末から手動で実行する
 ```
 
-_updated_at: 2026-11-19_
+`npm test` は、各アプリの単体テストに加えて、ベンダー中立性の検査とホスト準備・検証デプロイの shell テストも実行する。
+
+## CI と配布
+
+| 契機 | 実行内容 |
+|---|---|
+| `main` への PR、`feature/**` への push | Compose bundle（配布物一式）の内容と構成の検査 |
+| `v*` タグの push | 上の検査の後、bundle と checksum を GitHub Release に添付 |
+| 手動実行 | hosted E2E（実行時間が長いため） |
+
+単体テスト（`npm test`）は CI では自動実行しないので、手元で実行して確かめる。
+
+## ブランチ運用
+
+`main` は直接 commit せず、`feature/*` を別の作業ツリーで作って PR を出す。規則は `docs/branch-rule_ja.md` を参照する。
+
+_updated_at: 2026-12-13_（CI・ブランチ運用・テストコマンドを追記）
