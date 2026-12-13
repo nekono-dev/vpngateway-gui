@@ -1,26 +1,103 @@
 #!/bin/sh
-# 責務: slot worker の登録照合・冪等性・置換を Docker mock で検証する。
+# 責務: slot worker の依頼の検査、待機の配置、作り直し、削除、中断後の再処理を偽の docker で検証する。
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../../.." && pwd)
 temporary=$(mktemp -d)
-trap 'if [ -n "${worker_pid:-}" ]; then kill "$worker_pid" 2>/dev/null || :; wait "$worker_pid" 2>/dev/null || :; fi; rm -rf "$temporary"' EXIT HUP INT TERM
-mkdir -p "$temporary/bin" "$temporary/requests" "$temporary/responses" "$temporary/processed"
+worker_pid=
+# 終了時は worker を SIGKILL で止めるだけにし、wait では待たない（回収の待ちで止まらないため）。
+cleanup() {
+  if [ -n "$worker_pid" ]; then
+    kill -KILL "$worker_pid" 2>/dev/null || :
+  fi
+  rm -rf "$temporary"
+}
+trap cleanup EXIT HUP INT TERM
+
+fail() {
+  printf '%s\n' "slot-worker test failed: $*" >&2
+  exit 1
+}
+
+mkdir -p "$temporary/bin" "$temporary/requests" "$temporary/responses" "$temporary/processed" "$temporary/state" "$temporary/vendors/alpha" "$temporary/vendors/beta" "$temporary/vendors/broken"
+export DOCKER_LOG="$temporary/docker.log" DOCKER_STATE="$temporary/state"
+: > "$DOCKER_LOG"
+# compose が作った出口の保存領域を模す（ラベルなし）。出口の削除で残ることを確かめる。
+printf 'compose\n' > "$DOCKER_STATE/vol-vpngwgui_alpha-data"
+printf 'compose\n' > "$DOCKER_STATE/vol-vpngwgui_alpha-config"
+
+# 偽の docker。呼び出しを記録し、網・保存領域・段コンテナの実状態を state に持つ。
 cat > "$temporary/bin/docker" <<'MOCK'
 #!/bin/sh
 printf '%s\n' "$*" >> "$DOCKER_LOG"
-case "$1" in
-  ps)
-    case "$*" in *vpngwgui.request=crash-recovery*) [ -f "$CRASH_MARKER" ] && { printf '%s\n' existing-container; exit 0; } ;; esac
-    exit 1 ;;
-  inspect)
-    case "$*" in *vpngwgui-slot-accepted*) exit 1 ;; esac
-    case "$*" in *vpngwgui.request=accepted*) exit 0 ;; esac
-    exit 1 ;;
-  rm) exit 0 ;;
-  run)
-    case "$*" in *vpngwgui.request=failed*) exit 1 ;; esac
-    case "$*" in *vpngwgui.request=crash-recovery*) touch "$CRASH_MARKER"; kill -KILL "$PPID" 2>/dev/null || :; exit 0 ;; esac
+if [ -f "$DOCKER_STATE/daemon-down" ]; then
+  printf '%s\n' 'Cannot connect to the Docker daemon' >&2
+  exit 1
+fi
+case "$1 $2" in
+  "network inspect")
+    if [ -f "$DOCKER_STATE/network-$5" ]; then cat "$DOCKER_STATE/network-$5"; else printf '%s\n' "Error: No such network: $5" >&2; exit 1; fi ;;
+  "network create")
+    for last in "$@"; do name=$last; done
+    printf 'id-%s\n' "$(date +%s%N)" > "$DOCKER_STATE/network-$name" ;;
+  "volume inspect")
+    if [ -f "$DOCKER_STATE/vol-$5" ]; then printf '%s\n' "$5"; else printf '%s\n' "Error: No such volume: $5" >&2; exit 1; fi ;;
+  "volume create")
+    for last in "$@"; do name=$last; done
+    printf '%s\n' "$*" > "$DOCKER_STATE/vol-$name" ;;
+  "volume rm")
+    if [ -f "$DOCKER_STATE/vol-$3" ]; then rm -f "$DOCKER_STATE/vol-$3"; else printf '%s\n' "Error: No such volume: $3" >&2; exit 1; fi ;;
+  "volume ls")
+    if [ -f "$DOCKER_STATE/ls-fail" ]; then printf '%s\n' 'Cannot connect to the Docker daemon' >&2; exit 1; fi
+    filters=
+    for arg in "$@"; do
+      case "$arg" in label=*) filters="$filters ${arg#label=}" ;; esac
+    done
+    for file in "$DOCKER_STATE"/vol-*; do
+      [ -f "$file" ] || continue
+      match=1
+      for kv in $filters; do grep -Fq -- "--label $kv" "$file" || match=0; done
+      if [ "$match" -eq 1 ]; then printf '%s\n' "${file##*/vol-}"; fi
+    done ;;
+  "inspect -f")
+    name=$4
+    if [ ! -f "$DOCKER_STATE/container-$name" ]; then printf '%s\n' "Error: No such container: $name" >&2; exit 1; fi
+    case "$3" in
+      *vpngwgui.spec*) cat "$DOCKER_STATE/container-$name" ;;
+      *State.Running*) if [ -f "$DOCKER_STATE/running-$name" ]; then printf '%s\n' true; else printf '%s\n' false; fi ;;
+      *NetworkSettings*) if [ -f "$DOCKER_STATE/cnet-$name" ]; then cat "$DOCKER_STATE/cnet-$name"; fi ;;
+      *'{{.Id}}'*) printf 'cid-%s\n' "$name" ;;
+      *) exit 1 ;;
+    esac ;;
+  "rm -f")
+    if [ ! -f "$DOCKER_STATE/container-$3" ]; then printf '%s\n' "Error: No such container: $3" >&2; exit 1; fi
+    rm -f "$DOCKER_STATE/container-$3" "$DOCKER_STATE/running-$3" "$DOCKER_STATE/cnet-$3"
     exit 0 ;;
+  "run -d")
+    name= spec= net=
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --name) name=$2 ;;
+        --label)
+          case "$2" in vpngwgui.spec=*) spec=${2#vpngwgui.spec=} ;; esac ;;
+        --network)
+          net=${2#name=}
+          net=${net%%,*} ;;
+      esac
+      shift
+    done
+    if [ -f "$DOCKER_STATE/fail-$name" ]; then printf '%s\n' 'docker run failed' >&2; exit 1; fi
+    if [ ! -f "$DOCKER_STATE/network-$net" ]; then printf '%s\n' "Error: network $net not found" >&2; exit 1; fi
+    printf '%s\n' "$spec" > "$DOCKER_STATE/container-$name"
+    : > "$DOCKER_STATE/running-$name"
+    cat "$DOCKER_STATE/network-$net" > "$DOCKER_STATE/cnet-$name"
+    if [ -f "$DOCKER_STATE/crash-$name" ]; then
+      rm -f "$DOCKER_STATE/crash-$name"
+      kill -KILL "$PPID"
+    fi
+    printf '%s\n' "$name" ;;
+  *)
+    printf '%s\n' "unexpected docker call: $*" >&2
+    exit 1 ;;
 esac
 MOCK
 cat > "$temporary/bin/sleep" <<'MOCK'
@@ -28,55 +105,548 @@ cat > "$temporary/bin/sleep" <<'MOCK'
 /bin/sleep 0.05
 MOCK
 chmod +x "$temporary/bin/docker" "$temporary/bin/sleep"
-cat > "$temporary/registry.json" <<'JSON'
-[{"deviceId":"device-a","provider":"provider-x","mac":"02:00:00:00:00:01","volume":"slot-data-a","runnerSlot":"slot-a","runnerImage":"image-x","runnerNetwork":"network-x","dataPath":"/data"}]
+# 応答の生成だけを失敗させられる jq。フラグがあるときだけ -cn（応答の生成）を失敗させる。
+real_jq=$(command -v jq)
+export REAL_JQ="$real_jq"
+cat > "$temporary/bin/jq" <<'MOCK'
+#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = '-cn' ] && [ -f "$DOCKER_STATE/jq-fail" ]; then exit 1; fi
+done
+exec "$REAL_JQ" "$@"
+MOCK
+chmod +x "$temporary/bin/jq"
+# 依頼の内容の照合に使う stat だけを失敗させられる偽の stat。フラグがあるときだけ失敗する。
+real_stat=$(command -v stat)
+export REAL_STAT="$real_stat"
+cat > "$temporary/bin/stat" <<'MOCK'
+#!/bin/sh
+if [ -f "$DOCKER_STATE/stat-fail" ]; then exit 1; fi
+exec "$REAL_STAT" "$@"
+MOCK
+chmod +x "$temporary/bin/stat"
+
+# 試験用の宣言。実在のベンダー名は、ベンダー中立性の検査の対象になるため使わない。
+cat > "$temporary/vendors/alpha/profile.json" <<'JSON'
+{"slotRuntime":{"image":"vpngwgui-runner-alpha","volumes":[{"name":"alpha-data","path":"/var/lib/alpha"},{"name":"alpha-config","path":"/etc/alpha"}],"devices":["/dev/net/tun"]}}
 JSON
-export DOCKER_LOG="$temporary/docker.log"
-export CRASH_MARKER="$temporary/crash.marker"
-request() {
-  id=$1 mac=$2
-  cat > "$temporary/requests/$id.json" <<JSON
-{"requestId":"$id","chainId":"chain","hopId":"hop","position":0,"deviceId":"device-a","provider":"provider-x","mac":"$mac","volume":"slot-data-a","runnerSlot":"slot-a","runnerImage":"image-x","runnerNetwork":"network-x","dataPath":"/data","createdAt":"now"}
+cat > "$temporary/vendors/beta/profile.json" <<'JSON'
+{"slotRuntime":{"image":"vpngwgui-runner-beta","volumes":[],"devices":[]}}
 JSON
+cat > "$temporary/vendors/broken/profile.json" <<'JSON'
+{"slotRuntime":{"image":"vpngwgui-runner-broken","volumes":[{"name":"../escape","path":"/var/lib/broken"}],"devices":[]}}
+JSON
+
+# 登録の役割は登録側が持つ（依頼から変えられない）。deviceId は 11 桁の 16 進。
+EXIT_A=0a1b2c3d4e5
+HOP_A=1f2e3d4c5b6
+EXIT_B=2b3c4d5e6f7
+RUNFAIL=3c4d5e6f7a8
+CRASH=4d5e6f7a8b9
+NOPROF=5e6f7a8b9c0
+BROKEN=6f7a8b9c0d1
+CRASH2=7a8b9c0d1e2
+cat > "$temporary/registry.json" <<JSON
+[
+  {"deviceId":"$EXIT_A","provider":"alpha","role":"exit","mac":"02:00:00:00:00:01","loginState":"unknown"},
+  {"deviceId":"$HOP_A","provider":"alpha","role":"hop","mac":"02:00:00:00:00:02","loginState":"unknown"},
+  {"deviceId":"$EXIT_B","provider":"beta","role":"exit","mac":"02:00:00:00:00:03","loginState":"unknown"},
+  {"deviceId":"$RUNFAIL","provider":"alpha","role":"hop","mac":"02:00:00:00:00:04","loginState":"unknown"},
+  {"deviceId":"$CRASH","provider":"alpha","role":"hop","mac":"02:00:00:00:00:05","loginState":"unknown"},
+  {"deviceId":"$NOPROF","provider":"nosuch","role":"exit","mac":"02:00:00:00:00:06","loginState":"unknown"},
+  {"deviceId":"$BROKEN","provider":"broken","role":"exit","mac":"02:00:00:00:00:07","loginState":"unknown"},
+  {"deviceId":"$CRASH2","provider":"alpha","role":"hop","mac":"02:00:00:00:00:08","loginState":"unknown"}
+]
+JSON
+
+export SLOT_REQUEST_DIR="$temporary/requests" SLOT_RESPONSE_DIR="$temporary/responses" DEVICE_REGISTRY_FILE="$temporary/registry.json" SLOT_PROCESSED_DIR="$temporary/processed" SLOT_VENDORS_DIR="$temporary/vendors" SLOT_RESOLV_DIR="$temporary/resolv" SLOT_DNS=1.1.1.1
+export PATH="$temporary/bin:$PATH"
+start_worker() {
+  sh "$root/compose/host-preparation/slot-worker.sh" &
+  worker_pid=$!
 }
-request accepted 02:00:00:00:00:01
-ln -s "$temporary/outside" "$temporary/responses/accepted.json"
-request rejected 02:00:00:00:00:02
-request failed 02:00:00:00:00:01
-request crash-recovery 02:00:00:00:00:01
-printf 'outside data\n' > "$temporary/outside"
-SLOT_REQUEST_DIR="$temporary/requests" SLOT_RESPONSE_DIR="$temporary/responses" DEVICE_REGISTRY_FILE="$temporary/registry.json" SLOT_PROCESSED_DIR="$temporary/processed" PATH="$temporary/bin:$PATH" sh "$root/compose/host-preparation/slot-worker.sh" &
-worker_pid=$!
-attempt=0
-while [ "$attempt" -lt 100 ]; do
-  if [ -f "$CRASH_MARKER" ]; then break; fi
-  attempt=$((attempt + 1))
-  /bin/sleep 0.05
-done
-kill "$worker_pid" 2>/dev/null || :
-wait "$worker_pid" 2>/dev/null || :
+# 環境変数を指定して worker を起動する（上限の試験用）。引数: 変数=値 ...
+start_worker_env() {
+  env "$@" sh "$root/compose/host-preparation/slot-worker.sh" &
+  worker_pid=$!
+}
+# 子が終わったかを /proc の状態で確かめる（終了済みか、回収待ちの zombie なら終わっている）。引数: pid
+worker_gone() {
+  [ -d "/proc/$1" ] || return 0
+  grep -q '^State:[[:space:]]*Z' "/proc/$1/status" 2>/dev/null
+}
+# 子が終わるまで、上限付きで待つ。終わらなければ失敗にする。引数: pid
+# wait 組み込みは、終了の信号を取りこぼすと止まることがあるため、状態を読んで待つ。
+await_worker_exit() {
+  attempt=0
+  until worker_gone "$1"; do
+    attempt=$((attempt + 1))
+    [ "$attempt" -le 200 ] || fail "worker did not exit: $1"
+    /bin/sleep 0.05
+  done
+}
+# 起動中の worker を止める（止まっていれば何もしない）。
+stop_worker() {
+  if [ -n "$worker_pid" ]; then
+    kill -KILL "$worker_pid" 2>/dev/null || :
+    await_worker_exit "$worker_pid"
+    worker_pid=
+  fi
+}
+start_worker
+
+# 依頼の JSON を作る。引数: requestId action deviceId provider role mac
+request() {
+  printf '{"requestId":"%s","action":"%s","deviceId":"%s","provider":"%s","role":"%s","mac":"%s"}\n' "$1" "$2" "$3" "$4" "$5" "$6"
+}
+# 依頼を原子的に置く。引数: 依頼のファイル名（拡張子なし） 内容
+submit() {
+  printf '%s\n' "$2" > "$temporary/requests/.$1.tmp"
+  mv "$temporary/requests/.$1.tmp" "$temporary/requests/$1.json"
+}
+wait_response() {
+  attempt=0
+  while [ ! -f "$temporary/responses/$1.json" ] || [ -L "$temporary/responses/$1.json" ]; do
+    attempt=$((attempt + 1))
+    [ "$attempt" -le 200 ] || fail "response timeout: $1"
+    /bin/sleep 0.05
+  done
+}
+expect_ok() {
+  wait_response "$1"
+  grep -Eq "\"requestId\"[[:space:]]*:[[:space:]]*\"$1\"" "$temporary/responses/$1.json" || fail "$1 response has another requestId: $(cat "$temporary/responses/$1.json")"
+  grep -Eq '"ok"[[:space:]]*:[[:space:]]*true' "$temporary/responses/$1.json" || fail "$1 is not ok: $(cat "$temporary/responses/$1.json")"
+}
+expect_error() {
+  wait_response "$1"
+  grep -Eq '"ok"[[:space:]]*:[[:space:]]*false' "$temporary/responses/$1.json" || fail "$1 is not an error: $(cat "$temporary/responses/$1.json")"
+  grep -Eq "\"error\"[[:space:]]*:[[:space:]]*\"$2\"" "$temporary/responses/$1.json" || fail "$1 error is not $2: $(cat "$temporary/responses/$1.json")"
+}
+# 既存の応答（無効な内容や別の requestId）が、指定の requestId の ok の応答に置き換わるまで待つ。引数: requestId
+# 応答が FIFO のときは開かずに待つ（開くと止まるため -f で先に確かめる）。
+wait_ok_response() {
+  attempt=0
+  until [ -f "$temporary/responses/$1.json" ] && [ ! -L "$temporary/responses/$1.json" ] \
+    && grep -Eq "\"requestId\"[[:space:]]*:[[:space:]]*\"$1\"" "$temporary/responses/$1.json" \
+    && grep -Eq '"ok"[[:space:]]*:[[:space:]]*true' "$temporary/responses/$1.json"; do
+    attempt=$((attempt + 1))
+    [ "$attempt" -le 200 ] || fail "response was not replaced with ok: $1"
+    /bin/sleep 0.05
+  done
+}
+# 処理済みの印が付くまで待つ。応答の公開の後に印を付けるため、応答を確かめた直後は、まだ付いていないことがある。引数: requestId
+wait_processed() {
+  attempt=0
+  while [ ! -e "$temporary/processed/$1" ]; do
+    attempt=$((attempt + 1))
+    [ "$attempt" -le 200 ] || fail "not marked processed: $1"
+    /bin/sleep 0.05
+  done
+}
+count_log() {
+  grep -c -- "^$1" "$DOCKER_LOG" || :
+}
+count_runs() {
+  grep -c -- "^run -d .*--name $1 " "$DOCKER_LOG" || :
+}
+assert_log() {
+  grep -Fq -- "$1" "$DOCKER_LOG" || fail "docker call missing: $1"
+}
+refute_log() {
+  if grep -Fq -- "$1" "$DOCKER_LOG"; then fail "unexpected docker call: $1"; fi
+}
+# 指定の段コンテナを作った最後の docker run の行
+run_line() {
+  grep -- "^run -d .*--name $1 " "$DOCKER_LOG" | tail -n 1
+}
+# 最後の run の行に、指定の断片がすべて含まれることを確かめる。引数: 名前 断片...
+expect_in_run() {
+  name=$1
+  shift
+  line=$(run_line "$name")
+  [ -n "$line" ] || fail "no run line for $name"
+  for fragment; do
+    case "$line" in
+      *"$fragment"*) ;;
+      *) fail "run for $name lacks: $fragment" ;;
+    esac
+  done
+}
+count_containers() {
+  find "$temporary/state" -name 'container-*' | wc -l | tr -d ' '
+}
+
+# 1. 出口の配置（今の保存領域名、固定の MAC・網・規則・UDS・resolv.conf、ラベル）
+submit ensure-exit-a "$(request ensure-exit-a ensure "$EXIT_A" alpha exit 02:00:00:00:00:01)"
+expect_ok ensure-exit-a
+assert_log 'network create --driver bridge --subnet 10.212.0.0/16 --opt com.docker.network.bridge.name=vgw-out vpngwgui-out'
+expect_in_run "vpngwgui-slot-$EXIT_A" \
+  '--network name=vpngwgui-out,driver-opt=com.docker.network.endpoint.ifname=eth0' \
+  '--mac-address 02:00:00:00:00:01' \
+  '--restart always' \
+  '--init' \
+  '--cap-add NET_ADMIN' \
+  '--sysctl net.ipv4.ip_forward=1' \
+  "--env CTL_SOCKET_PATH=/var/run/vpngw-ctl/runner-alpha-$EXIT_A.sock" \
+  '-v vpngwgui_ctl-socket:/var/run/vpngw-ctl' \
+  '-v vpngwgui_alpha-data:/var/lib/alpha' \
+  '-v vpngwgui_alpha-config:/etc/alpha' \
+  '--device /dev/net/tun' \
+  "-v $temporary/resolv/$EXIT_A.resolv.conf:/etc/resolv.conf" \
+  '--label vpngwgui.role=exit' \
+  "--label vpngwgui.slot=$EXIT_A"
+case "$(run_line "vpngwgui-slot-$EXIT_A")" in
+  *' vpngwgui-runner-alpha') ;;
+  *) fail "run line does not end with the declared image" ;;
+esac
+grep -Fxq 'nameserver 1.1.1.1' "$temporary/resolv/$EXIT_A.resolv.conf" || fail "resolv.conf content is wrong"
+refute_log 'volume create'
+[ "$(count_containers)" -eq 1 ] || fail "expected one container after ensure"
+
+# 2. 同じ依頼（別の requestId）は作り直さず、コンテナは 1 つのまま
+runs_before=$(count_log 'run ')
+rms_before=$(count_log 'rm ')
+submit ensure-exit-a-again "$(request ensure-exit-a-again ensure "$EXIT_A" alpha exit 02:00:00:00:00:01)"
+expect_ok ensure-exit-a-again
+[ "$(count_log 'run ')" -eq "$runs_before" ] || fail "same request recreated the container"
+[ "$(count_log 'rm ')" -eq "$rms_before" ] || fail "same request removed the container"
+[ "$(count_containers)" -eq 1 ] || fail "duplicate request left more than one container"
+
+# 3. 登録の役割と違う役割の依頼は拒否し、docker を呼ばない（役割は依頼から変えられない）
+before_switch=$(count_log '')
+submit role-switch "$(request role-switch ensure "$EXIT_A" alpha hop 02:00:00:00:00:01)"
+expect_error role-switch 'device registration does not match'
+[ "$(count_log '')" -eq "$before_switch" ] || fail "a role switch reached docker"
+
+# 4. 入口の配置。入口の保存領域は段ごとの名前で、ラベル付きで作る。出口の保存領域は残る
+submit ensure-hop-a "$(request ensure-hop-a ensure "$HOP_A" alpha hop 02:00:00:00:00:02)"
+expect_ok ensure-hop-a
+assert_log "volume create --label vpngwgui.slot=$HOP_A --label vpngwgui.role=hop vpngwgui-slot-$HOP_A-alpha-data"
+assert_log "volume create --label vpngwgui.slot=$HOP_A --label vpngwgui.role=hop vpngwgui-slot-$HOP_A-alpha-config"
+expect_in_run "vpngwgui-slot-$HOP_A" \
+  '--mac-address 02:00:00:00:00:02' \
+  "-v vpngwgui-slot-$HOP_A-alpha-data:/var/lib/alpha" \
+  "-v vpngwgui-slot-$HOP_A-alpha-config:/etc/alpha" \
+  '--label vpngwgui.role=hop'
+[ -f "$DOCKER_STATE/vol-vpngwgui_alpha-data" ] || fail "exit volume was touched by a hop placement"
+
+# 5. 同じ依頼では作り直さない
+runs_before=$(count_runs "vpngwgui-slot-$HOP_A")
+volumes_before=$(count_log 'volume create')
+submit ensure-hop-a-again "$(request ensure-hop-a-again ensure "$HOP_A" alpha hop 02:00:00:00:00:02)"
+expect_ok ensure-hop-a-again
+[ "$(count_runs "vpngwgui-slot-$HOP_A")" -eq "$runs_before" ] || fail "unchanged hop request recreated the container"
+[ "$(count_log 'volume create')" -eq "$volumes_before" ] || fail "unchanged hop request created volumes again"
+
+# 6. 停止中の段コンテナは作り直す
+rm -f "$DOCKER_STATE/running-vpngwgui-slot-$HOP_A"
+runs_before=$(count_runs "vpngwgui-slot-$HOP_A")
+submit ensure-hop-a-stopped "$(request ensure-hop-a-stopped ensure "$HOP_A" alpha hop 02:00:00:00:00:02)"
+expect_ok ensure-hop-a-stopped
+[ "$(count_runs "vpngwgui-slot-$HOP_A")" -eq "$((runs_before + 1))" ] || fail "a stopped container was not recreated"
+
+# 7. 外の網が作り直されたら（接続先の網の ID が変わる）、段コンテナも作り直す
+rm -f "$DOCKER_STATE/network-vpngwgui-out"
+runs_before=$(count_runs "vpngwgui-slot-$HOP_A")
+networks_before=$(count_log 'network create')
+submit ensure-hop-a-network "$(request ensure-hop-a-network ensure "$HOP_A" alpha hop 02:00:00:00:00:02)"
+expect_ok ensure-hop-a-network
+[ "$(count_log 'network create')" -eq "$((networks_before + 1))" ] || fail "the outer network was not restored"
+[ "$(count_runs "vpngwgui-slot-$HOP_A")" -eq "$((runs_before + 1))" ] || fail "a container on a replaced network was not recreated"
+
+# 8. 出口の削除は、コンテナだけを消す。実在する出口の保存領域は残る。入口として削除することはできない
+submit remove-exit-a "$(request remove-exit-a remove "$EXIT_A" alpha exit 02:00:00:00:00:01)"
+expect_ok remove-exit-a
+assert_log "rm -f vpngwgui-slot-$EXIT_A"
+refute_log 'volume rm'
+if ! { [ -f "$DOCKER_STATE/vol-vpngwgui_alpha-data" ] && [ -f "$DOCKER_STATE/vol-vpngwgui_alpha-config" ]; }; then
+  fail "exit removal deleted an exit volume"
+fi
+before_role=$(count_log '')
+submit remove-hop-as-exit "$(request remove-hop-as-exit remove "$HOP_A" alpha exit 02:00:00:00:00:02)"
+expect_error remove-hop-as-exit 'device registration does not match'
+[ "$(count_log '')" -eq "$before_role" ] || fail "a role switch on removal reached docker"
+[ -f "$DOCKER_STATE/vol-vpngwgui-slot-$HOP_A-alpha-data" ] || fail "a rejected removal deleted a hop volume"
+
+# 9. 入口の削除は、コンテナと、印の付いた入口の保存領域だけを消す
+submit remove-hop-a "$(request remove-hop-a remove "$HOP_A" alpha hop 02:00:00:00:00:02)"
+expect_ok remove-hop-a
+assert_log "rm -f vpngwgui-slot-$HOP_A"
+assert_log "volume rm vpngwgui-slot-$HOP_A-alpha-data"
+assert_log "volume rm vpngwgui-slot-$HOP_A-alpha-config"
+refute_log 'volume rm vpngwgui_alpha'
+[ "$(count_containers)" -eq 0 ] || fail "hop removal left a container"
+[ -f "$DOCKER_STATE/vol-vpngwgui_alpha-data" ] || fail "hop removal deleted an exit volume"
+
+# 10. docker の照会ができないときは、配置も削除も失敗として返し、消さない
+submit ensure-exit-b "$(request ensure-exit-b ensure "$EXIT_B" beta exit 02:00:00:00:00:03)"
+expect_ok ensure-exit-b
+: > "$DOCKER_STATE/daemon-down"
+submit ensure-while-down "$(request ensure-while-down ensure "$EXIT_B" beta exit 02:00:00:00:00:03)"
+expect_error ensure-while-down 'outer network could not be prepared'
+submit remove-while-down "$(request remove-while-down remove "$EXIT_B" beta exit 02:00:00:00:00:03)"
+expect_error remove-while-down 'slot container could not be inspected'
+[ -f "$DOCKER_STATE/container-vpngwgui-slot-$EXIT_B" ] || fail "a failed removal deleted the container"
+rm -f "$DOCKER_STATE/daemon-down"
+submit remove-exit-b "$(request remove-exit-b remove "$EXIT_B" beta exit 02:00:00:00:00:03)"
+expect_ok remove-exit-b
+[ ! -f "$DOCKER_STATE/container-vpngwgui-slot-$EXIT_B" ] || fail "exit removal left a container"
+
+# 10a. 削除対象の照会が失敗したら、コンテナも消さずに失敗として返す
+submit ensure-exit-b-ls "$(request ensure-exit-b-ls ensure "$EXIT_B" beta exit 02:00:00:00:00:03)"
+expect_ok ensure-exit-b-ls
+: > "$DOCKER_STATE/ls-fail"
+submit remove-ls-fail "$(request remove-ls-fail remove "$EXIT_B" beta exit 02:00:00:00:00:03)"
+expect_error remove-ls-fail 'slot volumes could not be listed'
+[ -f "$DOCKER_STATE/container-vpngwgui-slot-$EXIT_B" ] || fail "a failed volume listing still removed the container"
+rm -f "$DOCKER_STATE/ls-fail"
+
+# 10b. 稼働中で網も一致していても、設定（ラベル）が違えば作り直す
+runs_before=$(count_runs "vpngwgui-slot-$EXIT_B")
+printf 'stale-spec\n' > "$DOCKER_STATE/container-vpngwgui-slot-$EXIT_B"
+submit ensure-exit-b-relabel "$(request ensure-exit-b-relabel ensure "$EXIT_B" beta exit 02:00:00:00:00:03)"
+expect_ok ensure-exit-b-relabel
+[ "$(count_runs "vpngwgui-slot-$EXIT_B")" -eq "$((runs_before + 1))" ] || fail "a container with other settings was not recreated"
+[ "$(cat "$DOCKER_STATE/container-vpngwgui-slot-$EXIT_B")" != stale-spec ] || fail "the recreated container still carries the stale setting mark"
+
+# 11. 不正な依頼は拒否され、docker を呼ばない
+before_invalid=$(count_log '')
+submit bad-mac "$(request bad-mac ensure "$EXIT_A" alpha exit 03:00:00:00:00:01)"
+expect_error bad-mac 'request format is invalid'
+submit bad-action "$(request bad-action restart "$EXIT_A" alpha exit 02:00:00:00:00:01)"
+expect_error bad-action 'request format is invalid'
+submit bad-role "$(request bad-role ensure "$EXIT_A" alpha standby 02:00:00:00:00:01)"
+expect_error bad-role 'request format is invalid'
+submit extra-placement "{\"requestId\":\"extra-placement\",\"action\":\"ensure\",\"deviceId\":\"$EXIT_A\",\"provider\":\"alpha\",\"role\":\"exit\",\"mac\":\"02:00:00:00:00:01\",\"placement\":{\"position\":1,\"length\":2}}"
+expect_error extra-placement 'request format is invalid'
+submit extra-restart "{\"requestId\":\"extra-restart\",\"action\":\"ensure\",\"deviceId\":\"$EXIT_A\",\"provider\":\"alpha\",\"role\":\"exit\",\"mac\":\"02:00:00:00:00:01\",\"restart\":true}"
+expect_error extra-restart 'request format is invalid'
+submit bad-device-upper "$(request bad-device-upper ensure 0A1B2C3D4E5 alpha exit 02:00:00:00:00:01)"
+expect_error bad-device-upper 'request format is invalid'
+submit bad-device-short "$(request bad-device-short ensure abc alpha exit 02:00:00:00:00:01)"
+expect_error bad-device-short 'request format is invalid'
+submit bad-provider "$(request bad-provider ensure "$EXIT_A" ../../etc exit 02:00:00:00:00:01)"
+expect_error bad-provider 'request format is invalid'
+submit not-object '[]'
+expect_error not-object 'request format is invalid'
+submit two-objects "{\"requestId\":\"two-objects\",\"action\":\"remove\",\"deviceId\":\"$EXIT_A\",\"provider\":\"alpha\",\"role\":\"exit\",\"mac\":\"02:00:00:00:00:01\"}
+{\"requestId\":\"two-objects\",\"action\":\"remove\",\"deviceId\":\"$EXIT_A\",\"provider\":\"alpha\",\"role\":\"exit\",\"mac\":\"02:00:00:00:00:01\"}"
+expect_error two-objects 'request format is invalid'
+submit id-mismatch "$(request other-id ensure "$EXIT_A" alpha exit 02:00:00:00:00:01)"
+expect_error id-mismatch 'request format is invalid'
+submit unknown-device "$(request unknown-device ensure fffffffffff alpha exit 02:00:00:00:00:01)"
+expect_error unknown-device 'device registration does not match'
+submit provider-mismatch "$(request provider-mismatch ensure "$EXIT_A" beta exit 02:00:00:00:00:01)"
+expect_error provider-mismatch 'device registration does not match'
+submit mac-mismatch "$(request mac-mismatch ensure "$EXIT_A" alpha exit 02:00:00:00:00:09)"
+expect_error mac-mismatch 'device registration does not match'
+submit no-profile "$(request no-profile ensure "$NOPROF" nosuch exit 02:00:00:00:00:06)"
+expect_error no-profile 'runtime declaration is invalid'
+submit broken-profile "$(request broken-profile ensure "$BROKEN" broken exit 02:00:00:00:00:07)"
+expect_error broken-profile 'runtime declaration is invalid'
+[ "$(count_log '')" -eq "$before_invalid" ] || fail "a rejected request reached docker"
+
+# 12. docker run の失敗は失敗として返し、コンテナを残さない
+: > "$DOCKER_STATE/fail-vpngwgui-slot-$RUNFAIL"
+submit run-fails "$(request run-fails ensure "$RUNFAIL" alpha hop 02:00:00:00:00:04)"
+expect_error run-fails 'docker container creation failed'
+[ ! -f "$DOCKER_STATE/container-vpngwgui-slot-$RUNFAIL" ] || fail "failed run left a container"
+rm -f "$DOCKER_STATE/fail-vpngwgui-slot-$RUNFAIL"
+
+# 13. 配置の途中で止まっても、再起動後に同じ依頼を処理し、コンテナは 1 つのまま
+: > "$DOCKER_STATE/crash-vpngwgui-slot-$CRASH"
+submit crash-a "$(request crash-a ensure "$CRASH" alpha hop 02:00:00:00:00:05)"
+await_worker_exit "$worker_pid"
 worker_pid=
-SLOT_REQUEST_DIR="$temporary/requests" SLOT_RESPONSE_DIR="$temporary/responses" DEVICE_REGISTRY_FILE="$temporary/registry.json" SLOT_PROCESSED_DIR="$temporary/processed" PATH="$temporary/bin:$PATH" sh "$root/compose/host-preparation/slot-worker.sh" &
-worker_pid=$!
-attempt=0
-while [ "$attempt" -lt 100 ]; do
-  if [ -f "$temporary/responses/crash-recovery.json" ] && [ -f "$temporary/responses/failed.json" ] && [ -f "$temporary/responses/rejected.json" ]; then break; fi
-  attempt=$((attempt + 1))
-  /bin/sleep 0.05
-done
-kill "$worker_pid" 2>/dev/null || :
-wait "$worker_pid" 2>/dev/null || :
+[ ! -f "$temporary/responses/crash-a.json" ] || fail "a crashed worker had already answered"
+start_worker
+expect_ok crash-a
+[ "$(count_runs "vpngwgui-slot-$CRASH")" -eq 1 ] || fail "restart after a crash created the container again"
+
+# 14. 中断の後に網と段コンテナが消えていたら、再起動後の処理で作り直す
+: > "$DOCKER_STATE/crash-vpngwgui-slot-$CRASH2"
+submit crash-b "$(request crash-b ensure "$CRASH2" alpha hop 02:00:00:00:00:08)"
+await_worker_exit "$worker_pid"
 worker_pid=
-grep -Eq '"status"[[:space:]]*:[[:space:]]*"done"' "$temporary/responses/accepted.json"
-grep -Eq '"status"[[:space:]]*:[[:space:]]*"rejected"' "$temporary/responses/rejected.json"
-grep -Eq '"status"[[:space:]]*:[[:space:]]*"failed"' "$temporary/responses/failed.json"
-grep -Fq 'docker container creation failed' "$temporary/responses/failed.json"
-[ "$(wc -l < "$DOCKER_LOG")" -ge 4 ]
-grep -Fq 'run -d --name vpngwgui-slot-slot-a --label vpngwgui.request=accepted --network network-x' "$DOCKER_LOG"
-[ -f "$temporary/processed/accepted" ] && [ -f "$temporary/processed/rejected" ]
-[ -f "$temporary/processed/crash-recovery" ]
-[ "$(grep -Fc 'run -d --name vpngwgui-slot-slot-a --label vpngwgui.request=crash-recovery' "$DOCKER_LOG")" -eq 1 ]
-[ ! -L "$temporary/responses/accepted.json" ]
-[ "$(cat "$temporary/outside")" = 'outside data' ]
-[ -z "$(find "$temporary/responses" -name '.*.tmp' -print -quit)" ]
+rm -f "$DOCKER_STATE/container-vpngwgui-slot-$CRASH2" "$DOCKER_STATE/running-vpngwgui-slot-$CRASH2" "$DOCKER_STATE/cnet-vpngwgui-slot-$CRASH2" "$DOCKER_STATE/network-vpngwgui-out"
+start_worker
+expect_ok crash-b
+[ -f "$DOCKER_STATE/network-vpngwgui-out" ] || fail "restart did not restore the outer network"
+[ -f "$DOCKER_STATE/container-vpngwgui-slot-$CRASH2" ] || fail "restart did not restore the container"
+[ "$(count_runs "vpngwgui-slot-$CRASH2")" -eq 2 ] || fail "restart did not recreate the container once"
+
+# 15. 処理済みの requestId は、内容を変えて送り直しても再処理しない
+before_dup=$(count_log '')
+submit ensure-exit-a "$(request ensure-exit-a ensure "$EXIT_A" alpha exit 02:00:00:00:00:01)"
+/bin/sleep 0.3
+[ "$(count_log '')" -eq "$before_dup" ] || fail "a processed request id was processed again"
+
+# 16. 記号リンクの依頼は読まず、拒否として返す
+outside_request="$temporary/outside-request.json"
+request symlink-request ensure "$EXIT_B" beta exit 02:00:00:00:00:03 > "$outside_request"
+ln -s "$outside_request" "$temporary/requests/symlink-request.json"
+before_link=$(count_log '')
+expect_error symlink-request 'request format is invalid'
+[ "$(count_log '')" -eq "$before_link" ] || fail "a symlinked request was read"
+
+# 17. 応答先が記号リンクなら、依頼を処理せず、リンクの先にも書かない。リンクを直せば処理する
+outside="$temporary/outside"
+printf 'outside data\n' > "$outside"
+ln -s "$outside" "$temporary/responses/symlink-response.json"
+before_response_link=$(count_log '')
+submit symlink-response "$(request symlink-response ensure "$EXIT_B" beta exit 02:00:00:00:00:03)"
+/bin/sleep 0.5
+[ -L "$temporary/responses/symlink-response.json" ] || fail "response symlink was replaced"
+[ "$(cat "$outside")" = 'outside data' ] || fail "response wrote through a symlink"
+[ "$(count_log '')" -eq "$before_response_link" ] || fail "a request with an unsafe response path reached docker"
+[ ! -e "$temporary/processed/symlink-response" ] || fail "an unanswered request was marked processed"
+rm -f "$temporary/responses/symlink-response.json"
+expect_ok symlink-response
+[ -z "$(find "$temporary/responses" -name '.response.*' -print -quit)" ] || fail "response temporary file left behind"
+
+# 18. 応答の生成（jq）に失敗したら、公開せず処理済みにもしない。直れば、次の巡回で応答する
+: > "$DOCKER_STATE/jq-fail"
+submit jq-fail "$(request jq-fail ensure "$EXIT_B" beta exit 02:00:00:00:00:03)"
+/bin/sleep 0.5
+[ ! -e "$temporary/responses/jq-fail.json" ] || fail "a response was published although jq failed"
+[ ! -e "$temporary/processed/jq-fail" ] || fail "a request was marked processed although its response was not published"
+rm -f "$DOCKER_STATE/jq-fail"
+expect_ok jq-fail
+
+# 19. 応答先がディレクトリなら、依頼を処理せず、ディレクトリも動かさない
+mkdir "$temporary/responses/dir-response.json"
+before_dir=$(count_log '')
+submit dir-response "$(request dir-response ensure "$EXIT_B" beta exit 02:00:00:00:00:03)"
+/bin/sleep 0.5
+[ -d "$temporary/responses/dir-response.json" ] || fail "a response directory was changed"
+[ "$(count_log '')" -eq "$before_dir" ] || fail "a request with a directory as its response reached docker"
+[ ! -e "$temporary/processed/dir-response" ] || fail "an unanswered request was marked processed"
+rmdir "$temporary/responses/dir-response.json"
+expect_ok dir-response
+
+# 20. FIFO の依頼は開かずに拒否し、後続の依頼を止めない
+mkfifo "$temporary/requests/fifo-request.json"
+submit after-fifo "$(request after-fifo ensure "$EXIT_B" beta exit 02:00:00:00:00:03)"
+expect_error fifo-request 'request format is invalid'
+expect_ok after-fifo
+
+# 21. 応答先が FIFO のときは、開かずに有効な応答に置き換え、処理済みにする
+mkfifo "$temporary/responses/fifo-response.json"
+submit fifo-response "$(request fifo-response ensure "$EXIT_B" beta exit 02:00:00:00:00:03)"
+wait_ok_response fifo-response
+wait_processed fifo-response
+
+# 22. 既存の応答が不正な JSON なら、有効な応答で上書きする
+printf '%s\n' 'not a json' > "$temporary/responses/broken-response.json"
+submit broken-response "$(request broken-response ensure "$EXIT_B" beta exit 02:00:00:00:00:03)"
+wait_ok_response broken-response
+wait_processed broken-response
+
+# 23. 既存の応答が別の requestId なら、有効な応答で上書きする
+printf '%s\n' '{"requestId":"someone-else","ok":true}' > "$temporary/responses/other-response.json"
+submit other-response "$(request other-response ensure "$EXIT_B" beta exit 02:00:00:00:00:03)"
+wait_ok_response other-response
+wait_processed other-response
+
+# 24. 既存の応答が有効なら再処理しない（冪等性）。応答は書き換えない
+printf '%s\n' '{"requestId":"done-response","ok":true}' > "$temporary/responses/done-response.json"
+before_done=$(count_log '')
+submit done-response "$(request done-response ensure "$EXIT_B" beta exit 02:00:00:00:00:03)"
+/bin/sleep 0.5
+[ "$(count_log '')" -eq "$before_done" ] || fail "a request with a valid existing response was processed again"
+grep -Fxq '{"requestId":"done-response","ok":true}' "$temporary/responses/done-response.json" || fail "a valid existing response was rewritten"
+[ -e "$temporary/processed/done-response" ] || fail "a valid existing response was not marked processed"
+
+# 25. 依頼の照合の stat が失敗している間は、依頼を読まず、docker を呼ばず、応答も処理済みの印も付けない。
+#     応答の検証も stat を使うため、失敗の間は応答を公開できない。直れば、同じ依頼を通常どおり処理する
+: > "$DOCKER_STATE/stat-fail"
+before_stat=$(count_log '')
+submit stat-fail "$(request stat-fail ensure "$EXIT_B" beta exit 02:00:00:00:00:03)"
+/bin/sleep 0.5
+[ ! -e "$temporary/responses/stat-fail.json" ] || fail "a response was published while stat failed"
+[ ! -e "$temporary/processed/stat-fail" ] || fail "a request was marked processed while stat failed"
+[ "$(count_log '')" -eq "$before_stat" ] || fail "a request read with a failed stat reached docker"
+rm -f "$DOCKER_STATE/stat-fail"
+expect_ok stat-fail
+
+# 26. devices.json（登録）が FIFO のときは、巡回を止めず、登録の不一致として拒否する
+mv "$temporary/registry.json" "$temporary/registry.saved"
+mkfifo "$temporary/registry.json"
+before_registry=$(count_log '')
+submit fifo-registry "$(request fifo-registry ensure "$EXIT_B" beta exit 02:00:00:00:00:03)"
+expect_error fifo-registry 'device registration does not match'
+submit fifo-registry-next "$(request fifo-registry-next ensure "$EXIT_A" alpha exit 02:00:00:00:00:01)"
+expect_error fifo-registry-next 'device registration does not match'
+[ "$(count_log '')" -eq "$before_registry" ] || fail "a request reached docker while the registry was unreadable"
+rm -f "$temporary/registry.json"
+mv "$temporary/registry.saved" "$temporary/registry.json"
+
+# 27. 上限（依頼 1024 バイト）を超える依頼は、空白を含んでいても読まずに拒否し、処理済みにする。後続の依頼は処理する
+stop_worker
+start_worker_env SLOT_READ_MAX_BYTES=1024
+pad=$(head -c 2048 /dev/zero | tr '\0' ' ')
+before_oversize=$(count_log '')
+submit oversize-request "$(request oversize-request ensure "$EXIT_B" beta exit 02:00:00:00:00:03)$pad"
+expect_error oversize-request 'request format is invalid'
+[ -e "$temporary/processed/oversize-request" ] || fail "an oversized request was not marked processed"
+[ "$(count_log '')" -eq "$before_oversize" ] || fail "an oversized request reached docker"
+kill -0 "$worker_pid" 2>/dev/null || fail "the worker stopped on an oversized request"
+submit after-oversize "$(request after-oversize ensure "$EXIT_B" beta exit 02:00:00:00:00:03)"
+expect_ok after-oversize
+stop_worker
+start_worker
+
+# 28. 仮想メモリの上限（32 MiB）の中で、48 MiB の空白の依頼を置いても、worker は 139 で落ちず、応答を付ける
+stop_worker
+# 部分シェル（( ... )）は、継承される EXIT の後始末を走らせるため使わない。
+request ulimit-request ensure "$EXIT_B" beta exit 02:00:00:00:00:03 > "$temporary/ulimit-request.tmp"
+head -c 50331648 /dev/zero | tr '\0' ' ' >> "$temporary/ulimit-request.tmp"
+mv "$temporary/ulimit-request.tmp" "$temporary/requests/ulimit-request.json"
+# shellcheck disable=SC3045 # ulimit -v は POSIX 外だが、検証に使う sh（dash）では使える。仮想メモリの上限の再現に必要
+sh -c 'ulimit -v 32768 && exec sh "$1"' sh "$root/compose/host-preparation/slot-worker.sh" &
+worker_pid=$!
+expect_error ulimit-request 'request format is invalid'
+kill -0 "$worker_pid" 2>/dev/null || fail "the worker died under a memory limit on an oversized request"
+stop_worker
+start_worker
+
+# 29. 上限（devices.json 400 バイト）を超える登録は、読まずに登録の不一致として返し、worker は生存する。
+#     通常サイズの登録に差し替えると、依頼を処理する
+stop_worker
+cp "$temporary/registry.json" "$temporary/registry.full"
+start_worker_env SLOT_REGISTRY_MAX_BYTES=400
+before_big_registry=$(count_log '')
+submit oversize-registry "$(request oversize-registry ensure "$EXIT_B" beta exit 02:00:00:00:00:03)"
+expect_error oversize-registry 'device registration does not match'
+[ "$(count_log '')" -eq "$before_big_registry" ] || fail "a request reached docker while the registry was oversized"
+kill -0 "$worker_pid" 2>/dev/null || fail "the worker stopped on an oversized registry"
+printf '[{"deviceId":"%s","provider":"beta","role":"exit","mac":"02:00:00:00:00:03","loginState":"unknown"}]\n' "$EXIT_B" > "$temporary/registry.small.tmp"
+mv "$temporary/registry.small.tmp" "$temporary/registry.json"
+submit small-registry "$(request small-registry ensure "$EXIT_B" beta exit 02:00:00:00:00:03)"
+expect_ok small-registry
+mv "$temporary/registry.full" "$temporary/registry.json"
+stop_worker
+start_worker
+
+# 30. 上限（応答 64 KiB）を超える既存の応答は、有効とみなさず、有効な応答で作り直す
+pad=$(head -c 70000 /dev/zero | tr '\0' ' ')
+printf '%s%s\n' '{"requestId":"oversize-response","ok":false,"error":"stale"}' "$pad" > "$temporary/responses/oversize-response.json"
+submit oversize-response "$(request oversize-response ensure "$EXIT_B" beta exit 02:00:00:00:00:03)"
+wait_ok_response oversize-response
+wait_processed oversize-response
+
+# 31. 複数の JSON 値を含む既存の応答は、有効とみなさず、有効な応答で作り直す
+printf '%s\n' '{"x":1}{"requestId":"multi-response","ok":false,"error":"stale"}' > "$temporary/responses/multi-response.json"
+submit multi-response "$(request multi-response ensure "$EXIT_B" beta exit 02:00:00:00:00:03)"
+wait_ok_response multi-response
+wait_processed multi-response
+
+# 32. FIFO の応答の後も、後続の依頼は処理する（応答先の FIFO で巡回を止めない）
+mkfifo "$temporary/responses/fifo-response-2.json"
+submit fifo-response-2 "$(request fifo-response-2 ensure "$EXIT_B" beta exit 02:00:00:00:00:03)"
+submit after-fifo-response "$(request after-fifo-response ensure "$EXIT_B" beta exit 02:00:00:00:00:03)"
+wait_ok_response fifo-response-2
+expect_ok after-fifo-response
+
+stop_worker
 printf '%s\n' 'host-preparation slot-worker cases passed'
