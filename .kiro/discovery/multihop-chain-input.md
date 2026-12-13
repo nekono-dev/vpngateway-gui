@@ -335,3 +335,76 @@
 
 ### 検証サーバの注意
 - `docker0`（既定のブリッジ）が存在せず、既定ネットワークを使うビルドが `adding interface ... to bridge docker0 failed: Device does not exist` で失敗した。今回は `build.network: host` で回避した。ユーザー定義のネットワークは作れる。Docker の再起動は、稼働中のスタックを止めるため行っていない。
+
+## 20. 段コンテナの作り方でのログイン保持の確認（作業 1.2・2026-12-13 実施）
+
+結論:
+- **ログインは残った。** 作り直し・2 つ目の網の追加と取り外し・再起動の 3 操作のいずれの後も、`adguardvpn-cli status` は「ログインなし」を返さず、「VPN is disconnected」（ログイン済みで未接続）を返した。MAC（`02:42:ac:11:00:20`）と、インターフェース名（`eth0`）は、どの操作の後も変わらなかった。ログインを失う操作はなかった。
+- **接続は、どの操作の後も成立しなかった（未確認）。** 原因は、検証サーバから外へ出る ping（ICMP）が届かないこと。CLI は接続先の選定に ICMP の応答を使うため、「Failed to ping location」→「None of the endpoints are available」で失敗する。TCP 443 は外へ出られる。ホストの名前空間からでも、1.1.1.1・8.8.8.8 への ping は 100% 失われた（ゲートウェイ 192.168.3.251 までは届く）。段コンテナ固有の問題ではなく、検証サーバの外向きの経路の問題とみられる。
+- **外部 DNS の `resolv.conf` は、CLI が書き換えるところを観測できなかった。** 接続の試行の前後で内容（`nameserver 1.1.1.1` / `8.8.8.8`）は変わらなかった。「書き換えられても接続できる」は、接続が成立していないため確認できていない。
+
+使った保存領域:
+- `aglogin-test4` は、試した 4 つの MAC（`02:42:ac:11:00:20`・`21`・`30`・`31`）のどれでも「ログインなし」だった。この保存領域は、今回は使わなかった。
+- 代わりに `aglogin-test2`（section 14・15 の MAC A `02:42:ac:11:00:20` で登録）を使った。元の保存領域は読むだけにし、作業には複製（`ag12-work`）を使った。複製から、停止時に残った `vpn.pid`・`vpn.socket` を削除した。
+- 同じく `aglogin-test3`（MAC B `02:42:ac:11:00:21`）も、ログイン済み（「VPN is disconnected」）であることを確認した（複製で確認）。
+
+使ったコマンド（要点）:
+```
+# 網の作成（段の網・検証用。ホストの経路は変えていない）
+docker network create --driver bridge --subnet 172.31.60.0/24 --gateway 172.31.60.1 ag12-outer
+
+# 保存領域の複製（元は読むだけ）
+docker volume create ag12-work
+docker run --rm --network none -v aglogin-test2:/src:ro -v ag12-work:/dst alpine:3.20 sh -c 'cp -a /src/. /dst/ && rm -f /dst/vpn.pid /dst/vpn.socket'
+
+# 作り直し（インターフェース名 eth0 を指定・MAC 固定・同じ保存領域・resolv.conf を渡す）
+docker run -d --name ag12-node \
+  --network "name=ag12-outer,driver-opt=com.docker.network.endpoint.ifname=eth0" \
+  --ip 172.31.60.10 --mac-address 02:42:ac:11:00:20 \
+  --hostname aitest --user 10001:10001 --cap-add NET_ADMIN --device /dev/net/tun --init \
+  -v ag12-work:/home/vpngwgui/.local/share/adguardvpn-cli \
+  -v /home/ubuntu/ag12-work/resolv.conf:/etc/resolv.conf \
+  --entrypoint /usr/local/bin/docker-entrypoint.sh aglogin-hop sleep infinity
+
+# 2 つ目の網の追加と取り外し（eth1 を指定）
+docker network create --driver bridge --subnet 172.31.61.0/24 --gateway 172.31.61.1 ag12-inner
+docker network connect --driver-opt com.docker.network.endpoint.ifname=eth1 --ip 172.31.61.10 ag12-inner ag12-node
+docker network disconnect ag12-inner ag12-node
+
+# 再起動
+docker restart ag12-node
+
+# 確認（各操作の後に実行）
+docker exec ag12-node adguardvpn-cli status
+docker exec ag12-node ip -br link
+docker exec ag12-node cat /etc/resolv.conf
+docker exec ag12-node adguardvpn-cli connect -l JP
+docker exec ag12-node node -e "fetch('https://ipinfo.io/country')..."   # 出口の国
+```
+
+各操作の結果:
+
+| 操作 | インターフェース | ログイン（status） | 接続（connect -l JP） |
+| --- | --- | --- | --- |
+| 初回の作成 | eth0（MAC ...20） | VPN is disconnected（ログイン済み） | 失敗（ping が届かない） |
+| (a) 作り直し | eth0（MAC ...20） | ログイン済み | 失敗（同じ） |
+| (b) 2 つ目の網を追加 | eth0 と eth1（eth1 は 172.31.61.10） | ログイン済み | 試していない（網の追加だけ確認） |
+| (b) 2 つ目の網を取り外し | eth0 のみ | ログイン済み | 失敗（同じ） |
+| (c) 再起動 | eth0（MAC ...20） | ログイン済み | 失敗（同じ） |
+
+補足:
+- 接続の失敗の詳細: `tunnel.log` に「Device tun0 opened」の後、「Failed to ping location」が 5 秒ごとに出て、約 15 秒後に「Number of connection attempts exceeded」で終わる。`app.log` の最後は「Failed to start the VPN service in the background: Disconnected」。
+- 外へ出る経路の確認（ホストの名前空間の busybox ping。`--network host`）: 1.1.1.1 と 8.8.8.8 は 100% 損失、192.168.3.251 は応答あり。`traceroute` は 2 ホップ目から応答がない。
+- 出口の国の確認（`ipinfo.io` が JP）は、VPN に接続していない素の状態でも JP だった。このため、出口の国での判定には使えない（ゲートウェイ側の経路の影響）。
+- 本番ランナー（`vpngwgui-runner-adguardvpn-1`）の `adguardvpn-cli status` は、この確認の途中（2026-12-13 05:5x 頃）に「You are not logged in」を返した。本番の保存領域（`vpngwgui_adguard-data`）には触れていない。ログインの失効の原因は未確認。要確認。
+
+後片付け（済）:
+- 段コンテナ `ag12-node`・`ag12-t3c`、網 `ag12-outer`・`ag12-inner`、保存領域（`ag12-*`）、検証用の一時ファイル（サーバ上の `ag12-work`）を削除した。
+- 検証用に pull した `alpine:latest` は削除した（以後は、既存の `alpine:3.20` を使った）。
+- 元の保存領域（`aglogin-test`・`test2`・`test3`・`test4`）は残した（内容は変更していない）。
+- 作業の資材（スクリプトと `resolv.conf`）は、作業ツリーの `.cc-sdd-bootstrap/tmp/ag12/` に残した。
+
+次に必要なこと:
+- 接続の確認には、検証サーバから外へ ICMP（ping）が届く経路が要る。ゲートウェイ側の ICMP の扱いを確認するか、ICMP が届く別の環境で、同じ手順（作り直し・網の追加と取り外し・再起動の後の `connect`）を再実行する。
+- `resolv.conf` を CLI が書き換えるかどうかは、接続が成立してから確認する。
+- 本番ランナーのログインの状態を、利用者が確認する。
