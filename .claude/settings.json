@@ -1,12 +1,33 @@
 {
   "hooks": {
-    "SessionStart": [
+    "PreToolUse": [
       {
-        "matcher": "startup",
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"$CLAUDE_PROJECT_DIR/scripts/cc-sdd-session-start.sh\"",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.cc-sdd-bootstrap/require-cc-sdd-agent.mjs\"",
+            "timeout": 10
+          }
+        ],
+        "matcher": "Agent|Task"
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v node >/dev/null 2>&1 || { echo \"node not found: bmw hook disabled\" >&2; exit 2; }; node \"$(git rev-parse --show-toplevel)/.branch-manage-workflow/bmw.mjs\" hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.cc-sdd-bootstrap/install.mjs\" session-start --tool claude",
             "timeout": 600
           }
         ]
@@ -14,8 +35,7 @@
     ]
   },
   "enabledPlugins": {
-    "password-form-repair@nekono-dev": true,
-    "branch-release-workflow@nekono-dev": true
+    "password-form-repair@nekono-dev": true
   },
   "extraKnownMarketplaces": {
     "nekono-dev": {
@@ -24,5 +44,10 @@
         "repo": "nekono-dev/claude-plugins"
       }
     }
+  },
+  "permissions": {
+    "allow": [
+      "Bash(node .branch-manage-workflow/bmw.mjs finish:*)"
+    ]
   }
 }
