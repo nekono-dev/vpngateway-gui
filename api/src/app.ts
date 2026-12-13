@@ -23,6 +23,7 @@ import { registerUiPreferencesRoute } from "./routes/ui-preferences.js";
 import { registerUserLocationRoute } from "./routes/user-location.js";
 import { requireOperatorSession } from "./auth/require-operator-session.js";
 import { registerConnectionChainRoute, type ChainRouteService } from "./routes/connection-chain.js";
+import { createProductionChainService } from "./multihop/chain-wiring.js";
 import { PlaceholderValidationError } from "./profile/placeholder-resolver.js";
 import { SettingsValidationError } from "./settings/settings-store.js";
 import { FavoriteLocationsError } from "./locations/favorite-locations-store.js";
@@ -70,9 +71,14 @@ export function buildApp(options: { webHttpsEnabled?: boolean; logger?: FastifyS
 
   //に基づくエラー種別→HTTPステータスのマッピング。
   app.setErrorHandler((error, request, reply) => {
-    const chainError = error as Error & { statusCode?: number; error?: string };
+    // 経路 API の失敗は、段の位置（hopIndex）があれば併せて返す。
+    const chainError = error as Error & { statusCode?: number; error?: string; hopIndex?: number };
     if (chainError.statusCode !== undefined && chainError.error !== undefined) {
-      reply.code(chainError.statusCode).send({ error: chainError.error, message: chainError.message });
+      reply.code(chainError.statusCode).send({
+        error: chainError.error,
+        message: chainError.message,
+        ...(chainError.hopIndex === undefined ? {} : { hopIndex: chainError.hopIndex }),
+      });
       return;
     }
     // スキーマ検証（body・パスパラメータ）の失敗もFastifyが`validation`を付けて渡す。入力エラーとして400にする。
@@ -162,12 +168,7 @@ export function buildApp(options: { webHttpsEnabled?: boolean; logger?: FastifyS
   app.register(registerConnectionServersRoute);
   app.register(registerConnectionCitiesRoute);
   app.register(registerConnectionRoute);
-  app.register(registerConnectionChainRoute, { service: options.chainService ?? {
-    connect: async () => { throw Object.assign(new Error("chain service is unavailable"), { statusCode: 503, error: "chain_unavailable" }); },
-    disconnect: async () => { throw Object.assign(new Error("chain service is unavailable"), { statusCode: 503, error: "chain_unavailable" }); },
-    status: async () => ({ state: "disconnected", hops: [] }),
-    changeHop: async () => { throw Object.assign(new Error("chain service is unavailable"), { statusCode: 503, error: "chain_unavailable" }); },
-  } });
+  app.register(registerConnectionChainRoute, { service: options.chainService ?? createProductionChainService() });
   app.register(registerConnectionCapabilitiesRoute);
   app.register(registerConnectionAvailableLocationsRoute);
   app.register(registerConnectionConfigRoute);
