@@ -319,3 +319,19 @@
 未確認:
 - Proton VPN（`aproton-p1`・`p2` のログインは期限切れ）、提供元の混在、4 段以上、長時間の安定性。
 - 外側の段（段数 1 では出口）のコンテナを再起動したときの漏れ。この段は外につながる網にいるため、網の分け方だけでは防げない。
+
+## 19. 通信サイズ測定用 ping と、起動数 0 のイメージ作成の確認（2026-12-13 実施・作業 1.1）
+
+検証サーバ（Docker 29.1.3、Compose 2.40.3）で、AdGuard VPN ランナーと同じ土台（`node:22-alpine`）に `apk add iputils iproute2 nftables` を足した試作イメージを使った。VPN のログインは使っていない。
+
+### ping（分割禁止の指定）— 可
+- 経路の最大サイズ（MTU）を 1400 にした Docker ネットワーク上の相手へ、`ping -M do -c1 -W2 -s <サイズ> <相手>` を実行した（コンテナに `--cap-add NET_RAW` が要る）。
+- ペイロード 1372（IP 全体 1400）: 成功。ペイロード 1373（IP 全体 1401）: `ping: sendmsg: Message too large` で失敗（終了コード 1）。
+- 通る最大が 1372、通らない最小が 1373 と一意に決まり、`findPathMtu` の二分探索に使える。BusyBox の ping ではなく `iputils` を入れる必要がある。
+
+### 起動数 0 の Compose — 可
+- サービスに `scale: 0` を付けても、`docker compose build <サービス>` でイメージが作られた。`docker compose up -d <サービス>` はコンテナを 0 個のまま成功し、`ps -a` に何も出ない。
+- `docker compose pull` は、ビルドで作るイメージ（レジストリにないもの）では `pull access denied` になる。取得が要るのは基底イメージだけで、`build` が自動で取得する。取得だけを行うなら `pull --ignore-buildable` を使う。
+
+### 検証サーバの注意
+- `docker0`（既定のブリッジ）が存在せず、既定ネットワークを使うビルドが `adding interface ... to bridge docker0 failed: Device does not exist` で失敗した。今回は `build.network: host` で回避した。ユーザー定義のネットワークは作れる。Docker の再起動は、稼働中のスタックを止めるため行っていない。
