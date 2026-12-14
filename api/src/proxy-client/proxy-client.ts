@@ -226,6 +226,56 @@ export async function applyStageRules(providerId: string, runnerSlot: string, in
   } catch (error) { throw toProxyClientError(error); }
 }
 
+// 経路の通信の扱い（PUT /net/chain の traffic）。
+export type ChainTrafficMode = "open" | "blocked" | "off";
+
+// 経路の適用の要求。stages は入口から出口の順に、配置済みの段だけを入れる。
+export interface ChainApplyInput {
+  stages: Array<{ deviceId: string; provider: string }>;
+  length: number;
+  traffic: ChainTrafficMode;
+}
+
+// 経路の適用の結果。成功なら通信の最大サイズ（open のときだけ）。失敗なら、遮断を確認できたか。
+export type ChainApplyOutcome = { ok: true; mtu?: number } | { ok: false; blocked: boolean };
+
+const ChainApplyOkSchema = Type.Object({
+  stages: Type.Array(Type.Object({ deviceId: Type.String(), tunnelInterface: Type.Union([Type.String(), Type.Null()]) })),
+  traffic: Type.Union([Type.Literal("open"), Type.Literal("blocked"), Type.Literal("off")]),
+  mtu: Type.Optional(Type.Number()),
+});
+
+/**
+ * 目的: 経路の内容（段の一覧・段数・通信の扱い）をネットワークコンテナの `PUT /net/chain` へ送り、実物に合わせてもらう。
+ * 入力: input（段・段数・通信の扱い）。
+ * 出力: 成功は { ok: true, mtu? }、失敗（409 など）は { ok: false, blocked }。blocked は遮断を確認できたか。
+ * 失敗時の方針: 応答の形が合わない・通信の失敗・時間切れは例外に変換して投げる（呼び出し元が失敗として扱う）。
+ */
+export async function applyChain(input: ChainApplyInput): Promise<ChainApplyOutcome> {
+  try {
+    const response = await requestGateway({
+      path: "/net/chain",
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
+      bodyTimeout: 30_000,
+      headersTimeout: 30_000,
+    });
+    if (response.statusCode === 200) {
+      const body: unknown = await response.body.json();
+      if (!Value.Check(ChainApplyOkSchema, body)) {
+        throw new Error("unexpected chain response shape");
+      }
+      return body.mtu === undefined ? { ok: true } : { ok: true, mtu: body.mtu };
+    }
+    const failure: unknown = await response.body.json().catch(() => undefined);
+    const blocked = typeof failure === "object" && failure !== null && (failure as { blocked?: unknown }).blocked === true;
+    return { ok: false, blocked };
+  } catch (error) {
+    throw toProxyClientError(error);
+  }
+}
+
 /**
  * 目的: ユーザ向け設定の最新値をネットワークコンテナの`/net/settings`へ通知し、nftables等への実反映を要求する。
  *      `executeVendorCommand`（VPNベンダーCLI実行系）とは別の内部プロトコルのため、最初から関数を分離する

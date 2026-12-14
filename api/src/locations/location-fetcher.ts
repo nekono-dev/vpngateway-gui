@@ -18,10 +18,10 @@ import { parseLocationList, type ParsedLocation } from "./location-list-parser.j
  *              それ以外（未ログイン等）はCommandExecutionError（422）、
  *              プロキシ未応答・タイムアウトはproxy-clientの例外（502/504）、
  *              出力が想定外の書式なら通常のError（500）を、いずれもそのまま呼び出し元へ伝える。
- * 入力: provider(対象のベンダー)。
+ * 入力: provider(対象のベンダー)、deviceId(対象の段コンテナの番号。省略時は出口の既存ランナー)。
  * 副作用: そのベンダーのランナー上でCLIを1回実行する（約1秒）。
  */
-export async function fetchLocations(provider: Provider): Promise<ParsedLocation[]> {
+export async function fetchLocations(provider: Provider, deviceId?: string): Promise<ParsedLocation[]> {
   const { profile } = provider;
   const action = requireAction(profile, "listLocations");
   const result = await executeVendorCommand(provider.id, {
@@ -29,7 +29,7 @@ export async function fetchLocations(provider: Provider): Promise<ParsedLocation
     binary: profile.binary,
     resolvedArgv: resolveArgv(profile, "listLocations", {}),
     timeoutMs: action.timeoutMs,
-  });
+  }, deviceId);
   // completionPatternを指定しないため、exitCodeがnull（実行継続中）になることはない。念のため-1へ正規化する。
   const exitCode = result.exitCode ?? -1;
   if (exitCode !== 0) {

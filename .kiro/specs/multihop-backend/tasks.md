@@ -177,7 +177,7 @@
   - _Boundary: ChainPlanner, HopSelector, RouteStore_
   - _Requirements: 1.3, 1.5, 2.3, 4.3, 4.6, 9.1_
 
-- [ ] 3.3 段数 1 の経路の確立と切断を実行する
+- [x] 3.3 段数 1 の経路の確立と切断を実行する
   - 待機中でログインとプランを確かめ、配置、経路の適用、接続、通信を通す、の順で実行する。接続は今の接続処理に対象デバイスを渡し、都市・サーバ・お気に入り・接続先なしの自動接続の挙動を保つ
   - 失敗したら切断して待機に戻し、段の位置と理由を返す。ベンダーの出力は秘密を伏せる。接続と切断には宣言の時間制限を必ず使い、切断が失敗した段はコンテナを再起動する
   - 接続、切断、遮断を監査ログに段の位置とデバイスの番号で記録する
@@ -453,3 +453,5 @@
 - 3.1 の受け入れ済みの限界: ① 「要求時」の準備の呼び出しは接続の制御口の結線（3.3 / 3.4）で行う。② 登録（`ensureDevice`）の永続化の失敗は例外のまま（起動時は警告に落ちる）。③ 本番の依頼の置き場 `/var/lib/vpngwgui-slots` は定数（環境変数での差し替えなし）。④ 常駐処理が動いていない環境では起動時に 180 秒待った後に警告（起動は妨げない）。実機は 4.2 / 5.x で確認。
 - 3.2: 段は入口から出口の順。計画の位置は入口から 1 始まりで、段数 n は出口を含む本数（入口 2 段＋出口＝3、出口のみ＝1）。失敗の `hopIndex` は `spec.hops` の並び（0 が入口、出口の失敗は hops の数）。段数の上限・提供元 `"any"` を外し、出口の提供元と接続先は省略可。`hopId` は英小文字始まり・英小文字／数字／ハイフン・64 文字まで（`exit` は予約）。`route-store.ts` が `route.json` に版・意図・多段の要求・段数・指定・計画（段ごとの deviceId・接続先 ID・接続名・国）・直近の切断を一時ファイルからの置き換えで保存。読めない・整合しない（接続・遮断なのに指定か計画が無い、段数・並び・出口位置が合わない）内容は警告つきで切断として扱う。旧形式は読まない。`chain-state-store.ts` は 3.7 で削除。
 - 3.2 の受け入れ済みの限界: ① 要件 2.8（使用済みの接続先を候補から除く）は未実装（3.3 以降）。② 接続名・国は候補を作る側（location-catalog 等）が値を入れて初めて入る（現状は undefined。3.3 以降）。③ `loadRoute` の警告は文字列を返すだけで記録先は 3.3 で決める。④ `saveRoute` は型だけを信用し保存時の整合検査はしない。保存の一時ファイルは固定名 `route.json.tmp`（単一の書き手を前提）。⑤ `RouteRecord` の plan は可変配列で、planner の `ChainPlan`（読み取り専用）を保存する際は複製が要る。⑥ 整合検査の新しい回帰試験は実装と同時に書いた（実測の RED は取っていない）。
+- 3.3: `api/src/multihop/route-controller.ts` の `RouteController.establish(plan)` / `disconnect()`。順序: 段なし・off を送る → 全段を待機へ → 外側からログインとプランを確認 → 全段を配置（段数 n つき）→ 外側から 1 段ずつ、全 n 段の一覧を段数 n つきで `PUT /net/chain`（traffic は off）してその段を接続 → 全段が揃ったら `PUT /net/chain`（open、`mtu` を返す）。proxy の契約（`length` と段の一覧の長さは一致、出口の網は段数 n で決まる）に合わせたため、段を 1 つずつ増やす方式は採らず、設計の接続フローの文言を直した。失敗・切断の後始末は共通（接続した段を内側から切断 → proxy を段なし・off → 全段を待機へ。切断に失敗した段は再起動つき）。理由は固定語のみ（`relogin-required` / `login-unknown` / `plan-unavailable` / `placement-failed` / `chain-apply-failed` / `connect-failed`）で、例外の文面やベンダーの出力は結果にも監査にも入れない。監査は `route-audit.ts`（段の位置と端末の番号）。`proxy-client.ts` に `applyChain`、`apply-connection.ts` と `location-fetcher.ts` に任意の `deviceId`（省略時は従来どおり出口のランナー）。api と proxy の契約の食い違いは `proxy/src/network/chain-apply-contract.test.ts`（実物のパーサー）と api 側の写しの試験で検出する。
+- 3.3 の受け入れ済みの限界: ① 本番の口（`SlotRequest.place`・ログイン確認・`applyChain`・`applyConnectionChange`・監査）の結線と `ChainService` への結線は 3.4 / 3.7。② 接続状態の保存（`saveConnectedLocation` 等）は提供元の単位のまま（段ごとに分けるのは 3.4 / 3.5）。③ 本番の確認アダプタが `evaluateAccountOutput` からプランの制限を作る部分は未実装。④ 通信を通す（open）の失敗は proxy の応答に段の情報がないため出口の位置で報告。⑤ `RouteController` 自身は全体の期限を持たない（段ごとの宣言の時間制限と proxy の 30 秒のみ。全体の期限は配線で決める）。⑥ 要件 2.8（使用済みの接続先の除外）は未実装。⑦ 実機の出力・ping・MTU は 5.x。

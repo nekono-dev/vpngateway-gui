@@ -225,7 +225,7 @@ sequenceDiagram
     A->>A: save plan
     A->>W: place each device at its position
     loop outer to exit
-        A->>P: PUT net chain with stages so far
+        A->>P: PUT net chain with all stages (traffic off)
         P->>S: set default route and rules
         A->>S: connect command
     end
