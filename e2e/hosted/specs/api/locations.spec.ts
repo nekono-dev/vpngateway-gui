@@ -154,14 +154,16 @@ test.describe.serial("接続先・お気に入り・ベンダー切り替え（s
     await disconnectVpn(client);
   });
 
-  test("4.10: 切り替えの途中で重ねて要求すると 409 を返す", async () => {
+  test("4.10: 切り替えの途中でセッションの変更（ログイン）を要求すると 409 を返し、切り替えは完了する", async () => {
     await connectVpn(client);
-    // 切断の確認に時間がかかるよう、応答を遅らせる（切り替えの途中の状態を作る）
+    // 切り替えの途中の状態を作る。切断の確認（status と disconnect）が、どちらも 3 秒かかるため、切り替えは 6 秒以上続く
     await setMockControl("protonvpn", { responseDelayMs: 3000 });
     try {
       const first = switchTo(client, "adguardvpn");
+      // 切り替えが始まってから（先の要求が処理中になってから）、別の要求を送る
       await new Promise((resolve) => setTimeout(resolve, 500));
-      expect(await switchTo(client, "adguardvpn")).toBe(409);
+      const during = await client.post("/v1/session", { username: "mock-user@example.test", password: "mock-password", twoFactorCode: "123456" });
+      expect(during.ok === false && during.kind === "http" ? during.status : 0, "切り替えの途中のログインが拒否されない").toBe(409);
       expect(await first).toBe(200);
     } finally {
       await setMockControl("protonvpn", {});

@@ -146,10 +146,11 @@ finish() {
 }
 
 # docker の照会。出力は query_output に入れる。0 は成功、1 は対象なし、2 は照会の失敗。
+# 対象なしの文言は版で違う（network の照会は Docker 28 以降 "not found"、volume・container は "no such"）ため、両方を見る。
 query() {
   query_output=$(docker "$@" 2>&1) && return 0
   case "$(printf '%s' "$query_output" | tr '[:upper:]' '[:lower:]')" in
-    *'no such'*) return 1 ;;
+    *'no such'*|*'not found'*) return 1 ;;
   esac
   return 2
 }
@@ -217,7 +218,8 @@ ensure_slot() {
   if ! query network inspect -f '{{.Id}}' "$outer_network"; then reason='outer network could not be inspected'; return 1; fi
   outer_id=$query_output
   if ! write_resolv "$device"; then reason='resolv.conf could not be written'; return 1; fi
-  set -- --name "$container" \
+  # 段コンテナのランナーは proxy と同じ UID/GID 10001 で動かす（作る UDS を proxy が読めるように。旧ランナーの user: 10001:10001 と同じ）
+  set -- --name "$container" --user 10001:10001 \
     --network "name=$outer_network,driver-opt=com.docker.network.endpoint.ifname=eth0" \
     --mac-address "$mac" --restart always --init --cap-add NET_ADMIN --sysctl net.ipv4.ip_forward=1 \
     --env "CTL_SOCKET_PATH=$control_socket" \

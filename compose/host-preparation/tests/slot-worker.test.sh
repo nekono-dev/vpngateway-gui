@@ -35,7 +35,7 @@ if [ -f "$DOCKER_STATE/daemon-down" ]; then
 fi
 case "$1 $2" in
   "network inspect")
-    if [ -f "$DOCKER_STATE/network-$5" ]; then cat "$DOCKER_STATE/network-$5"; else printf '%s\n' "Error: No such network: $5" >&2; exit 1; fi ;;
+    if [ -f "$DOCKER_STATE/network-$5" ]; then cat "$DOCKER_STATE/network-$5"; else printf '%s\n' "Error response from daemon: network $5 not found" >&2; exit 1; fi ;;
   "network create")
     for last in "$@"; do name=$last; done
     printf 'id-%s\n' "$(date +%s%N)" > "$DOCKER_STATE/network-$name" ;;
@@ -331,6 +331,7 @@ expect_in_run "vpngwgui-slot-$EXIT_A" \
   '--mac-address 02:00:00:00:00:01' \
   '--restart always' \
   '--init' \
+  '--user 10001:10001' \
   '--cap-add NET_ADMIN' \
   '--sysctl net.ipv4.ip_forward=1' \
   "--env CTL_SOCKET_PATH=/var/run/vpngw-ctl/runner-alpha-$EXIT_A.sock" \

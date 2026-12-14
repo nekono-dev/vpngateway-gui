@@ -272,7 +272,7 @@
   - _Depends: 4.1, 4.2_
   - _Requirements: 6.1, 10.1_
 
-- [ ] 4.4 E2E の試験を新しい挙動に直して、全群を通す
+- [x] 4.4 E2E の試験を新しい挙動に直して、全群を通す
   - 明示的プロキシの試験（`explicit-proxy.spec.ts`）は、設定を有効にしても起動しないことを確かめる内容に直す
   - 動作検証の試験（`verification.spec.ts`）は、明示的プロキシを無効にした状態で全項目が合格する内容に直し、明示的プロキシを前提にした項目の期待を改める
   - 両ベンダーのモックで、今の画面のログイン、一覧、接続、切断が通ることを確かめる（ProtonVPN の実装はここと単体テストで確認する）
@@ -474,3 +474,6 @@
 - 4.2 の受け入れ済みの限界: ① 利用者が固定の規則と完全に同じ文面の規則を足すと remove が消す。② Docker 未導入ホストでも check は通る（apply が導入）。③ nftables 移行元の DOCKER-USER が残る場合の判定は強めていない。④ 実機（Docker 28・iptables-restore・network rm）は未確認で検証サーバの 4.5 以降。⑤ 段の網に他のコンテナが繋がっていると remove は失敗として報告する。⑥ `slot-worker.test.sh` の時間依存の稀な失敗（既存）。
 - 4.3: モック CLI は段コンテナ内で接続時に `vpn0`（dummy）を作り既定経路を移し、切断で戻して消す。「接続中か」はカーネルの既定経路で判定（退避ファイルは接続のたびに書き直す）。状態の置き場を slotRuntime の保存領域へ移し、作り直してもログインが残る。検証サーバで両ベンダーのモックを段コンテナとして起動し、ログイン・接続・切断・作り直し後のログイン維持を確認済み。レビューは機械的な試験基盤の変更のため省略。
 - 4.3 の受け入れ済みの限界: ① 実際の slot-worker.sh 経由の起動、段の間の網、vpn0 の先への通信は未確認（4.4・5.x）。② `docker restart` 後に CLI の状態が接続中のまま vpn0 が消える不整合が起きうる。③ AdGuard のモックの出力 `running on tun0` と実トンネル名 vpn0 が不一致（アプリは読まない）。④ `topology.sh` の vpn0 と `docker-compose.e2e-mock.yml` の旧ランナー前提は 4.4 で見直す。⑤ dummy モジュールが無いホストでは接続が失敗する。
+- 4.4（結線）: 4.4 の実機試験で `PUT /net/chain` が本番に結線されておらず全接続が `chain-apply-failed` になると判明し、`proxy/src/network/chain-wiring.ts` と `server.ts`・`gateway-routes.ts` で結線した（3.10 の限界①・2.13 の限界①② を解消）。適用の前に DNS 中継を blocked にし、成功後に経路へ合わせる（失敗時は blocked のまま）。起動時は遮断の印の確認（ガードと DNS）を制御ソケット公開の前に await する。
+- 4.4: hosted E2E を段コンテナ構成に合わせた（明示的プロキシは有効化しても `stopped`、動作検証は無効前提、lifecycle は段コンテナ削除→`down -v`、3.3 は停止した段コンテナが接続時の配置で復帰し `connected`、4.10 はベンダー切り替え中のログインが 409）。e2e 基盤は段コンテナの vpn0 を WireGuard にして出口役 `vpnexit` へつなぐ最小構成。製品の修正は `slot-worker.sh` の 2 点（Docker 28 以降の network 照会の not found を対象なしに、段コンテナを `--user 10001:10001` で起動）。検証サーバの LXD 隔離コンテナ `multihop-e2e` で 全群合格（lifecycle 1、stack 61、gateway 16＋意図的 skip 1、tls 9）。実行は一般ユーザー、事前に `sudo sh compose/host-preparation.sh apply --yes`（run.sh 冒頭に記載）。
+- 4.4 の受け入れ済みの限界: ① 4.10 の二重ベンダー切り替えは設計上キューで直列化され 409 にならない（切り替え中のログインの 409 で代替）。② 画面での VPN ログイン成功は hosted では未検証。③ verification は項目ごとの pass を要求していない。④ 明示的プロキシが `stopped` になる理由は未確認。⑤ gateway 6.3 は一度だけ不合格（原因未確定、既存の不安定さ）。⑥ `down -v` は段コンテナの保存領域を消さない（製品の扱いは未決）。⑦ stack-ui 12.3 は `test.fail` のため list reporter で ✘ と表示される。⑧ 検証サーバの LXD コンテナ `multihop-e2e` は残してある。

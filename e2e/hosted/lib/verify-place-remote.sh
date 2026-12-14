@@ -29,8 +29,8 @@ lan_iface=vgwlan-h
 web_port=18080
 project=vpngwgui
 vendor_subnet=172.31.40.0/24
-# 配置の完了判定で必ず稼働していること（AdGuard VPN 構成のサービス名）
-expected_services='api proxy web runner-adguardvpn'
+# 配置の完了判定で必ず稼働していること（段コンテナは常駐処理が作るため、Compose のサービスには含めない）
+expected_services='api proxy web'
 # 検証用に作られた網（名前の完全一致で限定する）。これ以外の網は、重なっていても自動では消さない
 lab_networks='chain-ag chain-b chain-d chain-pr chain-x'
 
@@ -288,7 +288,7 @@ host_prep() {
   log "ホスト準備を適用"
 }
 
-# 7. 固定の網（AdGuard の runner が使う $vendor_subnet）と重なる網を整理する。
+# 7. 段コンテナの網（旧ランナーの固定の網 $vendor_subnet を含む）と重なる網を整理する。
 #    検証用の網は名前の完全一致で限定し、接続中のコンテナがあれば撤去しない。それ以外は重なっていても止める
 clear_overlapping_networks() {
   net_dir=$backup_root/$ts-networks
@@ -311,7 +311,7 @@ clear_overlapping_networks() {
   done
 }
 
-# 8. Compose 起動（.env の COMPOSE_FILE により AdGuard VPN の runner を含む）
+# 8. Compose 起動（.env の COMPOSE_FILE により AdGuard VPN の fragment を含む。runner は起動数 0 のため起動しない）
 compose_up() {
   clear_overlapping_networks
   fail_at up

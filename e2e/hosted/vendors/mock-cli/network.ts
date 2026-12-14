@@ -1,12 +1,15 @@
-// 責務: モック CLI の接続・切断に伴う経路の操作。段コンテナの中にトンネル役のインターフェース（vpn0）を作り、既定経路をそこへ移す。切断で退避した既定経路に戻し、vpn0 を消す（要件 3.1・3.2 の模擬）。
+// 責務: モック CLI の接続・切断に伴う経路の操作。段コンテナの中にトンネル（WireGuard の vpn0）を作り、既定経路をそこへ移す。切断で退避した既定経路に戻し、vpn0 を消す（要件 3.1・3.2 の模擬）。
+// トンネルの相手は、ホスト側の検証用の出口役（vpnexit の名前空間。topology.sh）で、段コンテナの外の網（eth0）の上を通る。出口役が ISP 側へ送るため、ISP からは出口役の IP に見える。
 // 段コンテナを作り直すと、中の経路とインターフェースは消える。接続の有無はカーネルの状態で確かめ、退避の保存は接続のたびに今の既定経路で更新する。
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 
 /** コマンドの実行の差し替え点（テストでは偽のカーネルに置き換える）。 */
 export type RunIp = (args: readonly string[]) => string;
+/** wg（WireGuard の設定）の実行の差し替え点。 */
+export type RunWg = (args: readonly string[]) => string;
 
 /**
  * 既定の実行: ip を呼ぶ。段コンテナのランナーは root で動くため、そのまま呼ぶ（root でなければ sudo。vendors の Dockerfile の sudoers で ip を許可）。
@@ -16,19 +19,34 @@ export const runIpWithSudo: RunIp = (args) =>
     ? execFileSync("ip", [...args], { encoding: "utf8" })
     : execFileSync("sudo", ["-n", "ip", ...args], { encoding: "utf8" });
 
+/** 既定の実行: wg を呼ぶ（sudo の許可は Dockerfile の sudoers の wg）。 */
+export const runWgWithSudo: RunWg = (args) =>
+  process.getuid?.() === 0
+    ? execFileSync("wg", [...args], { encoding: "utf8" })
+    : execFileSync("sudo", ["-n", "wg", ...args], { encoding: "utf8" });
+
 /** トンネル役のインターフェース名（段コンテナの中。外の網の eth0 と段の間の網の eth1 とは別の名前）。 */
 export const TUNNEL_DEVICE = "vpn0";
 /** トンネルの端（モック側）のアドレスと、トンネルの出口側のアドレス（既定経路の次ホップ）。 */
 export const TUNNEL_HOST_ADDRESS = "10.66.0.1/30";
 export const TUNNEL_EXIT_ADDRESS = "10.66.0.2";
+/** トンネルの相手（出口役）の外の網のアドレスと、WireGuard の待受ポート（topology.sh の vgwx-c と vpn0x に一致させる）。 */
+export const TUNNEL_ENDPOINT = "10.212.250.1";
+export const TUNNEL_PORT = 51820;
+/**
+ * E2E 専用の試験用の鍵（本番では使わない。topology.sh の E2E_WG_* と一致させる）。
+ * 段コンテナ側（この鍵）と出口役側（topology.sh）の公開鍵を、互いに登録する。
+ */
+export const TUNNEL_CLIENT_PRIVATE_KEY = "WFHqBtGpScQXaTJcG8L5wqm1y6xuYxDzNa//f71BF0c=";
+export const TUNNEL_EXIT_PUBLIC_KEY = "v3Ylye4pRsPFRultQNBjKpgq8XNfFr8nGpJSVIxONBk=";
 
 /**
  * 目的: 接続・切断の経路操作を行う Network を作る。
- * 入力: stateFile（退避した既定経路を保存する場所。状態の保存先と同じ場所でよい）、runIp（ip の実行。既定は ip を呼ぶ）。
+ * 入力: stateFile（退避した既定経路を保存する場所。鍵の一時ファイルも同じ場所に置く）、runIp（ip の実行）、runWg（wg の実行）。
  * 出力: connect（トンネルを作り既定経路を移す）と disconnect（既定経路を戻し、トンネルを消す）。
- * 失敗時の方針: ip が失敗すれば例外をそのまま投げる（経路が変わったまま成功扱いにしない）。
+ * 失敗時の方針: ip・wg が失敗すれば例外をそのまま投げる（経路が変わったまま成功扱いにしない）。
  */
-export function createNetwork(stateFile: string, runIp: RunIp = runIpWithSudo) {
+export function createNetwork(stateFile: string, runIp: RunIp = runIpWithSudo, runWg: RunWg = runWgWithSudo) {
   const readSaved = (): string | undefined => (existsSync(stateFile) ? readFileSync(stateFile, "utf8").trim() : undefined);
   const currentDefault = (): string => (runIp(["-4", "route", "show", "default"]).split("\n")[0] ?? "").replace(/^default\s+/, "").trim();
   const tunnelExists = (): boolean => runIp(["-o", "link", "show"]).split("\n").some((line) => line.split(": ")[1] === TUNNEL_DEVICE);
@@ -39,7 +57,13 @@ export function createNetwork(stateFile: string, runIp: RunIp = runIpWithSudo) {
       if (currentDefault() === `via ${TUNNEL_EXIT_ADDRESS} dev ${TUNNEL_DEVICE}`) return;
       mkdirSync(dirname(stateFile), { recursive: true });
       writeFileSync(stateFile, `${currentDefault()}\n`, "utf8");
-      if (!tunnelExists()) runIp(["link", "add", TUNNEL_DEVICE, "type", "dummy"]);
+      if (!tunnelExists()) {
+        const keyFile = join(dirname(stateFile), `${TUNNEL_DEVICE}.key`);
+        writeFileSync(keyFile, `${TUNNEL_CLIENT_PRIVATE_KEY}\n`, { encoding: "utf8", mode: 0o600 });
+        runIp(["link", "add", TUNNEL_DEVICE, "type", "wireguard"]);
+        runWg(["set", TUNNEL_DEVICE, "private-key", keyFile, "peer", TUNNEL_EXIT_PUBLIC_KEY, "endpoint", `${TUNNEL_ENDPOINT}:${TUNNEL_PORT}`, "allowed-ips", "0.0.0.0/0"]);
+        rmSync(keyFile, { force: true });
+      }
       runIp(["addr", "replace", TUNNEL_HOST_ADDRESS, "dev", TUNNEL_DEVICE]);
       runIp(["link", "set", TUNNEL_DEVICE, "up"]);
       runIp(["-4", "route", "replace", "default", "via", TUNNEL_EXIT_ADDRESS, "dev", TUNNEL_DEVICE]);

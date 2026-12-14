@@ -4,6 +4,7 @@
 # 群ごとに、前回の残りを消してから実行する。準備に失敗した群は全試験を失敗として記録し、残りの群を実行する。
 #
 # 使い方: npm run test:e2e   （リポジトリルートで）
+# 前提: sudo が使える一般ユーザー（root では経路規則が試験の通信を巻き込む）で実行し、Docker は事前に `sudo sh compose/host-preparation.sh apply --yes` で導入しておく（provision は導入に同意しない）。
 
 set -u
 cd "$(dirname "$0")/../.." || exit 2

@@ -33,7 +33,9 @@ sudo systemctl status --no-pager --full vpngwgui-boot-guard.service vpngwgui-hos
 for v in protonvpn adguardvpn; do
   bin=/usr/bin/protonvpn
   [ "$v" = adguardvpn ] && bin=/usr/local/bin/adguardvpn-cli
-  sudo docker exec "vpngwgui-runner-$v-1" node -e "
+  # 出口の段コンテナ（常駐処理が作る。名前は vpngwgui-slot-<deviceId>、deviceId は sha256("exit:<提供元>") の先頭 11 桁）
+  slot="vpngwgui-slot-$(printf 'exit:%s' "$v" | sha256sum | cut -c1-11)"
+  sudo docker exec "$slot" node -e "
     const http = require('http');
     const body = JSON.stringify({ vendor: '$v', binary: '$bin', resolvedArgv: ['status'], timeoutMs: 15000 });
     const req = http.request({ socketPath: process.env.CTL_SOCKET_PATH, path: '/exec', method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } }, (res) => {

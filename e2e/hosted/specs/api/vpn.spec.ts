@@ -135,19 +135,22 @@ test.describe.serial("VPN アカウントと接続（stack・api）", () => {
     expect(rejected.body.error).toBe("binary_not_allowed");
   });
 
-  test("3.3: ランナーを止めた状態で接続すると 502 か 504 を返し、接続状態は変わらない", async () => {
-    // 接続先の ID は、ランナーを止める前に得る（止めた後は一覧が得られない）
+  test("3.3: 段コンテナを止めた状態で接続すると、接続時の配置が段コンテナを起動し直し、接続できる", async () => {
+    // 新しい構成では、段コンテナは常駐処理が作る。接続の前の配置（ensure）が、止まった段コンテナを起動し直す（要件 10.3 の、止まった段からの復帰）
     const id = await firstLocationId(client);
-    await run("sudo", ["docker", "stop", runnerContainer("protonvpn")]);
+    const container = runnerContainer("protonvpn");
+    await run("sudo", ["docker", "stop", container]);
     try {
       const res = await client.put("/v1/connection", { connect: true, locationId: id });
-      expect(res.ok).toBe(false);
-      if (res.ok) return;
-      expect([502, 504]).toContain(res.kind === "http" ? res.status : 0);
+      expect(res.ok, res.ok ? "" : JSON.stringify(res)).toBe(true);
+      const running = (await run("sudo", ["docker", "inspect", "-f", "{{.State.Running}}", container])).stdout.trim();
+      expect(running, "接続時の配置が段コンテナを起動し直さなかった").toBe("true");
+      // 復旧後の接続状態（GET の状態）が connected であることを確かめる
+      const during = await readConnectionWhenRunnerReady(client);
+      expect(during.ok && during.body.status, "復旧後の接続状態が connected でない").toBe("connected");
     } finally {
-      await run("sudo", ["docker", "start", runnerContainer("protonvpn")]);
+      await client.put("/v1/connection", { connect: false }).catch(() => undefined);
     }
-    // 接続状態の取得（CLI の status）もランナーを経由するため、起動し直してから状態を確かめる
     const state = await readConnectionWhenRunnerReady(client);
     expect(state.ok && state.body.status).toBe("disconnected");
   });

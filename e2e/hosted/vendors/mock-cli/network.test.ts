@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createNetwork, TUNNEL_DEVICE, TUNNEL_EXIT_ADDRESS, type RunIp } from "./network";
+import { createNetwork, TUNNEL_DEVICE, TUNNEL_EXIT_ADDRESS, TUNNEL_EXIT_PUBLIC_KEY, type RunIp, type RunWg } from "./network";
 
 // 外の網の既定経路（段コンテナを作った直後の状態）。ip の表記（先頭の default を除く）で持つ。
 const original = "via 10.0.128.1 dev eth0 proto dhcp src 10.0.130.3 metric 100";
@@ -26,7 +26,12 @@ function fakeKernel() {
     if (args[0] === "-4" && args[1] === "route" && args[2] === "replace") kernel.defaultRoute = args.slice(4).join(" ");
     return "";
   };
-  return { kernel, calls, runIp };
+  // wg の呼び出しは記録だけする（WireGuard の設定はカーネルの状態に含めない）
+  const runWg: RunWg = (args) => {
+    calls.push(["wg", ...args]);
+    return "";
+  };
+  return { kernel, calls, runIp, runWg };
 }
 
 /** 状態を変えるカーネル呼び出し（読み取りの show と -o link show を除く）。 */
@@ -44,9 +49,10 @@ afterEach(() => {
 
 describe("接続・切断の経路操作（段コンテナの中のトンネル）", () => {
   it("接続で既定経路を退避し、段コンテナ内に vpn0 を作って既定経路を vpn0 へ移す", () => {
-    const { kernel, calls, runIp } = fakeKernel();
-    createNetwork(join(dir, "route.txt"), runIp).connect();
-    expect(calls).toContainEqual(["link", "add", TUNNEL_DEVICE, "type", "dummy"]);
+    const { kernel, calls, runIp, runWg } = fakeKernel();
+    createNetwork(join(dir, "route.txt"), runIp, runWg).connect();
+    expect(calls).toContainEqual(["link", "add", TUNNEL_DEVICE, "type", "wireguard"]);
+    expect(calls.find((c) => c[0] === "wg")).toEqual(expect.arrayContaining(["set", TUNNEL_DEVICE, "peer", TUNNEL_EXIT_PUBLIC_KEY]));
     expect(calls).toContainEqual(["addr", "replace", "10.66.0.1/30", "dev", TUNNEL_DEVICE]);
     expect(calls).toContainEqual(["link", "set", TUNNEL_DEVICE, "up"]);
     expect(calls.at(-1)).toEqual(["-4", "route", "replace", "default", "via", TUNNEL_EXIT_ADDRESS, "dev", TUNNEL_DEVICE]);
@@ -56,8 +62,8 @@ describe("接続・切断の経路操作（段コンテナの中のトンネル�
   });
 
   it("切断で退避した既定経路へ戻し、vpn0 を削除する", () => {
-    const { kernel, calls, runIp } = fakeKernel();
-    const network = createNetwork(join(dir, "route.txt"), runIp);
+    const { kernel, calls, runIp, runWg } = fakeKernel();
+    const network = createNetwork(join(dir, "route.txt"), runIp, runWg);
     network.connect();
     network.disconnect();
     expect(changes(calls).slice(-2)).toEqual([
@@ -70,8 +76,8 @@ describe("接続・切断の経路操作（段コンテナの中のトンネル�
   });
 
   it("接続を二重に呼んでも、既定経路もトンネルも作り直さない（冪等）", () => {
-    const { calls, runIp } = fakeKernel();
-    const network = createNetwork(join(dir, "route.txt"), runIp);
+    const { calls, runIp, runWg } = fakeKernel();
+    const network = createNetwork(join(dir, "route.txt"), runIp, runWg);
     network.connect();
     const before = changes(calls).length;
     network.connect();
@@ -79,15 +85,15 @@ describe("接続・切断の経路操作（段コンテナの中のトンネル�
   });
 
   it("接続していない状態の切断は、カーネルへ変更を要求しない", () => {
-    const { calls, runIp } = fakeKernel();
-    createNetwork(join(dir, "route.txt"), runIp).disconnect();
+    const { calls, runIp, runWg } = fakeKernel();
+    createNetwork(join(dir, "route.txt"), runIp, runWg).disconnect();
     expect(changes(calls)).toEqual([]);
   });
 
   it("コンテナを作り直した後（保存が残り、トンネルと経路は無い）の接続は、今の既定経路を退避し直して張る", () => {
-    const { kernel, runIp } = fakeKernel();
+    const { kernel, runIp, runWg } = fakeKernel();
     writeFileSync(join(dir, "route.txt"), "via 10.9.9.9 dev eth9\n", "utf8");
-    createNetwork(join(dir, "route.txt"), runIp).connect();
+    createNetwork(join(dir, "route.txt"), runIp, runWg).connect();
     expect(kernel.defaultRoute).toBe(`via ${TUNNEL_EXIT_ADDRESS} dev ${TUNNEL_DEVICE}`);
     expect(readFileSync(join(dir, "route.txt"), "utf8")).toBe(`${original}\n`);
   });

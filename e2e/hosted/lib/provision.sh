@@ -102,6 +102,8 @@ provision_group_prepare() {
   # 既定経路を ISP 模擬へ切り替えると build が Docker Hub に届かず失敗するため、lifecycle は実回線の経路のまま実行する。
   if [ "$group" != lifecycle ]; then topology_route_isp || return 1; fi
   provision_wait || return 1
+  # 段コンテナの外の網（vgw-out）は段の配置で作られるため、出口役をつなぐのは配置の後
+  topology_attach_outer || return 1
 }
 
 # 目的: ISP 模擬サービスを名前空間 isp で起動し、起動を待つ（上限30秒）。
