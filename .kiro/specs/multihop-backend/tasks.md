@@ -264,7 +264,7 @@
   - _Boundary: HostPreparation_
   - _Requirements: 8.1_
 
-- [ ] 4.3 E2E のモックの CLI を段コンテナに合わせる
+- [x] 4.3 E2E のモックの CLI を段コンテナに合わせる
   - モックの CLI が段コンテナの中にトンネル役のインターフェースを作る形にし、ホストのネットワークを前提にした部分を直す。両ベンダーのモックを段コンテナのイメージとして使う
   - 流用: `e2e/hosted` のモック CLI、ベンダーのモックのイメージ、LAN 役の構成。試験基盤の拡充はしない
   - 完了条件: モック CLI の単体テストが通り、両ベンダーのモックで段コンテナが起動して接続・切断できる
@@ -472,3 +472,5 @@
 - 4.1 の受け入れ済みの限界: ① 実機の `compose up` は未確認（検証サーバで 4.2 以降）。② README の「専用 bridge network」の記述と `e2e/hosted` の vendor fragment・`verify-place-remote.sh` は旧ランナー前提のまま（4.3・4.4・7 で直す）。③ イメージ名の不一致を拒否する失敗ケースの試験は足していない（検査の本体のみ）。④ `host-preparation` の `slot-worker.test.sh` が時間依存で稀に落ちる（既存）。
 - 4.2: ホスト準備の check/apply に `jq`・`iptables`・`flock`・Docker 28 以上（未満は check 失敗）・規則の方式 iptables（daemon.json の firewall-backend が nftables なら失敗）・`SLOT_DNS`（.env、既定 1.1.1.1、IPv4 は各桁 0〜255）の確認を追加。status は段コンテナ・段の網・DOCKER-USER の固定の規則 4 行を表示し残骸は失敗、remove は常駐処理を止めてから段コンテナ→段の網→固定の規則を消す（利用者の規則と保存領域は残す、止められなければ何も消さず失敗）。固定の規則の文字列は `common.sh` の共有定義（worker・status・remove で共用）。README にホスト準備の再実行と出口の再ログインを記載。
 - 4.2 の受け入れ済みの限界: ① 利用者が固定の規則と完全に同じ文面の規則を足すと remove が消す。② Docker 未導入ホストでも check は通る（apply が導入）。③ nftables 移行元の DOCKER-USER が残る場合の判定は強めていない。④ 実機（Docker 28・iptables-restore・network rm）は未確認で検証サーバの 4.5 以降。⑤ 段の網に他のコンテナが繋がっていると remove は失敗として報告する。⑥ `slot-worker.test.sh` の時間依存の稀な失敗（既存）。
+- 4.3: モック CLI は段コンテナ内で接続時に `vpn0`（dummy）を作り既定経路を移し、切断で戻して消す。「接続中か」はカーネルの既定経路で判定（退避ファイルは接続のたびに書き直す）。状態の置き場を slotRuntime の保存領域へ移し、作り直してもログインが残る。検証サーバで両ベンダーのモックを段コンテナとして起動し、ログイン・接続・切断・作り直し後のログイン維持を確認済み。レビューは機械的な試験基盤の変更のため省略。
+- 4.3 の受け入れ済みの限界: ① 実際の slot-worker.sh 経由の起動、段の間の網、vpn0 の先への通信は未確認（4.4・5.x）。② `docker restart` 後に CLI の状態が接続中のまま vpn0 が消える不整合が起きうる。③ AdGuard のモックの出力 `running on tun0` と実トンネル名 vpn0 が不一致（アプリは読まない）。④ `topology.sh` の vpn0 と `docker-compose.e2e-mock.yml` の旧ランナー前提は 4.4 で見直す。⑤ dummy モジュールが無いホストでは接続が失敗する。

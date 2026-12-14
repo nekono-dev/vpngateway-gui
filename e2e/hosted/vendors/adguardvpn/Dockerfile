@@ -33,7 +33,8 @@ COPY vendors /opt/mock/vendors
 RUN printf '#!/bin/sh\nexec node /opt/mock/mockvpn.mjs adguardvpn-cli "$@"\n' > /usr/local/bin/adguardvpn-cli && chmod 755 /usr/local/bin/adguardvpn-cli
 ENV RUNNER_ALLOWED_BINARY=/usr/local/bin/adguardvpn-cli
 ENV MOCKVPN_SAMPLES_DIR=/opt/mock/vendors
-ENV MOCKVPN_STATE_DIR=/var/lib/mockvpn
+# 状態（ログイン）は段コンテナの保存領域（profile.json の slotRuntime）に置く。作り直しでもログインを残すため
+ENV MOCKVPN_STATE_DIR=/home/vpngwgui/.local/share/adguardvpn-cli
 ENV CTL_SOCKET_PATH=/var/run/vpngw-ctl/runner-adguardvpn.sock
-RUN mkdir -p /var/run/vpngw-ctl /var/lib/mockvpn && chown 10001:10001 /var/lib/mockvpn /var/run/vpngw-ctl
+RUN mkdir -p /var/run/vpngw-ctl /home/vpngwgui/.local/share/adguardvpn-cli && chown -R 10001:10001 /home/vpngwgui /var/run/vpngw-ctl
 CMD ["node", "dist/runner.js"]

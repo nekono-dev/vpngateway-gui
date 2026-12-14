@@ -33,9 +33,10 @@ COPY vendors /opt/mock/vendors
 RUN printf '#!/bin/sh\nexec node /opt/mock/mockvpn.mjs protonvpn "$@"\n' > /usr/bin/protonvpn && chmod 755 /usr/bin/protonvpn
 ENV RUNNER_ALLOWED_BINARY=/usr/bin/protonvpn
 ENV MOCKVPN_SAMPLES_DIR=/opt/mock/vendors
-ENV MOCKVPN_STATE_DIR=/var/lib/mockvpn
+# 状態（ログイン）は段コンテナの保存領域（profile.json の slotRuntime の proton-config）に置く。作り直しでもログインを残すため
+ENV MOCKVPN_STATE_DIR=/home/vpngwgui/.config/Proton
 ENV CTL_SOCKET_PATH=/var/run/vpngw-ctl/runner-protonvpn.sock
-RUN mkdir -p /var/run/vpngw-ctl /var/lib/mockvpn && chown 10001:10001 /var/lib/mockvpn /var/run/vpngw-ctl
+RUN mkdir -p /var/run/vpngw-ctl /home/vpngwgui/.config/Proton && chown 10001:10001 /var/run/vpngw-ctl
 # サーバカタログ（VPN/serverlist.json）の書き込み先。本番の CLI のキャッシュと同じ位置（vendors/protonvpn/compose.yml の proton-cache に対応）
 RUN mkdir -p /home/vpngwgui/.cache/Proton && chown -R 10001:10001 /home/vpngwgui
 CMD ["node", "dist/runner.js"]

@@ -58,7 +58,7 @@ export interface MockState {
   location?: string;
 }
 
-/** 経路の操作（vpn0 と既定経路）。実装は hosted の netns 内、テストでは記録だけを行う。 */
+/** 経路の操作（段コンテナの中の vpn0 と既定経路）。実装は network.ts、テストでは記録だけを行う。 */
 export interface Network {
   connect(): void;
   disconnect(): void;

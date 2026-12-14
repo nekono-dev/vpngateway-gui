@@ -1,6 +1,6 @@
 // 責務: モック CLI の実行入口。ランナー（dist/runner.js）が、許可されたバイナリのパスとして呼ぶ。
 // 呼び出し: node mockvpn.mjs <protonvpn|adguardvpn-cli> <argv...>。stdin は signin のパスワードなどに使う。
-// 状態・制御・経路の退避は MOCKVPN_STATE_DIR（既定 /var/lib/mockvpn）に置く。
+// 状態・制御・経路の退避は MOCKVPN_STATE_DIR（既定 /var/lib/mockvpn。段コンテナでは Dockerfile が保存領域の場所を指定する）に置く。
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
