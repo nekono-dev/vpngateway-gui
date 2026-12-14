@@ -1,4 +1,4 @@
-// 責務: 経路の内容（段の一覧・段数・通信の扱い）を受け取り、段コンテナの規則とホストの LAN の経路・出口の nft を実物に合わせる（PUT /net/chain）。
+// 責務: 経路の内容（段の一覧・段数・通信の扱い）を受け取り、段コンテナの規則・出口のトンネルの MTU とホストの LAN の経路・出口の nft を実物に合わせる（PUT /net/chain）。
 // 入力はここで 1 か所にまとめて検査し、住所は実物（段の /stage/status とホストの ip）から読む。差分だけを書き換える。
 // 外部操作（ip・nft）の結果は OpResult で表し、完了を確認できないもの（未確認）は後続の変更を起動しない。
 // 期限の打ち切りは外部操作（ランナー）が行い、消滅を確認してから結果が返る。遮断は、期限切れの後も必ず試し、順序を保つ。
@@ -11,6 +11,7 @@ import type { BlockedMarkerStore } from "./blocked-marker.js";
 import { settleWithin } from "./settle-within.js";
 import type { StageStatus } from "../exec/stage-endpoints.js";
 import { STAGE_TERMINATE_GRACE_MS } from "../exec/stage-shared.js";
+import { applyExitPathMtu } from "./path-mtu.js";
 
 // 通信の扱い。open は LAN を出口へ通す、blocked は遮断、off は出口を使わず全体の Kill Switch の設定に従う。
 const TRAFFIC_MODES = ["open", "blocked", "off"] as const;
@@ -62,6 +63,8 @@ export interface ChainApplyRequest {
 export interface ChainApplyResponse {
   stages: Array<{ deviceId: string; tunnelInterface: string | null }>;
   traffic: ChainTraffic;
+  // 出口のトンネルに設定した通信の最大サイズ（open の成功のときだけ）。
+  mtu?: number;
 }
 
 export interface ChainErrorBody {
@@ -383,6 +386,8 @@ export interface ChainGatewayDependencies {
   hostExit: {
     setExitBridge(exit: { mode: ExitMode; bridgeIface: string } | undefined): Promise<{ succeeded: boolean; applied: boolean }>;
   };
+  // 警告の記録先（通信の最大サイズを測れなかったときなど）。省略時は監査ログ。
+  warn?: (event: Record<string, unknown>) => void;
   // ホストの ip の実行。changesRouting は変更を伴うときに true（sudo を付ける）。timeoutMs は、ランナーが止める期限（消滅を確認してから返る）。
   runIp: IpRunner;
   // LAN 側のインターフェースと LAN のサブネット（CIDR）。
@@ -417,6 +422,8 @@ export function createChainGateway(deps: ChainGatewayDependencies): ChainGateway
   const recorded = new Map<string, string>();
   // nft に最後に確認できた形（"モード:bridge"）。変更の要否の判定に使う。確認できなかったときは捨てる。
   let lastExit: string | undefined;
+  // 出口のトンネルに最後に設定した MTU（open の変更のときに測って設定し、同じ内容の open では再利用する）。
+  let lastMtu: number | undefined;
   let tail: Promise<void> = Promise.resolve();
   let pending = 0;
 
@@ -761,7 +768,7 @@ export function createChainGateway(deps: ChainGatewayDependencies): ChainGateway
       const host = await readHost(ctx, budget);
       const stagesChanged = planned.some((stage) => !stageSynced(stage));
       const hostChanged = host === undefined || !rulesMatch(host, expected) || !routesMatch(host, expected);
-      const exitChanged = lastExit !== `open:${bridge}`;
+      const exitChanged = lastExit !== `open:${bridge}` || lastMtu === undefined;
       const changed = stagesChanged || hostChanged || exitChanged;
       // 変更がないときは何もしない（冪等）。変更があるときは、遮断の入口を通してから nft を遮断にする（経路が途中で開いたままにならないように）。
       if (changed) {
@@ -769,6 +776,12 @@ export function createChainGateway(deps: ChainGatewayDependencies): ChainGateway
         requireNft(ctx, await setExit(ctx, "blocked", bridge, budget.ms()));
       }
       for (const stage of planned) await applyStage(stage, budget);
+      // 出口のトンネルの MTU は、段の規則の後・LAN の経路の前に、遮断の最中に測って設定する（測れなければ 1280。失敗は 409）。
+      if (changed) {
+        const applied = await applyExitPathMtu(deps.stageClient, exit.ref, budget, deps.warn);
+        if (applied === undefined) throw step("mtu_apply_failed");
+        lastMtu = applied.mtu;
+      }
       if (hostChanged) {
         if (!changed) throw step("stage_state_invalid");
         await applyLanRoutes(ctx, want, budget, { bridge });
@@ -808,13 +821,16 @@ export function createChainGateway(deps: ChainGatewayDependencies): ChainGateway
     }
     // 開く操作を経ずに終わり（変更なしの通す）、印が残っていれば、消して guard を決め直す。印が無ければ何もしない。
     if (req.traffic !== "blocked" && !ctx.opened && (await markerPresent(budget))) await releaseBlockedMarker(budget);
-    return {
-      status: 200,
-      body: {
-        stages: req.stages.map((ref, index) => ({ deviceId: ref.deviceId, tunnelInterface: statuses[index]!.tunnelIface })),
-        traffic: req.traffic,
-      },
+    const body: ChainApplyResponse = {
+      stages: req.stages.map((ref, index) => ({ deviceId: ref.deviceId, tunnelInterface: statuses[index]!.tunnelIface })),
+      traffic: req.traffic,
     };
+    // open の成功は、設定した通信の最大サイズを返す（変更のない open では、前回の設定値）。
+    if (req.traffic === "open") {
+      if (lastMtu === undefined) throw step("mtu_apply_failed");
+      body.mtu = lastMtu;
+    }
+    return { status: 200, body };
   };
 
   // 1 件の処理は、例外を含めて必ず結果を返す（次の要求の待ちを止めないため）。要求全体の期限を、この処理の開始から数える。

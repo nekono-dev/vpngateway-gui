@@ -158,3 +158,49 @@ describe("StageClient の期限（要求全体の残り時間）", () => {
     expect(calls).toHaveLength(0);
   });
 });
+
+describe("StageClient.probeMtu（分割禁止の ping の大きさ）", () => {
+  it("POST /stage/mtu-probe に {payload} を送り、応答の passed を返す", async () => {
+    const { transport, calls } = scriptedTransport([{ status: 200, body: '{"passed":true}' }]);
+    const client = createStageClient({ socketDir: "/sockets", transport });
+
+    expect(await client.probeMtu({ provider: PROVIDER, deviceId: DEV }, 1300)).toEqual({ ok: true, passed: true });
+    expect(calls[0]).toMatchObject({ socketPath: `/sockets/runner-${PROVIDER}-${DEV}.sock`, method: "POST", path: "/stage/mtu-probe", body: '{"payload":1300}' });
+  });
+
+  it("通らなかった（passed が偽）は、ok のまま passed: false として返す", async () => {
+    const { transport } = scriptedTransport([{ status: 200, body: '{"passed":false}' }]);
+    const client = createStageClient({ socketDir: "/sockets", transport });
+
+    expect(await client.probeMtu({ provider: PROVIDER, deviceId: DEV }, 1300)).toEqual({ ok: true, passed: false });
+  });
+
+  it("応答の形が違う・状態コードが 200 でない・通信が失敗したら、失敗として返す", async () => {
+    const bodies = ["not json", '{"passed":"yes"}', "[]", "{}"];
+    for (const body of bodies) {
+      const { transport } = scriptedTransport([{ status: 200, body }]);
+      expect(await createStageClient({ socketDir: "/sockets", transport }).probeMtu({ provider: PROVIDER, deviceId: DEV }, 1300)).toEqual({ ok: false });
+    }
+    const failed = createStageClient({ socketDir: "/sockets", transport: scriptedTransport([{ status: 500, body: "{}" }]).transport });
+    expect(await failed.probeMtu({ provider: PROVIDER, deviceId: DEV }, 1300)).toEqual({ ok: false });
+    const unreachable = createStageClient({ socketDir: "/sockets", transport: scriptedTransport([new Error("ENOENT")]).transport });
+    expect(await unreachable.probeMtu({ provider: PROVIDER, deviceId: DEV }, 1300)).toEqual({ ok: false });
+  });
+});
+
+describe("StageClient.setMtu（トンネルの MTU の設定）", () => {
+  it("POST /stage/mtu に {mtu} を送り、200 なら成功として返す", async () => {
+    const { transport, calls } = scriptedTransport([{ status: 200, body: '{"ok":true}' }]);
+    const client = createStageClient({ socketDir: "/sockets", transport });
+
+    expect(await client.setMtu({ provider: PROVIDER, deviceId: DEV }, 1500)).toEqual({ ok: true });
+    expect(calls[0]).toMatchObject({ method: "POST", path: "/stage/mtu", body: '{"mtu":1500}' });
+  });
+
+  it("422（トンネルがない）や通信の失敗は、失敗として返す", async () => {
+    const noTunnel = createStageClient({ socketDir: "/sockets", transport: scriptedTransport([{ status: 422, body: "{}" }]).transport });
+    expect(await noTunnel.setMtu({ provider: PROVIDER, deviceId: DEV }, 1500)).toEqual({ ok: false });
+    const unreachable = createStageClient({ socketDir: "/sockets", transport: scriptedTransport([new Error("ENOENT")]).transport });
+    expect(await unreachable.setMtu({ provider: PROVIDER, deviceId: DEV }, 1500)).toEqual({ ok: false });
+  });
+});

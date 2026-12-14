@@ -1,4 +1,4 @@
-// 責務: 段コンテナ（UDS `runner-<提供元>-<deviceId>.sock`）への要求（GET /stage/status・POST /stage-rules）を行い、応答を形の検査を通して返す。
+// 責務: 段コンテナ（UDS `runner-<提供元>-<deviceId>.sock`）への要求（GET /stage/status・POST /stage-rules・POST /stage/mtu-probe・POST /stage/mtu）を行い、応答を形の検査を通して返す。
 // 再試行は段が混んでいる（429）ときだけ、上限つきで行う。外部の応答は信用せず、形が違えば失敗として返す。
 
 import { request as httpRequest } from "node:http";
@@ -22,10 +22,19 @@ export interface TimeBudget {
   ms(): number;
 }
 
+// 分割禁止の ping の結果（通ったか）。通信の失敗は ok: false。
+export type StageProbeResult = { ok: true; passed: boolean } | { ok: false };
+// トンネルの MTU の設定の結果。
+export type StageMtuResult = { ok: true } | { ok: false };
+
 // 段の要求は、残り時間（budget）があればその範囲で行う。残りがなければ要求を送らず、予算の例外をそのまま伝える。
 export interface StageClient {
   readStatus(ref: StageRef, budget?: TimeBudget): Promise<StageReadResult>;
   applyRules(ref: StageRef, rules: StageRules, budget?: TimeBudget): Promise<StageApplyResult>;
+  // 出口の段から、指定の大きさの分割禁止の ping が通るかを問う（宛先は段コンテナ側の固定値）。
+  probeMtu(ref: StageRef, payload: number, budget?: TimeBudget): Promise<StageProbeResult>;
+  // 出口の段のトンネルの MTU を設定する（段コンテナが検出したトンネル 1 つだけ）。
+  setMtu(ref: StageRef, mtu: number, budget?: TimeBudget): Promise<StageMtuResult>;
 }
 
 // 偽の転送の境界（試験で段コンテナを差し替える）。期限を超えたら例外にする。
@@ -52,6 +61,8 @@ export interface StageClientOptions {
 // 状態の取得の期限。適用の期限は、段の適用（期限 10 秒＋確認の猶予）より長くする。
 const STATUS_TIMEOUT_MS = 5_000;
 const APPLY_TIMEOUT_MS = 20_000;
+// ping（1 回あたり -W 1 の待ち）と MTU の設定の期限。
+const MTU_TIMEOUT_MS = 5_000;
 const MAX_APPLY_ATTEMPTS = 5;
 const DEFAULT_RETRY_DELAY_MS = 500;
 // 応答の大きさの上限（段の応答は小さい。上限を超えたら接続を閉じる）。
@@ -123,6 +134,16 @@ export function parseStageStatusBody(body: string): StageStatus | undefined {
     defaultRoute = { via, dev };
   }
   return { eth0Address, eth1Address, tunnelIface, defaultRoute, rulesPresent: value.rulesPresent };
+}
+
+// 分割禁止の ping の応答（{ passed: boolean }）から passed を読む。形が違えば undefined。
+function parsePassedBody(body: string): boolean | undefined {
+  try {
+    const value: unknown = JSON.parse(body);
+    return isRecord(value) && typeof value.passed === "boolean" ? value.passed : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // 遮断を確認できたかを、500 の本文から読む（真のときだけ確認できた）。
@@ -225,6 +246,28 @@ export function createStageClient(options: StageClientOptions = {}): StageClient
           httpStatus: response.status,
         };
       }
+    },
+    async probeMtu(ref, payload, budget) {
+      const timeoutMs = budget === undefined ? MTU_TIMEOUT_MS : budget.ms();
+      let response: StageTransportResponse;
+      try {
+        response = await transport(socketPathFor(ref), "POST", "/stage/mtu-probe", JSON.stringify({ payload }), timeoutMs);
+      } catch {
+        return { ok: false };
+      }
+      if (response.status !== 200) return { ok: false };
+      const passed = parsePassedBody(response.body);
+      return passed === undefined ? { ok: false } : { ok: true, passed };
+    },
+    async setMtu(ref, mtu, budget) {
+      const timeoutMs = budget === undefined ? MTU_TIMEOUT_MS : budget.ms();
+      let response: StageTransportResponse;
+      try {
+        response = await transport(socketPathFor(ref), "POST", "/stage/mtu", JSON.stringify({ mtu }), timeoutMs);
+      } catch {
+        return { ok: false };
+      }
+      return response.status === 200 ? { ok: true } : { ok: false };
     },
   };
 }

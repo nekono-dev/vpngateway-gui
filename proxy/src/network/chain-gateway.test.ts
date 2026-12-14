@@ -55,6 +55,13 @@ class FakeStage {
   statusDelayMs = 0;
   applyDelayMs = 0;
   failApplyWith: { status: number; blocked: boolean } | undefined;
+  // 分割禁止の ping が通る最大のペイロード（既定は MTU 1400 の経路に当たる 1372）。
+  mtuMaxPayload = 1372;
+  // 応答の状態コードの上書き（指定があれば、その状態コードで失敗させる）。
+  mtuProbeStatus: number | undefined;
+  mtuSetStatus: number | undefined;
+  // 設定に成功した MTU の列（順に記録する）。
+  readonly mtuSets: number[] = [];
   spec: StageSpec;
   private defaultRoute: StageSpec["defaultRoute"];
   private rulesPresent = false;
@@ -97,6 +104,18 @@ class FakeStage {
       const route = /^ip route replace default via (\S+) dev (\S+)$/.exec(parsed.routeCommands[0] ?? "");
       if (route !== null) this.defaultRoute = { via: route[1]!, dev: route[2]! };
       this.rulesPresent = true;
+      return { status: 200, body: '{"ok":true}' };
+    }
+    if (method === "POST" && path === "/stage/mtu-probe") {
+      if (this.mtuProbeStatus !== undefined) return { status: this.mtuProbeStatus, body: "{}" };
+      const payload = (JSON.parse(body ?? "null") as { payload: number }).payload;
+      return { status: 200, body: JSON.stringify({ passed: payload <= this.mtuMaxPayload }) };
+    }
+    if (method === "POST" && path === "/stage/mtu") {
+      if (this.mtuSetStatus !== undefined) return { status: this.mtuSetStatus, body: "{}" };
+      const mtu = (JSON.parse(body ?? "null") as { mtu: number }).mtu;
+      this.mtuSets.push(mtu);
+      this.record(`stage:${this.spec.deviceId}:mtu:${mtu}`);
       return { status: 200, body: '{"ok":true}' };
     }
     return { status: 404, body: '{"error":"not_found"}' };
@@ -351,6 +370,8 @@ interface Harness {
   initialMarked: boolean;
   // 応答と、その応答を返した時点の監視ログの長さ（その時点の状態を検査するため）。
   results: Array<{ result: ChainApplyResult; at: number }>;
+  // 警告の記録（通信の最大サイズの測定失敗など）。
+  warnings: Record<string, unknown>[];
   // 準備の操作の後に呼ぶ。nft のモードごとの回数を 0 に戻し、障害の n 回目を準備の後から数えさせる。
   rearm(): void;
   setNftFailing(failing: boolean): void;
@@ -556,6 +577,7 @@ function harness(specs: StageSpec[], options: HarnessOptions = {}): Harness {
       return true;
     },
   };
+  const warnings: Record<string, unknown>[] = [];
   const gateway = createChainGateway({
     stageClient: createStageClient({ socketDir: "/sockets", transport, retryDelayMs: 0 }),
     hostExit,
@@ -567,10 +589,12 @@ function harness(specs: StageSpec[], options: HarnessOptions = {}): Harness {
     cleanupGraceMs: options.cleanupGraceMs,
     blockedMarker,
     guard,
+    warn: (event) => warnings.push(event),
   });
   const results: Array<{ result: ChainApplyResult; at: number }> = [];
   const modeCounts = modeCount;
   const harnessRef: Harness = {
+    warnings,
     gateway: {
       apply: async (value: unknown) => {
         trace.push("req:begin");
@@ -690,6 +714,79 @@ describe("parseChainApplyRequest（入力の検査）", () => {
   });
 });
 
+describe("ChainGateway の通信の最大サイズ（2.14: 出口の段コンテナから測り、トンネルに設定する）", () => {
+  // 出口は位置 2（DEV_B）。測定は段コンテナの ping で行い、設定の列（1500 → 測定値）を段ごとに記録する。
+  it("open の成功は、出口のトンネルを 1500 にしてから測った値（1400）を設定し、応答の mtu に含める", async () => {
+    const h = harness(TWO_STAGES);
+    const result = await h.gateway.apply(openRequest());
+
+    expect(result).toMatchObject({ status: 200, body: { traffic: "open", mtu: 1400 } });
+    expect(h.stages[1]!.mtuSets).toEqual([1500, 1400]);
+    expect(h.stages[0]!.mtuSets).toEqual([]);
+    expect(h.warnings).toEqual([]);
+  });
+
+  it("MTU の設定は、出口の段の規則の後・LAN の経路の前に置き、nft を開く前に終える", async () => {
+    const h = harness(TWO_STAGES);
+    await h.gateway.apply(openRequest());
+
+    const at = (event: string) => h.events.indexOf(event);
+    const mtuAt = at(`stage:${DEV_B}:mtu:1400`);
+    const lanAt = h.events.findIndex((event) => event.startsWith("ip -4 rule add"));
+    expect(at(`stage:${DEV_B}:rules`)).toBeLessThan(at(`stage:${DEV_B}:mtu:1500`));
+    expect(at(`stage:${DEV_B}:mtu:1500`)).toBeLessThan(mtuAt);
+    expect(mtuAt).toBeLessThan(lanAt);
+    expect(mtuAt).toBeLessThan(at("nft:open"));
+  });
+
+  it("測定できなければ（ping が通らない）open は失敗にせず、1280 を設定して警告を記録する", async () => {
+    const h = harness(TWO_STAGES);
+    h.stages[1]!.mtuMaxPayload = 1000;
+    const result = await h.gateway.apply(openRequest());
+
+    expect(result).toMatchObject({ status: 200, body: { traffic: "open", mtu: 1280 } });
+    expect(h.stages[1]!.mtuSets).toEqual([1500, 1280]);
+    expect(h.warnings).toEqual([expect.objectContaining({ event: "path_mtu_fallback", mtu: 1280 })]);
+  });
+
+  it("段コンテナの ping の応答が失敗しても、open は成功し 1280 にする（測定の失敗は全体の失敗にしない）", async () => {
+    const h = harness(TWO_STAGES);
+    h.stages[1]!.mtuProbeStatus = 500;
+    const result = await h.gateway.apply(openRequest());
+
+    expect(result).toMatchObject({ status: 200, body: { mtu: 1280 } });
+    expect(h.stages[1]!.mtuSets).toEqual([1500, 1280]);
+  });
+
+  it("測定値の設定（最後の mtu 設定）が失敗したら、open は 409 にする（適用の失敗）", async () => {
+    const h = harness(TWO_STAGES);
+    h.stages[1]!.mtuSetStatus = 500;
+    const result = await h.gateway.apply(openRequest());
+
+    expect(result.status).toBe(409);
+    expect(h.events).not.toContain("nft:open");
+  });
+
+  it("同じ内容の open は測り直さず、前回の mtu を返す（段にも MTU の設定を送らない）", async () => {
+    const h = harness(TWO_STAGES);
+    await h.gateway.apply(openRequest());
+    const sets = h.stages[1]!.mtuSets.length;
+
+    const result = await h.gateway.apply(openRequest());
+
+    expect(result).toMatchObject({ status: 200, body: { mtu: 1400 } });
+    expect(h.stages[1]!.mtuSets).toHaveLength(sets);
+  });
+
+  it("blocked の応答には mtu を含めない（open の成功だけが設定値を返す）", async () => {
+    const h = harness(TWO_STAGES);
+    const result = await h.gateway.apply(blockedRequest());
+
+    expect(result.status).toBe(200);
+    expect(result.status === 200 && "mtu" in result.body).toBe(false);
+  });
+});
+
 describe("exitBridgeNameFor（出口の網の名前は段数で決まる）", () => {
   it("段数 1 は外の網、段数 2 以上は段の間の網 n−1", () => {
     expect(exitBridgeNameFor(1)).toBe("vgw-out");
@@ -730,6 +827,7 @@ describe("ChainGateway（PUT /net/chain）", () => {
           { deviceId: DEV_B, tunnelInterface: "wg1" },
         ],
         traffic: "open",
+        mtu: 1400,
       },
     });
     expect(h.stages[0]!.applied[0]).toMatchObject({ kind: "first-relay", routeCommands: [] });

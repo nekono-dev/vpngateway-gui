@@ -48,10 +48,10 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 
 # 非root実行ユーザー（他のランナー・ネットワークコンテナと同じUID/GID。ctl-socketボリュームの所有権を共有するため）。
-# runner.js は entrypoint から非rootで実行する。規則適用に必要な nft/ip のみ sudo を許可する。
+# runner.js は entrypoint から非rootで実行する。規則適用に必要な nft/ip/ping（段の通信サイズ測定）のみ sudo を許可する。
 RUN groupadd -g 10001 vpngwgui \
   && useradd -m -u 10001 -g 10001 -s /usr/sbin/nologin vpngwgui \
-  && printf 'vpngwgui ALL=(root) NOPASSWD: /usr/sbin/nft, /usr/sbin/ip\n' > /etc/sudoers.d/vpngwgui \
+  && printf 'vpngwgui ALL=(root) NOPASSWD: /usr/sbin/nft, /usr/sbin/ip, /usr/bin/ping\n' > /etc/sudoers.d/vpngwgui \
   && chmod 0440 /etc/sudoers.d/vpngwgui \
   && visudo -c -f /etc/sudoers.d/vpngwgui \
   && mkdir -p /var/run/vpngw-ctl /home/vpngwgui/.config/Proton /home/vpngwgui/.cache/Proton /home/vpngwgui/.local/share/keyrings \
