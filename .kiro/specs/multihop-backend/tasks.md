@@ -142,7 +142,7 @@
   - _Depends: 2.10_
   - _Requirements: 4.1, 9.5_
 
-- [ ] 2.13 DNS 中継の問い合わせを、経路の出口から出す
+- [x] 2.13 DNS 中継の問い合わせを、経路の出口から出す
   - 「通す」のときは出口の網のホスト側アドレスを送信元にして上流へ問い合わせ、「遮断」のときは問い合わせず失敗を返し、「設定に従う」のときは今の動きにする。LAN 内の上流 DNS へは直接届く
   - 流用: `dns-relay` の上流への送信と中継
   - 完了条件: 3 通りの扱いごとの送信元と応答が試験で確かめられ、明示的プロキシは起動しないままである
@@ -445,3 +445,5 @@
 - 2.11 の受け入れ済みの限界: ① ホストのトンネル監視を外したため、従来のホスト VPN 構成（出口の形を使わない透過ゲートウェイ＋Kill Switch）は VPN の状態の供給元が無く、3.x まで遮断のままになる（削除の指示どおり）。② 再適用の失敗の後に、先に始まった GatewayGuard の復旧処理があとから終わると、lease が再開しうる（`gateway-guard.ts` の既存の競合。2.12 の保護規則の整理で直す）。③ 撤去だけの再適用で nft の撤去が失敗しても成功扱いになる（既存の仕様。テーブル不在を正常とするため。2.12 で見直す）。④ codex の指摘 ②③ は 2.11 以前からの挙動で範囲外と判断し、会話内で自分が受け入れた。
 - 2.12: 遮断中の印は `proxy/src/network/blocked-marker.ts`（保存先 `PROXY_STATE_DIR`、既定 `/var/lib/vpngwgui-proxy`、Compose の名前付きボリューム `proxy-state` は proxy だけに見せる）。遮断を適用する前に印を保存し、開く側の nft が成功してから印を消して guard を再評価する（開く前に guard の BLOCK を確認する）。遮断の入口は `engageBlock`、開く入口は `openExit`、guard の nft 書き込みは `commitState` の 1 か所（世代・BLOCK の要求番号・保持中の BLOCK `heldBlock` を検査）。撤去は `add table` + `delete table` の原子的な形に変え、文言に依存しない。起動時に印があれば guard を BLOCK にする（`holdBlockedIfMarked`、`server.ts` に最小限の配線）。
 - 2.12 の受け入れ済みの限界（レビューは 10 往復で打ち切り、ユーザー許可で実装済み扱い）: ① `createChainGateway` は `server.ts` に未配線で、印の書き込み・消去は本番ではまだ動かない（試験のみ）。② 印を保存してから guard の BLOCK を確認するまでの短い窓は到達可能（以前から開いている状態）。③ 印の操作が期限切れで止まると、以後の印の操作は proxy の再起動まで失敗する（遮断側）。④ 結果不明（終了コード -1）の書き込みの後始末、BLOCK の再試行の頻度、回復通知の多重化（タイマー以外は in-flight 制限なし）は最小限の扱いで、細かな端の競合は未解消の可能性がある。⑤ 期限を使い切ると LAN 経路と段の規則が残りうる（guard の BLOCK とホストの遮断は確認、`blocked: false`、次の要求で整える）。⑥ 既存の名前付きボリュームの所有者は Dockerfile の chown では直らない。⑦ 実機の nft・Docker は未確認（5.x）。nft の不在の文言は検証サーバで採取して試験に使った。⑧ 保存先が書けない環境（ボリュームのない開発環境）では印が保存できず、遮断の適用は 409 になる。
+- 2.13: `DnsRelay.setRoute({traffic: open|blocked|off, sourceAddress?})`（既定 off。`DnsRelayController` が中継）。open は上流（DoH・平文）へ送信元を指定して問い合わせ、送信元が無ければ遮断扱い。blocked は上流にも逆引きにも問い合わせず SERVFAIL。off は従来どおり。DoH の接続は送信元と同じアドレスファミリーに名前解決を限る。`upstream.ts` の `forwardDoh`/`forwardPlain` に任意の `localAddress`。
+- 2.13 の受け入れ済みの限界: ① `PUT /net/chain` の成功後に `setRoute` を呼ぶ配線は未実施（`ChainApplyResponse` に出口のホスト側アドレスを含めていない。配線タスクで、どの層が受け取るかを決める）。② 再起動直後は DnsRelay が off で、遮断の印（2.12）があっても問い合わせうる。起動時に印があれば blocked にする配線が要る。③ 実機の送信元 bind と LAN 内の上流への経路（`suppress_prefixlength 0` の規則）は 5.x で確認。④ 検証用の名前への横取り応答は、従来どおり経路の扱いより前に返す。

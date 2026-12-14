@@ -3,7 +3,7 @@
 // 調停のみを行う（GatewayController・ExplicitProxyControllerと同じ責務分離）。
 
 import { DnsListener } from "./listener.js";
-import { DnsRelay, type BypassAddress, type DnsRelayConfig } from "./relay.js";
+import { DnsRelay, type BypassAddress, type DnsRelayConfig, type DnsRoute } from "./relay.js";
 import { isValidDomainPattern } from "./domain-matcher.js";
 
 export interface DnsRelaySettings extends DnsRelayConfig {
@@ -111,6 +111,14 @@ export class DnsRelayController {
     });
     this.queue = this.stopPromise;
     return this.stopPromise;
+  }
+
+  /**
+   * 目的: 経路の扱い（問い合わせの送信元・遮断）を更新する。設定の反映とは独立し、次の問い合わせから有効になる。
+   * 入力: route(経路の扱い。open のときは出口の網のホスト側アドレス)。
+   */
+  setRoute(route: DnsRoute): void {
+    this.relay.setRoute(route);
   }
 
   /** 目的: 反映済みの設定を返す（設定の動作検証が、迂回ドメイン・上流の設定を参照するため）。 */
