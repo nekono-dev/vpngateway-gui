@@ -33,16 +33,24 @@ grep -Fq 'RUN mkdir -p /var/lib/vpngwgui-proxy && chown vpngwgui:vpngwgui /var/l
   exit 1
 }
 
-# runner の固定アドレスと profile の宣言を照合し、Docker socket を使わない出口情報契約を確認する。
+# ランナーは起動数 0 のイメージ作成定義だけを残す。専用の網・固定 MAC・旧ゲートウェイの宣言（profile の gatewayNetwork）を持たない。段コンテナは常駐処理が作る。
 for vendor in adguardvpn protonvpn; do
   docker compose -p vpngwgui -f docker-compose.yml -f "vendors/$vendor/compose.yml" config --format json |
     VENDOR="$vendor" node --input-type=module -e '
       import { readFileSync } from "node:fs";
       let input = ""; for await (const chunk of process.stdin) input += chunk;
       const c = JSON.parse(input), v = process.env.VENDOR, p = JSON.parse(readFileSync(`vendors/${v}/profile.json`, "utf8"));
-      const svc = c.services[`runner-${v}`], netKey = Object.keys(svc.networks)[0], net = c.networks[netKey];
-      const ip = svc.networks[netKey].ipv4_address, bridge = net.driver_opts?.["com.docker.network.bridge.name"], subnet = net.ipam?.config?.[0]?.subnet;
-      if (!bridge || bridge.length > 15 || bridge !== p.gatewayNetwork?.bridgeIface || ip !== p.gatewayNetwork?.runnerAddress || !subnet || !subnet.startsWith(ip.split(".").slice(0,3).join(".") + ".")) throw new Error(`${v} gateway network/profile contract mismatch`);
+      const svc = c.services[`runner-${v}`];
+      if (!svc) throw new Error(`${v} runner definition missing`);
+      if (svc.scale !== 0) throw new Error(`${v} runner must be scaled to 0 so that compose up never starts it`);
+      if (svc.build?.dockerfile !== `vendors/${v}/Dockerfile`) throw new Error(`${v} runner must keep its image build definition`);
+      if (svc.mac_address !== undefined || svc.cap_add !== undefined || svc.restart !== undefined) throw new Error(`${v} runner must not keep a fixed MAC or runtime settings`);
+      if (Object.keys(svc.networks ?? {}).some((name) => name !== "default")) throw new Error(`${v} runner must not join a dedicated network`);
+      if (Object.keys(c.networks ?? {}).some((name) => name.startsWith("runner-"))) throw new Error(`${v} dedicated runner network must be removed`);
+      // 常駐処理は slotRuntime.image の名前で段を起動する。Compose が作るイメージ名（image 未指定なら <project>-<service>）と一致させる。
+      const built = svc.image ?? `vpngwgui-runner-${v}`;
+      if (p.slotRuntime?.image !== built) throw new Error(`${v} slotRuntime.image (${p.slotRuntime?.image}) must match the built image (${built})`);
+      if (p.gatewayNetwork !== undefined) throw new Error(`${v} profile must not keep the gatewayNetwork declaration`);
     '
 done
 
@@ -130,14 +138,9 @@ for fragment in '' vendors/protonvpn/compose.yml vendors/adguardvpn/compose.yml 
     for (const runner of ["runner-protonvpn", "runner-adguardvpn"]) {
       if (Boolean(services[runner]) !== (runner === expectedRunner)) throw new Error(`unexpected runner state for ${runner}`);
       if (runner === expectedRunner) {
-        const network = runner === "runner-protonvpn" ? "runner-protonvpn-net" : "runner-adguardvpn-net";
-        const networkName = runner === "runner-protonvpn" ? "vpngwgui-runner-protonvpn" : "vpngwgui-runner-adguardvpn";
-        if (services[runner].network_mode !== undefined || !Object.hasOwn(services[runner].networks ?? {}, network)) throw new Error(`${runner} must use its dedicated bridge network`);
-        if (config.networks?.[network]?.driver !== "bridge" || config.networks?.[network]?.name !== networkName) throw new Error(`${runner} bridge network contract changed`);
-        if (!(services[runner].cap_add ?? []).includes("NET_ADMIN")) throw new Error(`${runner} NET_ADMIN capability missing`);
-        const expectedMac = runner === "runner-protonvpn" ? "02:56:50:47:00:02" : "02:56:50:47:00:01";
-        if (services[runner].mac_address !== expectedMac) throw new Error(`${runner} fixed MAC contract changed`);
-        if (!services[runner].mac_address.startsWith("02:")) throw new Error(`${runner} MAC must be locally administered`);
+        if (services[runner].scale !== 0) throw new Error(`${runner} must not start under compose up (scale 0)`);
+        if (services[runner].mac_address !== undefined) throw new Error(`${runner} must not keep a fixed MAC`);
+        if (Object.keys(services[runner].networks ?? {}).some((name) => name !== "default")) throw new Error(`${runner} must not join a dedicated network`);
       }
     }
     const common = ["api-data", "gateway-socket", "ctl-socket"].map((volume) => config.volumes[volume].name);

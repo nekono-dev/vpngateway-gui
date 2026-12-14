@@ -7,7 +7,6 @@
     "volumes": [{ "name": "adguard-data", "path": "/home/vpngwgui/.local/share/adguardvpn-cli" }],
     "devices": ["/dev/net/tun"]
   },
-  "gatewayNetwork": { "bridgeIface": "br-vgw-adg", "runnerAddress": "172.31.40.2" },
   "locationTarget": { "city": "cityName", "unavailableFavorite": "countryFallback", "fallbackProvider": "adguard" },
   "outputFormat": "text",
   "loginMethod": "deviceUrl",

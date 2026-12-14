@@ -1,23 +1,16 @@
-# 責務: このベンダーのランナー（`runner-protonvpn`）のCompose fragment。標準の`-f docker-compose.yml -f vendors/protonvpn/compose.yml`で
-# root Compose の後ろに加える。root の固定 project 名により、一時的に外しても同じ永続 volume を再利用する。
-# CLIの実行環境（NetworkManager・D-Bus・keyring）はこのコンテナ内で起動する（entrypoint.sh）。
+# 責務: Proton VPN のランナー（`runner-protonvpn`）のイメージ作成定義と保存領域の宣言を、起動数 0 で持つ。
+# 標準の`-f docker-compose.yml -f vendors/protonvpn/compose.yml`で root Compose の後ろに加える。root の固定 project 名により、一時的に外しても同じ永続 volume を再利用する。
+# 段コンテナは常駐処理（slot-worker）が、profile.json の slotRuntime を読んで作る。このサービスは起動しない（起動数 0）。
+# CLIの実行環境（NetworkManager・D-Bus・keyring）は段コンテナの中で起動する（entrypoint.sh）。
 services:
   runner-protonvpn:
-    restart: always
+    # 起動数 0: compose up はこのランナーを起動しない。イメージの作成定義だけを残す。
+    scale: 0
     build:
       context: .
       dockerfile: vendors/protonvpn/Dockerfile
-    networks:
-      runner-protonvpn-net:
-        ipv4_address: 172.31.41.2
-    mac_address: "02:56:50:47:00:02"
-    # エントリポイントがroot権限でシステムD-Bus・NetworkManagerを起動し、ランナー本体はvpngwgui（10001）へ権限を落として起動する。
-    user: "0:0"
-    cap_add:
-      - NET_ADMIN
-    init: true
+    # 保存領域の宣言。段コンテナの作り直しでも同じ保存領域を使う。
     volumes:
-      - ctl-socket:/var/run/vpngw-ctl
       # CLIの設定・永続化したmachine-id
       - proton-config:/home/vpngwgui/.config/Proton
       # Secret Service（gnome-keyring）の実体。ログイン情報（トークン）はここに保存される。
@@ -35,13 +28,3 @@ volumes:
   proton-config: {}
   proton-keyrings: {}
   proton-cache: {}
-
-networks:
-  runner-protonvpn-net:
-    name: vpngwgui-runner-protonvpn
-    driver: bridge
-    driver_opts:
-      com.docker.network.bridge.name: br-vgw-prt
-    ipam:
-      config:
-        - subnet: 172.31.41.0/24

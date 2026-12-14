@@ -248,7 +248,7 @@
   - _Requirements: 6.1_
 
 - [ ] 4. 段数 1 への切り替えと実機確認
-- [ ] 4.1 今の VPN コンテナを廃止し、配布の検査を更新する
+- [x] 4.1 今の VPN コンテナを廃止し、配布の検査を更新する
   - ベンダーの Compose は、ランナーを起動数 0 にしてイメージの作成定義だけを残し、専用の網と固定の MAC を削除する。保存領域の宣言は残す。今の出口ゲートウェイ用の宣言を消す
   - 専用の網と固定の MAC を前提にした検査を、新しい構成に合わせる
   - 流用: `test-compose-contract.sh`、`test-compose-tls-contract.sh`、`deploy-verify.sh`、`test-deploy-verify.sh`、`bundle-manifest.txt`
@@ -468,3 +468,5 @@
 - 3.9 の受け入れ済みの限界: ① 確かめがエラーになった段は未確認として張り直さず監視の判定（連続 2 回で切断）に任せる。② `prepareExits` が常駐処理の無応答で提供元ごとに最大約 180 秒待つため、引き継ぎと監視の開始が遅れる（未測定）。③ 保存された計画のベンダーが今の有効なベンダーと違う場合の確認はしていない。④ 起動順の試験は無い（`main.ts` の並びはコードのみ。実機は 5.x）。⑤ 3.7 の限界①②（遮断の意図の再接続で確立の最初の段なし off が遮断を一度外す／後始末の失敗後の遮断の確かめは proxy の実状態を区別できない）は未解消で、段数 1 の遮断の意図が off になったため Kill Switch が切の利用者では通信が直接になりうる（設計の表どおり）。⑥ `connection-state-store.ts` と `apply-connection.ts` に `restore-connection.ts` への古いコメントが残る。⑦ レビューは省略（ユーザー許可の範囲）。
 - 3.10: `ChainGateway.currentRoute()`（適用開始で破棄、成功で記録、失敗で未確認）を点検の「接続中か」の根拠にした。tunnel-egress は出口の網のホスト側アドレスを送信元（curl `--interface <IP>`）にし、未接続・適用中・失敗後は「未確認」。bypass-routing は出口に未接続のとき「未確認」（印付きの確認のみ済）。`tunnel-interface.ts` を削除し、`getRouteInterface` は `verification/route-interface.ts` へ移した。
 - 3.10 の受け入れ済みの限界: ① `server.ts` に ChainGateway / DnsRelay.setRoute を結線していない（本番の点検は結線まで常に「未確認」。実機試験 4.x・5.x と合わせて結線）。② `updateVpnInterface`・`vpnIface`・GET /status の `vpnInterface` は契約維持のため残した。③ check-catalog の項目名（「VPNトンネル経由で」等）は task 7 で直す。④ curl の送信元束縛と `ip route get ... from` の結果は実機未確認。
+- 4.1: 両ベンダーのランナーは `scale: 0` + `build` + 保存領域の mount だけにし（専用の網・固定 MAC・restart/user/cap_add/devices/init/ctl-socket を削除）、profile.json の `gatewayNetwork` を削除。4 つの検査を新構成に合わせ、配布の検査（deploy-verify static）は scale≠0 と固定 MAC を拒否する。`test-compose-contract.sh` は `slotRuntime.image` と Compose が作るイメージ名の一致を検査する。`bundle-manifest.txt` は `vendors` ディレクトリ全体を含むため変更なし。
+- 4.1 の受け入れ済みの限界: ① 実機の `compose up` は未確認（検証サーバで 4.2 以降）。② README の「専用 bridge network」の記述と `e2e/hosted` の vendor fragment・`verify-place-remote.sh` は旧ランナー前提のまま（4.3・4.4・7 で直す）。③ イメージ名の不一致を拒否する失敗ケースの試験は足していない（検査の本体のみ）。④ `host-preparation` の `slot-worker.test.sh` が時間依存で稀に落ちる（既存）。
