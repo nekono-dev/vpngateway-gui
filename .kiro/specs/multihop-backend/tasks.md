@@ -256,7 +256,7 @@
   - _Depends: 3.7, 3.9_
   - _Requirements: 8.1, 10.1_
 
-- [ ] 4.2 ホスト準備を段コンテナの構成に合わせる
+- [x] 4.2 ホスト準備を段コンテナの構成に合わせる
   - `jq`・`iptables`・Docker 28 以上・規則の方式が iptables の確認、段コンテナの DNS の設定値（初期値 `1.1.1.1`）を足し、状態表示と削除で段コンテナ、網、固定の規則を扱う
   - README に、ホスト準備の再実行と出口の再ログインが必要であることを書く
   - 流用: `common.sh`・`status.sh`・`remove.sh` とホスト準備の試験
@@ -470,3 +470,5 @@
 - 3.10 の受け入れ済みの限界: ① `server.ts` に ChainGateway / DnsRelay.setRoute を結線していない（本番の点検は結線まで常に「未確認」。実機試験 4.x・5.x と合わせて結線）。② `updateVpnInterface`・`vpnIface`・GET /status の `vpnInterface` は契約維持のため残した。③ check-catalog の項目名（「VPNトンネル経由で」等）は task 7 で直す。④ curl の送信元束縛と `ip route get ... from` の結果は実機未確認。
 - 4.1: 両ベンダーのランナーは `scale: 0` + `build` + 保存領域の mount だけにし（専用の網・固定 MAC・restart/user/cap_add/devices/init/ctl-socket を削除）、profile.json の `gatewayNetwork` を削除。4 つの検査を新構成に合わせ、配布の検査（deploy-verify static）は scale≠0 と固定 MAC を拒否する。`test-compose-contract.sh` は `slotRuntime.image` と Compose が作るイメージ名の一致を検査する。`bundle-manifest.txt` は `vendors` ディレクトリ全体を含むため変更なし。
 - 4.1 の受け入れ済みの限界: ① 実機の `compose up` は未確認（検証サーバで 4.2 以降）。② README の「専用 bridge network」の記述と `e2e/hosted` の vendor fragment・`verify-place-remote.sh` は旧ランナー前提のまま（4.3・4.4・7 で直す）。③ イメージ名の不一致を拒否する失敗ケースの試験は足していない（検査の本体のみ）。④ `host-preparation` の `slot-worker.test.sh` が時間依存で稀に落ちる（既存）。
+- 4.2: ホスト準備の check/apply に `jq`・`iptables`・`flock`・Docker 28 以上（未満は check 失敗）・規則の方式 iptables（daemon.json の firewall-backend が nftables なら失敗）・`SLOT_DNS`（.env、既定 1.1.1.1、IPv4 は各桁 0〜255）の確認を追加。status は段コンテナ・段の網・DOCKER-USER の固定の規則 4 行を表示し残骸は失敗、remove は常駐処理を止めてから段コンテナ→段の網→固定の規則を消す（利用者の規則と保存領域は残す、止められなければ何も消さず失敗）。固定の規則の文字列は `common.sh` の共有定義（worker・status・remove で共用）。README にホスト準備の再実行と出口の再ログインを記載。
+- 4.2 の受け入れ済みの限界: ① 利用者が固定の規則と完全に同じ文面の規則を足すと remove が消す。② Docker 未導入ホストでも check は通る（apply が導入）。③ nftables 移行元の DOCKER-USER が残る場合の判定は強めていない。④ 実機（Docker 28・iptables-restore・network rm）は未確認で検証サーバの 4.5 以降。⑤ 段の網に他のコンテナが繋がっていると remove は失敗として報告する。⑥ `slot-worker.test.sh` の時間依存の稀な失敗（既存）。

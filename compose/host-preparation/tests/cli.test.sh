@@ -82,12 +82,19 @@ case "$*" in
   "context inspect --format {{.Endpoints.docker.Host}}") printf '%s\n' 'unix:///var/run/docker.sock' ;;
   'info') exit 0 ;;
   'compose version') printf '%s\n' 'Docker Compose version fixture' ;;
+  # 段コンテナと段の網は無い状態として、空の一覧を返す。
+  'ps -aq --filter label=vpngwgui.role'|'network ls --format {{.Name}}') exit 0 ;;
   *) exit 1 ;;
 esac
 EOF
 cat > "$fixtures/nft" <<'EOF'
 #!/bin/sh
 [ "$1" = -c ] && exit 0
+exit 1
+EOF
+cat > "$fixtures/iptables" <<'EOF'
+#!/bin/sh
+case "$*" in '-w -S DOCKER-USER') printf '%s\n' '-N DOCKER-USER'; exit 0 ;; esac
 exit 1
 EOF
 cat > "$fixtures/chown" <<'EOF'

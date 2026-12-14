@@ -1,5 +1,5 @@
 #!/bin/sh
-# 責務: 所有 state とホスト上の実値を読み取り専用で照合して状態を表示する
+# 責務: 所有 state とホスト上の実値を読み取り専用で照合し、段コンテナ・網・固定の規則を含めて状態を表示する
 # shellcheck disable=SC2154
 
 hp_status_state_valid() {
@@ -162,6 +162,60 @@ hp_status_host_reboot() {
   fi
   printf 'drifted: host reboot request path (%s)\n' "$hp_host_reboot_status"
   return 1
+}
+
+# 段コンテナ・段コンテナの網・固定の規則を読み取り専用で表示する。
+# 常駐処理の unit があるときは固定の規則 4 行がそろっている必要があり、無いときは段の残骸があれば失敗する。
+hp_status_slot() {
+  # 常駐処理が無いのに残る段コンテナ・網・規則は、削除の取り残しとして残骸（residual）と表示する。
+  hp_status_slot_unit=absent
+  hp_status_slot_label=residual
+  if [ -e "$hp_slot_worker_unit_path" ]; then hp_status_slot_unit=present; hp_status_slot_label=present; fi
+  hp_status_slot_failed=0
+  if command -v docker >/dev/null 2>&1; then
+    if ! hp_status_slot_names=$(docker ps -a --filter label=vpngwgui.role --format '{{.Names}}' 2>/dev/null); then
+      printf '%s\n' 'NG: 段コンテナを確認できません（Docker に接続できません）' >&2
+      return 1
+    fi
+    if ! hp_status_slot_networks=$(docker network ls --format '{{.Name}}' 2>/dev/null); then
+      printf '%s\n' 'NG: 段の網を確認できません（Docker に接続できません）' >&2
+      return 1
+    fi
+    for hp_status_slot_name in $hp_status_slot_names; do
+      printf '%s: slot container %s\n' "$hp_status_slot_label" "$hp_status_slot_name"
+      if [ "$hp_status_slot_unit" = absent ]; then hp_status_slot_failed=1; fi
+    done
+    for hp_status_slot_net in $(printf '%s\n' "$hp_status_slot_networks" | hp_slot_product_network_names); do
+      printf '%s: slot network %s\n' "$hp_status_slot_label" "$hp_status_slot_net"
+      if [ "$hp_status_slot_unit" = absent ]; then hp_status_slot_failed=1; fi
+    done
+  fi
+  hp_status_slot_lan=$(hp_read_lan_iface "$hp_repo_root" 2>/dev/null || :)
+  hp_status_slot_listing=$(iptables -w -S DOCKER-USER 2>/dev/null || :)
+  hp_status_slot_expected=$(hp_slot_fixed_rule_lines "$hp_status_slot_lan")
+  hp_status_slot_count=$(printf '%s\n' "$hp_status_slot_listing" | hp_expected="$hp_status_slot_expected" awk '
+    BEGIN { n = split(ENVIRON["hp_expected"], expected, "\n") }
+    { seen[$0] = 1 }
+    END { for (i = 1; i <= n; i++) if (expected[i] in seen) found++; print found + 0 }')
+  if [ "$hp_status_slot_count" -eq 4 ]; then
+    if [ "$hp_status_slot_unit" = present ]; then
+      printf '%s\n' 'active: fixed rules (4/4)'
+    else
+      printf '%s\n' 'residual: fixed rules (4/4)'
+      hp_status_slot_failed=1
+    fi
+  elif [ "$hp_status_slot_count" -eq 0 ]; then
+    if [ "$hp_status_slot_unit" = present ]; then
+      printf '%s\n' 'missing: fixed rules'
+      hp_status_slot_failed=1
+    else
+      printf '%s\n' 'absent: fixed rules'
+    fi
+  else
+    printf 'drifted: fixed rules (%s/4)\n' "$hp_status_slot_count"
+    hp_status_slot_failed=1
+  fi
+  [ "$hp_status_slot_failed" -eq 0 ]
 }
 
 hp_status() {

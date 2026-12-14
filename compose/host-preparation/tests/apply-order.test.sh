@@ -45,6 +45,7 @@ hp_apply_sysctl() { printf 'sysctl\n' >> "$record"; [ "${FAIL-}" != sysctl ]; }
 SYSCTL
 cat > "$tree/compose/host-preparation/docker-forward.sh" <<'FORWARD'
 hp_apply_docker_forward() { printf 'docker-forward\n' >> "$record"; [ "${FAIL-}" != docker-forward ]; }
+hp_check_firewall_backend() { printf 'firewall-backend\n' >> "$record"; [ "${FAIL-}" != firewall ]; }
 FORWARD
 cat > "$tree/compose/host-preparation/boot-guard.sh" <<'GUARD'
 hp_apply_boot_guard() { printf 'boot-guard\n' >> "$record"; [ "${FAIL-}" != guard ]; }
@@ -69,6 +70,7 @@ run_case ok
 expect_calls 'static
 docker-prepare
 docker-assess
+firewall-backend
 accounts
 state
 sysctl
@@ -99,12 +101,14 @@ run_case fail FAIL=accounts
 expect_calls 'static
 docker-prepare
 docker-assess
+firewall-backend
 accounts'
 expect_no_host_changes
 run_case fail FAIL=sysctl
 expect_calls 'static
 docker-prepare
 docker-assess
+firewall-backend
 accounts
 state
 sysctl'
@@ -112,6 +116,7 @@ run_case fail FAIL=guard
 expect_calls 'static
 docker-prepare
 docker-assess
+firewall-backend
 accounts
 state
 sysctl
@@ -120,15 +125,23 @@ run_case fail FAIL=host
 expect_calls 'static
 docker-prepare
 docker-assess
+firewall-backend
 accounts
 state
 sysctl
 boot-guard
 host-reboot'
+run_case fail FAIL=firewall
+expect_calls 'static
+docker-prepare
+docker-assess
+firewall-backend'
+expect_no_host_changes
 run_case fail FAIL=docker-forward
 expect_calls 'static
 docker-prepare
 docker-assess
+firewall-backend
 accounts
 state
 sysctl

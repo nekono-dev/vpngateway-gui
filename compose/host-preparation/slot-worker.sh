@@ -3,14 +3,18 @@
 set -u
 
 script_root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+env_root=${SLOT_ENV_ROOT:-$script_root}
+# LAN_IFACE と SLOT_DNS を読む共通の関数、段の網と固定の規則の共有定義を使う。読み込みだけで副作用はない。
+# shellcheck disable=SC1091 # 実行時の位置（リポジトリ内）で読むため、静的解析では辿らない
+. "$script_root/compose/host-preparation/common.sh"
 requests=${SLOT_REQUEST_DIR:-/var/lib/docker/volumes/vpngwgui_slot-requests/_data/requests}
 responses=${SLOT_RESPONSE_DIR:-/var/lib/docker/volumes/vpngwgui_slot-requests/_data/responses}
 registry=${DEVICE_REGISTRY_FILE:-/var/lib/docker/volumes/vpngwgui_api-data/_data/devices.json}
 processed=${SLOT_PROCESSED_DIR:-/var/lib/vpngwgui-slot-worker/processed}
 vendors_dir=${SLOT_VENDORS_DIR:-$script_root/vendors}
 resolv_dir=${SLOT_RESOLV_DIR:-/var/lib/vpngwgui-slot-worker/resolv}
-# 内側の段が名前解決に使う外部の DNS（暫定の初期値。ホスト準備の設定で変える）
-dns_server=${SLOT_DNS:-1.1.1.1}
+# 内側の段が名前解決に使う外部の DNS（.env の SLOT_DNS。既定値は 1.1.1.1）。検査できない場合は空になり、resolv.conf を書けずに失敗する。
+dns_server=$(hp_read_slot_dns "$env_root" 2>/dev/null) || dns_server=
 # 依頼を開くときの上限秒数。名前付きパイプなどで開いたまま止まらないようにする。
 read_timeout=${SLOT_READ_TIMEOUT:-5}
 # 読み込みの上限バイト。依頼は既定 64 KiB、登録（devices.json）は 1 MiB、応答は 64 KiB。
@@ -18,21 +22,15 @@ read_timeout=${SLOT_READ_TIMEOUT:-5}
 request_max_bytes=${SLOT_READ_MAX_BYTES:-65536}
 registry_max_bytes=${SLOT_REGISTRY_MAX_BYTES:-1048576}
 response_max_bytes=65536
-# 外の網と制御用の通信口の保存領域（設計で固定の名前）
-outer_network=vpngwgui-out
+# 外の網と制御用の通信口の保存領域（設計で固定の名前）。網の名前は common.sh の共有定義。
+# shellcheck disable=SC2154 # hp_slot_outer_network は読み込んだ common.sh が定義する
+outer_network=$hp_slot_outer_network
 outer_bridge=vgw-out
 outer_subnet=10.212.0.0/16
 control_volume=vpngwgui_ctl-socket
 control_dir=/var/run/vpngw-ctl
-# 固定の転送規則で使う網（設計で固定）。段の間の網は vgw-l<k>、範囲は 10.213.0.0/16。
-link_bridge_glob='vgw-l+'
-link_subnet=10.213.0.0/16
-bridge_glob='vgw-+'
 # API コンテナの実行ユーザー（docker-compose.yml の user: 10001:10001）。依頼の置き場の所有者にする。
 api_uid=10001
-# LAN_IFACE を読む共通の関数（hp_read_lan_iface）を使う。読み込みだけで副作用はない。
-# shellcheck disable=SC1091 # 実行時の位置（リポジトリ内）で読むため、静的解析では辿らない
-. "$script_root/compose/host-preparation/common.sh"
 
 # 依頼の形。1 つの JSON オブジェクトを読んだ後の値に対して使う。
 # deviceId は設計の「ハッシュ値の先頭 11 桁（16 進）」、MAC はユニキャスト（最下位ビットが 0）。
@@ -201,7 +199,7 @@ write_resolv() {
   mkdir -p "$resolv_dir" || return 1
   resolv_file="$resolv_dir/$1.resolv.conf"
   [ ! -L "$resolv_file" ] || return 1
-  printf '%s\n' "$dns_server" | grep -Eq '^[0-9A-Fa-f.:]{3,45}$' || return 1
+  hp_slot_dns_valid "$dns_server" || return 1
   [ -e "$resolv_file" ] || : > "$resolv_file" || return 1
   chmod 0666 "$resolv_file" || return 1
   printf 'nameserver %s\n' "$dns_server" > "$resolv_file"
@@ -363,36 +361,19 @@ process_request() {
   if ensure_slot; then finish "$request_id" true; else finish "$request_id" false "$reason"; fi
 }
 
-# DOCKER-USER の一覧（iptables -S）から、利用者の規則の行（-A DOCKER-USER の行）だけを取り出す。
-# 自前の固定の規則の形（規則 1・2 は完全一致、規則 3・4 は LAN 名によらない形）は外す。
-# 引数: 規則 1 の行 規則 2 の行。標準入力: 一覧。
-user_rules_from_listing() {
-  awk -v r1="$1" -v r2="$2" '
-    /^-A DOCKER-USER / {
-      if ($0 == r1 || $0 == r2) next
-      if ($0 ~ /^-A DOCKER-USER -i [^ ]+ -o vgw-\+ -j ACCEPT$/) next
-      if ($0 ~ /^-A DOCKER-USER -i vgw-\+ -o [^ ]+ -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT$/) next
-      print
-    }'
-}
-
 # 固定の規則 4 行を、決めた順で DOCKER-USER の先頭に入れ、利用者の規則を後ろに残す。
 # 一覧の読み取りから置き換えまでを 1 回の iptables-restore（--noflush）で行うため、途中で規則 1 が無い状態は外から見えない。
 # 古い自前の規則（LAN 名が変わったものを含む）は、置き換えで消える。引数: LAN_IFACE（検査済み）。失敗したら reason を入れて 1 を返す。
+# 規則の中身は common.sh の hp_slot_fixed_rule_lines（状態表示・削除と共有）。
 # 受け入れ済みの限界: 読み取り（-S）と復元の間に第三者が DOCKER-USER を更新すると、その更新は失われる（同時編集の排他は範囲外）。
 install_fixed_rules() {
   fixed_lan=$1
   if ! listing=$(iptables -w -S DOCKER-USER 2>/dev/null); then reason='DOCKER-USER chain is not available'; return 1; fi
-  # 1: 段の間の網の送信元が、段の間の網以外へ出るのを破棄する（段 1 の再起動で内側の段が出ないように）
-  rule1="-A DOCKER-USER -s $link_subnet ! -o $link_bridge_glob -j DROP"
-  # 2: 段の間の網の中の転送を許可する（br_netfilter の下で DOCKER-INTERNAL が中継を壊さないように）
-  rule2="-A DOCKER-USER -i $link_bridge_glob -o $link_bridge_glob -j ACCEPT"
-  # 3: LAN から bridge への新しい転送を許可する（Docker は LAN から bridge への接続を破棄する）
-  rule3="-A DOCKER-USER -i $fixed_lan -o $bridge_glob -j ACCEPT"
-  # 4: bridge から LAN への確立済みの通信を許可する（--internal の出口から LAN への戻り）
-  rule4="-A DOCKER-USER -i $bridge_glob -o $fixed_lan -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT"
-  user_rules=$(printf '%s\n' "$listing" | user_rules_from_listing "$rule1" "$rule2")
-  restore=$(printf '%s\n' '*filter' ':DOCKER-USER - [0:0]' '-F DOCKER-USER' "$rule1" "$rule2" "$rule3" "$rule4")
+  fixed_rules=$(hp_slot_fixed_rule_lines "$fixed_lan")
+  rule1=$(printf '%s\n' "$fixed_rules" | sed -n 1p)
+  rule2=$(printf '%s\n' "$fixed_rules" | sed -n 2p)
+  user_rules=$(printf '%s\n' "$listing" | hp_slot_user_rules_from_listing "$rule1" "$rule2")
+  restore=$(printf '%s\n' '*filter' ':DOCKER-USER - [0:0]' '-F DOCKER-USER' "$fixed_rules")
   if [ -n "$user_rules" ]; then restore=$(printf '%s\n%s' "$restore" "$user_rules"); fi
   restore=$(printf '%s\n%s\n' "$restore" COMMIT)
   if ! printf '%s\n' "$restore" | iptables-restore -w --noflush; then
@@ -418,7 +399,6 @@ ensure_dirs() {
 # 常駐処理の準備の本体（ロックの中で呼ぶ）。LAN_IFACE を検査し、ディレクトリ・固定の規則・依頼の置き場を整える。失敗したら 1 を返す。
 prepare_host() {
   reason=
-  env_root=${SLOT_ENV_ROOT:-$script_root}
   lan_iface=$(hp_read_lan_iface "$env_root" 2>/dev/null) || lan_iface=
   if ! hp_lan_iface_valid "$lan_iface"; then
     printf '%s\n' 'slot worker: .env の LAN_IFACE がないか、使えない名前です' >&2

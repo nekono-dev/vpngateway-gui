@@ -84,6 +84,15 @@ VPN_PROVIDERS=adguardvpn
 
 `remove` は製品が作成した内容と完全一致する daemon.json だけを削除します。削除後の設定を反映する Docker 再起動は運用者が行ってください。Docker Engine、Compose plugin、追加した Docker 公式配布元は撤去しません。必要なら運用者が手動で撤去してください。
 
+VPN の経路の各段は、段コンテナ（その段を動かす Docker コンテナ）として動きます。段コンテナを使うため、`check` と `apply` は次の条件も確かめ、満たさないと失敗します。
+
+- `jq` と `iptables` が入っていること。
+- Docker Engine が 28 以上であること。28 未満は `check` で失敗し、`apply` で 28 以上へ更新します。
+- Docker の規則の方式が iptables であること。`daemon.json` の `firewall-backend` が `nftables` の場合は失敗します。
+- `.env` の `SLOT_DNS` が IP アドレスの表記を 1 つだけ指定していること。段コンテナが名前解決に使う DNS で、指定がなければ `1.1.1.1` を使います。
+
+`status` は段コンテナ、段の網、DOCKER-USER に入れる段コンテナ用の規則 4 行を読み取り専用で表示します。`remove` は段コンテナを止めてから、段コンテナ、段の網、この 4 行を削除します。利用者が入れた DOCKER-USER の規則と、Docker の保存領域は残ります。
+
 | コマンド | 効果 |
 |---|---|
 | `sudo compose/host-preparation.sh check` | ホストの前提条件を読み取り専用で確認します。 |
@@ -161,7 +170,7 @@ sudo docker compose -p vpngwgui config --quiet
 sudo docker compose -p vpngwgui up -d --build
 ```
 
-`apply` はホスト準備を現在の `.env` と新しい資材に合わせます。`config --quiet` が成功した後に `up -d --build` を実行すると、新しい `api/`・`web/`・`proxy/`・選択した runner からイメージを再構築します。更新時にレジストリからイメージを取得する必要はありません。Compose project 名 `vpngwgui` の named volume は更新後も使われ、管理者設定、監査ログ、runner の認証状態が保持されます。更新のために `down -v` を実行しないでください。これは保存データを削除する操作です。
+`apply` はホスト準備を現在の `.env` と新しい資材に合わせます。この版への更新では、上の `apply` によるホスト準備の再実行が必要です（段コンテナの網と規則を入れるため）。更新後は VPN の出口サービス（AdGuard VPN など）へ一度ログインし直してください。`config --quiet` が成功した後に `up -d --build` を実行すると、新しい `api/`・`web/`・`proxy/`・選択した runner からイメージを再構築します。更新時にレジストリからイメージを取得する必要はありません。Compose project 名 `vpngwgui` の named volume は更新後も使われ、管理者設定、監査ログ、runner の認証状態が保持されます。更新のために `down -v` を実行しないでください。これは保存データを削除する操作です。
 
 ## 停止と削除
 
