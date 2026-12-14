@@ -348,17 +348,17 @@ export async function fetchProxyStatus(): Promise<GatewayStatus> {
 }
 
 /**
- * 目的: ベンダーのランナーが応答するか（利用可能か）を、`/runners/<ID>/health`で確認する。
- * 入力: providerId(確認するベンダーID)。
+ * 目的: ベンダーのランナーが応答するか（利用可能か）を確認する。段（デバイス）を指定すると、その段のランナーを確かめる。
+ * 入力: providerId(確認するベンダーID)、runnerSlot(段の番号。省略時は既存のランナー）。
  * 出力: 200で応答すればtrue。ソケットが無い・接続拒否・タイムアウト・証明書未配置・想定外の応答はfalse
  *      （例外にしない）。
  * 副作用: なし（ランナー内でCLIは起動されない）。一覧表示を遅くしないよう短いタイムアウトにする。
- * 例: await checkRunnerHealth("vendorb") // => false（ランナー未起動）
+ * 例: await checkRunnerHealth("vendorb", "a1b2c3") // => false（ランナー未起動）
  */
-export async function checkRunnerHealth(providerId: string): Promise<boolean> {
+export async function checkRunnerHealth(providerId: string, runnerSlot?: string): Promise<boolean> {
   try {
     const response = await requestGateway({
-      path: `/runners/${providerId}/health`,
+      path: runnerSlot === undefined ? `/runners/${providerId}/health` : `/runners/${providerId}/${runnerSlot}/health`,
       method: "GET",
       bodyTimeout: 2000,
       headersTimeout: 2000,

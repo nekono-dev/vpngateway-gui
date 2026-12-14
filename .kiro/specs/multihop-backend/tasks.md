@@ -204,7 +204,7 @@
   - _Depends: 3.1_
   - _Requirements: 7.2, 8.2, 10.1_
 
-- [ ] 3.6 接続先と都市の一覧、提供元の利用可否を、出口の段コンテナに向ける
+- [x] 3.6 接続先と都市の一覧、提供元の利用可否を、出口の段コンテナに向ける
   - 一覧は出口デバイスで取得し、提供元の利用可否は出口デバイスの応答で判定する
   - 流用: `location-fetcher.ts`、`routes/connection-cities.ts`、`routes/providers.ts`
   - 完了条件: 一覧と提供元の API の試験が通り、すべての呼び出しが出口デバイスを指す
@@ -458,3 +458,5 @@
 - 3.4: 今の接続系（GET/PUT `/v1/connection`）と提供元の切替は `ChainService` の順番待ち（`operation-queue.ts` の `routeQueue`）で直列に実行し、出口の段コンテナ（`deviceIdFor` の exit）を呼ぶ（`exit-route.ts` が `RouteController` と本番の口を結ぶ）。接続は `RouteController.establish`（段数 1）、切断は保存済みの経路（`route.json` の計画）の全段を `RouteController.disconnect(stages)` で切る（保存が無い・読めない・別の提供元なら出口 1 段）。切替は、同じ経路切断で proxy の通信停止と待機への復帰を確認してから提供元を更新（失敗時は切り替えない）。接続命令の前に失敗した段は切断しない（`NotAttemptedError`）。保存した接続状態は出口の番号（deviceId）を持ち、別デバイスの保存は無視。失敗の応答: plan-unavailable→403、relogin-required・connect-failed→422、その他→502。
 - 3.4 の受け入れ済みの限界: ① `route.json` の書き込みは本番では未結線（3.7 / 3.9）なので、本番の切断は当面出口 1 段。② 再起動後の復元（`restore-connection.ts`）は提供元のランナーのまま（3.9 で置き換え）。③ プラン制限（restricted）は未実装（`checkExitLogin` は restricted:false 固定）。④ 接続中に別の接続先で PUT すると establish が通信を一度止め待機へ置き直すため、実機で接続が一度切れる可能性（4.5 で確認）。⑤ 本番の `/v1/connection` はホスト準備と段コンテナの起動が無い環境では 502（旧ランナー前提の動作は 4.1 の切り替えまで）。⑥ `POST/DELETE /v1/connection/chain` は 501 のまま（3.7）。提供元の利用可否・一覧・ログインは提供元のランナーのまま（3.5・3.6）。⑦ 切替の通知が切断分も含め複数回になる。
 - 3.5: 今の画面のログイン・状態・ログアウトは `session/session-service.ts`（`exitTarget` / `sessionStatus` / `sessionLogin` / `sessionLogout`）経由で、選択中の提供元の出口デバイスを指す。`session-probe.ts` のキャッシュと同時実行の集約はデバイス番号キー（`getSessionInfo(provider, deviceId)` / `invalidateSessionInfo(deviceId)`）。「再ログインが必要」は既存の `loggedIn: false` の応答で表す（応答の形・API 定義・web の生成クライアントは変えない）。ログアウトの接続先の消去は出口デバイスのときだけ。`connection-capabilities.ts` / `connection-available-locations.ts` は probe の新しい引数に合わせ 1 行ずつ変更（判定も出口デバイスで行う。出口の段が無い環境では「不明」で制限なし。3.6 と重なる）。
+- 3.6: 接続先の一覧（`location-catalog.ts`・`routes/connection-locations.ts`）、都市の一覧（`routes/connection-cities.ts`、取得・再取得の両方）、提供元の利用可否（`routes/providers.ts`、切替前の確認は `provider-switcher.ts`）は、すべて `deviceIdFor({provider, role:"exit"})` を渡して出口の段コンテナで実行する。`proxy-client.ts` の `checkRunnerHealth(providerId, runnerSlot?)` は段指定時に `/runners/<ID>/<段>/health`。レビューは機械的な付け替えのため省略（ユーザー許可の範囲内）。
+- 3.6 の受け入れ済みの限界: ① `checkRunnerHealth` と `fetchLocations` の `deviceId` は省略可能のまま（`restore-connection.ts` が省略して呼ぶ。3.9 で置き換え）。② 出口の段のソケットが無い環境（ホスト準備・段コンテナなし）では、提供元は利用不可、一覧は 502/422 になる（今までランナーがあれば見えた一覧が見えなくなりうる。4.x の実機で確認）。

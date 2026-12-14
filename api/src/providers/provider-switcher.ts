@@ -81,7 +81,7 @@ export async function switchProvider(providerId: string, disconnectRoute: (provi
     if (current.id === target.id) return target;
     switching = true;
     try {
-      if (!(await checkRunnerHealth(target.id))) {
+      if (!(await checkRunnerHealth(target.id, deviceIdFor({ provider: target.id, role: "exit" })))) {
         throw new ProxyUnavailableError(`the runner for "${target.id}" is not available`);
       }
       // 旧出口の経路を解除してから、提供元の選択を更新する。解除に失敗したら選択は変えない。

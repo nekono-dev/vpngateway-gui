@@ -251,6 +251,12 @@ describe("checkRunnerHealth", () => {
     expect(requestMock).toHaveBeenLastCalledWith(expect.objectContaining({ path: "/runners/protonvpn/health" }));
   });
 
+  it("段（デバイス）を指定すると、段ランナーの /runners/<ベンダーID>/<段>/health を呼ぶ", async () => {
+    requestMock.mockResolvedValue({ statusCode: 200, body: { dump: async () => undefined } });
+    expect(await checkRunnerHealth("protonvpn", "slot-2")).toBe(true);
+    expect(requestMock).toHaveBeenLastCalledWith(expect.objectContaining({ path: "/runners/protonvpn/slot-2/health" }));
+  });
+
   it("接続失敗・タイムアウト・200以外は利用不可（例外にしない）", async () => {
     requestMock.mockRejectedValue(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }));
     expect(await checkRunnerHealth("protonvpn")).toBe(false);

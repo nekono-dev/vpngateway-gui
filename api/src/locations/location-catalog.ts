@@ -4,6 +4,7 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import type { Provider } from "../providers/provider-registry.js";
 import type { LocationCandidate } from "../multihop/hop-selector.js";
+import { deviceIdFor } from "../multihop/device-service.js";
 import { fetchLocations } from "./location-fetcher.js";
 
 export type LocationCatalog = Readonly<Record<string, ReadonlyArray<LocationCandidate>>>;
@@ -48,7 +49,7 @@ function readDeclaredValues(provider: Provider): ReadonlyMap<string, number> {
 /** 提供元ごとに一覧を取得し、空の一覧も空配列として保持する。 */
 export async function buildLocationCatalog(providers: ReadonlyArray<Provider>): Promise<LocationCatalog> {
   const entries = await Promise.all(providers.map(async (provider) => {
-    const locations = await fetchLocations(provider);
+    const locations = await fetchLocations(provider, deviceIdFor({ provider: provider.id, role: "exit" }));
     const declaration = provider.profile.hopSelection;
     const declaredValues = readDeclaredValues(provider);
     const candidates = locations.map((location) => {

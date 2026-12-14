@@ -12,7 +12,7 @@ process.env.PROVIDER_CACHE_DIR = join(dir, "cache");
 process.env.AUDIT_LOG_FILE = join(dir, "audit.log");
 const { executeVendorCommandMock } = vi.hoisted(() => ({ executeVendorCommandMock: vi.fn() }));
 vi.mock("../proxy-client/proxy-client.js", () => ({
-  executeVendorCommand: (providerId: string, input: unknown) => executeVendorCommandMock(input, providerId),
+  executeVendorCommand: (providerId: string, input: unknown, runnerSlot?: string) => executeVendorCommandMock(input, providerId, runnerSlot),
   requestConnectionCheck: async () => true,
   checkRunnerHealth: async () => true,
 }));
@@ -24,6 +24,8 @@ const { resetProviderRegistryForTest } = await import("../providers/provider-reg
 const { addFavoriteLocationItem } = await import("../locations/favorite-locations-store.js");
 const { saveUserCountry } = await import("../locations/user-location-store.js");
 const { readCityList } = await import("../locations/city-cache-store.js");
+const { deviceIdFor } = await import("../multihop/device-service.js");
+const exitId = deviceIdFor({ provider: "adguardvpn", role: "exit" });
 const JAPAN = "\nCities in Japan:\nCity    Features\n------  ----------\nOsaka   P2P\nTokyo   P2P\n\n";
 
 describe("GET /v1/connection/locations/:country/cities", () => {
@@ -44,6 +46,7 @@ describe("GET /v1/connection/locations/:country/cities", () => {
       expect(response.json()).toEqual([expect.objectContaining({ id: "jp-tokyo", city: "Tokyo", pingMs: 4 })]);
     }
     expect(executeVendorCommandMock).toHaveBeenCalledTimes(2);
+    expect(executeVendorCommandMock.mock.calls.map((call) => call[2])).toEqual([exitId, exitId]);
   });
 
   it("初回は CLI で取得して保存し、再訪時はキャッシュを返す", async () => {

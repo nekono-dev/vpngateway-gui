@@ -9,6 +9,7 @@ const { fetchLocationsMock } = vi.hoisted(() => ({ fetchLocationsMock: vi.fn() }
 vi.mock("./location-fetcher.js", () => ({ fetchLocations: fetchLocationsMock }));
 
 const { buildLocationCatalog, resetLocationCatalogCacheForTest } = await import("./location-catalog.js");
+const { deviceIdFor } = await import("../multihop/device-service.js");
 
 let root = "";
 const originalCacheDir = process.env.PROVIDER_CACHE_DIR;
@@ -69,6 +70,12 @@ describe("buildLocationCatalog", () => {
       "provider-c": [],
     });
     expect(fetchLocationsMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("一覧は、各提供元の出口デバイスの番号で取得する", async () => {
+    fetchLocationsMock.mockResolvedValue([]);
+    await buildLocationCatalog([provider("provider-a")]);
+    expect(fetchLocationsMock).toHaveBeenCalledWith(expect.objectContaining({ id: "provider-a" }), deviceIdFor({ provider: "provider-a", role: "exit" }));
   });
 
   it("キャッシュファイルの更新時刻が変わるまで Score のファイルを読み直さない", async () => {

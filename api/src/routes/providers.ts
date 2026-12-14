@@ -8,6 +8,7 @@ import { getProviders } from "../providers/provider-registry.js";
 import { switchProvider } from "../providers/provider-switcher.js";
 import type { Provider } from "../providers/provider-registry.js";
 import { checkRunnerHealth } from "../proxy-client/proxy-client.js";
+import { deviceIdFor } from "../multihop/device-service.js";
 
 export const registerProvidersRoute: FastifyPluginAsyncTypebox<{ disconnectRoute: (provider: Provider) => Promise<void> }> = async (fastify, options) => {
   fastify.get(
@@ -18,7 +19,8 @@ export const registerProvidersRoute: FastifyPluginAsyncTypebox<{ disconnectRoute
       // 各ランナーへの問い合わせは並行して行う（一覧の応答を、停止したランナー1つのタイムアウトで遅くしないため）。
       return Promise.all(
         getProviders().map(async (provider) => {
-          const available = await checkRunnerHealth(provider.id);
+          // 利用可否は、そのベンダーの出口デバイスの応答で判定する。
+          const available = await checkRunnerHealth(provider.id, deviceIdFor({ provider: provider.id, role: "exit" }));
           return {
             id: provider.id,
             displayName: provider.displayName,

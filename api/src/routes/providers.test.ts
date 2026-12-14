@@ -25,8 +25,8 @@ const mocks = vi.hoisted(() => ({
   check: vi.fn(),
 }));
 vi.mock("../proxy-client/proxy-client.js", () => ({
-  executeVendorCommand: (providerId: string, input: unknown) => mocks.execute(providerId, input),
-  checkRunnerHealth: (providerId: string) => mocks.health(providerId),
+  executeVendorCommand: (providerId: string, input: unknown, runnerSlot?: string) => mocks.execute(providerId, input, runnerSlot),
+  checkRunnerHealth: (providerId: string, runnerSlot?: string) => mocks.health(providerId, runnerSlot),
   requestConnectionCheck: () => mocks.check(),
 }));
 
@@ -43,6 +43,7 @@ const { saveConnectedLocation, reconcileLocation } = await import("../connection
 const { saveChainStatus } = await import("../multihop/chain-state-store.js");
 const { routeQueue } = await import("../multihop/operation-queue.js");
 const { ProxyUnavailableError } = await import("../errors.js");
+const { deviceIdFor } = await import("../multihop/device-service.js");
 
 const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: "" });
 const ADGUARD_CONNECTED = "Connected to \x1B[1mTOKYO\x1B[0m in \x1B[1mTUN\x1B[0m mode, running on \x1B[1mtun0\x1B[0m";
@@ -87,6 +88,17 @@ describe("ベンダーの一覧と切替", () => {
       { id: "adguardvpn", displayName: "AdGuard VPN", active: true, available: true },
       { id: "mockproton", displayName: "Proton VPN（モック）", active: false, available: false, unavailableReason: "ランナーが起動していません" },
     ]);
+  });
+
+  it("利用可否は、各ベンダーの出口デバイスの応答で判定する", async () => {
+    await app.inject({ method: "GET", url: "/v1/providers" });
+    expect(mocks.health).toHaveBeenCalledWith("adguardvpn", deviceIdFor({ provider: "adguardvpn", role: "exit" }));
+    expect(mocks.health).toHaveBeenCalledWith("mockproton", deviceIdFor({ provider: "mockproton", role: "exit" }));
+  });
+
+  it("切替の前の利用可否確認は、切替先の出口デバイスに向ける", async () => {
+    await app.inject({ method: "PUT", url: "/v1/providers/active", payload: { providerId: "mockproton" } });
+    expect(mocks.health).toHaveBeenCalledWith("mockproton", deviceIdFor({ provider: "mockproton", role: "exit" }));
   });
 
   it("接続中に切り替えると、現在のベンダーを切断してから選択を更新し、再確認を通知する", async () => {
