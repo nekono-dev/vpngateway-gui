@@ -29,6 +29,9 @@ outer_bridge=vgw-out
 outer_subnet=10.212.0.0/16
 control_volume=vpngwgui_ctl-socket
 control_dir=/var/run/vpngw-ctl
+# 段コンテナにつながる網を「網の名前=ID」の行で読む照会（2 本目の網の付け外しに使う）。
+# shellcheck disable=SC2016 # Go テンプレートの $k・$v は docker が展開するため、シェルでは展開させない
+attached_template='{{range $k, $v := .NetworkSettings.Networks}}{{$k}}={{$v.NetworkID}}{{"\n"}}{{end}}'
 # API コンテナの実行ユーザー（docker-compose.yml の user: 10001:10001）。依頼の置き場の所有者にする。
 api_uid=10001
 
@@ -206,21 +209,92 @@ write_resolv() {
   printf 'nameserver %s\n' "$dns_server" > "$resolv_file"
 }
 
-# 段コンテナを配置する。印（設定）・実行中・網の ID が今と一致すれば作り直さない。違えば作り直す。
-# 今回の配置は段数 1 の出口（外の網だけ）だけ。段の間の網は 5.1 で扱う。
-# 入力: device・provider・mac・role と runtime_*、restart_requested。失敗時は reason を入れて 1 を返す。
+# 段の間の網 k を作る（無ければ）。外につながらない（--internal）。範囲は 10.213.0.0/16 の k 番目の /28（オフセット 16*(k-1)）、bridge 名は vgw-l<k>。引数: k
+ensure_link_network() {
+  name="vpngwgui-link-$1"
+  query network inspect -f '{{.Id}}' "$name"
+  case $? in
+    0) return 0 ;;
+    1) ;;
+    *) return 1 ;;
+  esac
+  offset=$(( ($1 - 1) * 16 ))
+  docker network create --driver bridge --internal --subnet "10.213.$((offset / 256)).$((offset % 256))/28" --opt "com.docker.network.bridge.name=vgw-l$1" "$name" >/dev/null 2>&1
+}
+
+# 段の間の網 k の中の、段のアドレスを出す。下側（位置 k の段）は .2、上側（位置 k+1 の段）は .3。引数: k と側（lower か upper）
+link_address() {
+  offset=$(( ($1 - 1) * 16 ))
+  if [ "$2" = lower ]; then host=$((offset % 256 + 2)); else host=$((offset % 256 + 3)); fi
+  printf '10.213.%d.%d\n' $((offset / 256)) "$host"
+}
+
+# 配置から、1 本目（eth0）と 2 本目（eth1）の段の間の網の番号とアドレスを決める（外の網の番号は空にする）。
+# 位置 p が 2 以上なら 1 本目は網 p−1（上側）。位置 p が段数 n より小さいなら 2 本目は網 p（下側）。待機は 1 本目が外の網で、2 本目はない。
+# 出力は変数 eth0_link・eth0_ip・eth1_link・eth1_ip。
+plan_networks() {
+  eth0_link='' eth0_ip='' eth1_link='' eth1_ip=''
+  if [ -z "$placement_position" ]; then return 0; fi
+  if [ "$placement_position" -ge 2 ]; then
+    eth0_link=$((placement_position - 1))
+    eth0_ip=$(link_address "$eth0_link" upper)
+  fi
+  if [ "$placement_position" -lt "$placement_length" ]; then
+    eth1_link=$placement_position
+    eth1_ip=$(link_address "$eth1_link" lower)
+  fi
+}
+
+# 2 本目の網を、動かしたまま合わせる。接続中の網（名前=ID）のうち、1 本目と期待する 2 本目以外は外し、2 本目が無ければつなぐ。
+# 入力: container・net0・net0_id・net1_id・eth1_link・eth1_ip。失敗時は reason を入れて 1 を返す。
+sync_eth1() {
+  query inspect -f "$attached_template" "$container" || { reason='slot container could not be inspected'; return 1; }
+  attached=$query_output
+  want0="$net0=$net0_id"
+  want1=
+  if [ -n "$eth1_link" ]; then want1="vpngwgui-link-$eth1_link=$net1_id"; fi
+  present=
+  for line in $attached; do
+    if [ "$line" = "$want0" ]; then continue; fi
+    if [ -n "$want1" ] && [ "$line" = "$want1" ]; then present=1; continue; fi
+    if ! docker network disconnect "${line%%=*}" "$container" >/dev/null 2>&1; then reason='network could not be disconnected'; return 1; fi
+  done
+  if [ -n "$want1" ] && [ -z "$present" ]; then
+    if ! docker network connect --driver-opt com.docker.network.endpoint.ifname=eth1 --ip "$eth1_ip" "vpngwgui-link-$eth1_link" "$container" >/dev/null 2>&1; then
+      reason='eth1 network could not be connected'
+      return 1
+    fi
+  fi
+}
+
+# 段コンテナを配置する。印（設定）・実行中・1 本目の網の ID が今と一致すれば作り直さない。違えば作り直す。
+# 1 本目の網は設定の一部で、変わるときは作り直す（同じ MAC と保存領域）。2 本目の網は動かしたまま合わせる（sync_eth1）。
+# 入力: device・provider・mac・role と runtime_*、restart_requested、placement_position・placement_length（待機なら空）。
+# 失敗時は reason を入れて 1 を返す。
 ensure_slot() {
   container="vpngwgui-slot-$device"
   control_socket="$control_dir/runner-$provider-$device.sock"
   # 前の依頼の印を持ち越さないよう、毎回空にする。
   keep=
   if ! ensure_outer_network; then reason='outer network could not be prepared'; return 1; fi
-  if ! query network inspect -f '{{.Id}}' "$outer_network"; then reason='outer network could not be inspected'; return 1; fi
-  outer_id=$query_output
+  plan_networks
+  if [ -n "$eth0_link" ] && ! ensure_link_network "$eth0_link"; then reason='link network could not be prepared'; return 1; fi
+  if [ -n "$eth1_link" ] && ! ensure_link_network "$eth1_link"; then reason='link network could not be prepared'; return 1; fi
+  net0=$outer_network
+  if [ -n "$eth0_link" ]; then net0="vpngwgui-link-$eth0_link"; fi
+  if ! query network inspect -f '{{.Id}}' "$net0"; then reason='network could not be inspected'; return 1; fi
+  net0_id=$query_output
+  net1_id=
+  if [ -n "$eth1_link" ]; then
+    if ! query network inspect -f '{{.Id}}' "vpngwgui-link-$eth1_link"; then reason='network could not be inspected'; return 1; fi
+    net1_id=$query_output
+  fi
   if ! write_resolv "$device"; then reason='resolv.conf could not be written'; return 1; fi
+  net0_arg="name=$net0,driver-opt=com.docker.network.endpoint.ifname=eth0"
+  if [ -n "$eth0_ip" ]; then net0_arg="$net0_arg,ip=$eth0_ip"; fi
   # 段コンテナのランナーは proxy と同じ UID/GID 10001 で動かす（作る UDS を proxy が読めるように。旧ランナーの user: 10001:10001 と同じ）
   set -- --name "$container" --user 10001:10001 \
-    --network "name=$outer_network,driver-opt=com.docker.network.endpoint.ifname=eth0" \
+    --network "$net0_arg" \
     --mac-address "$mac" --restart always --init --cap-add NET_ADMIN --sysctl net.ipv4.ip_forward=1 \
     --env "CTL_SOCKET_PATH=$control_socket" \
     -v "$control_volume:$control_dir" \
@@ -252,9 +326,9 @@ ensure_slot() {
     current=$query_output
     query inspect -f '{{.State.Running}}' "$container" || { reason='slot container could not be inspected'; return 1; }
     running=$query_output
-    query inspect -f '{{with index .NetworkSettings.Networks "vpngwgui-out"}}{{.NetworkID}}{{end}}' "$container" || { reason='slot container could not be inspected'; return 1; }
+    query inspect -f "$attached_template" "$container" || { reason='slot container could not be inspected'; return 1; }
     attached=$query_output
-    if [ "$current" = "$spec" ] && [ "$running" = true ] && [ "$attached" = "$outer_id" ]; then
+    if [ "$current" = "$spec" ] && [ "$running" = true ] && printf '%s\n' "$attached" | grep -Fxq "$net0=$net0_id"; then
       keep=1
     elif ! docker rm -f "$container" >/dev/null 2>&1; then
       reason='existing slot container could not be removed'
@@ -265,6 +339,7 @@ ensure_slot() {
     reason='docker container creation failed'
     return 1
   fi
+  sync_eth1 || return 1
   # 再起動の指定があれば、配置の後に再起動する（指定がなければ再起動しない）。
   if [ "$restart_requested" = true ] && ! docker restart "$container" >/dev/null 2>&1; then
     reason='slot container could not be restarted'
@@ -350,9 +425,9 @@ process_request() {
       finish "$request_id" false 'placement does not match role'
       return 0
     fi
-    # 段数 2 以上の配置（段の間の網と eth1 が要る）は、5.1 で実装する。ここでは docker を呼ばずに拒否する。
-    if [ "$placement_length" -gt 1 ]; then
-      finish "$request_id" false 'multi-stage placement is not supported yet'
+    # 段の間の網の番号は 1 から 4096 まで（10.213.0.0/16 の /28）。段数 4097 の出口が最後の網 4096 を使う。
+    if [ "$placement_length" -gt 4097 ]; then
+      finish "$request_id" false 'placement exceeds the segment network range'
       return 0
     fi
   fi

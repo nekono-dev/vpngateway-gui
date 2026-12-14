@@ -64,7 +64,12 @@ case "$1 $2" in
     case "$3" in
       *vpngwgui.spec*) cat "$DOCKER_STATE/container-$name" ;;
       *State.Running*) if [ -f "$DOCKER_STATE/running-$name" ]; then printf '%s\n' true; else printf '%s\n' false; fi ;;
-      *NetworkSettings*) if [ -f "$DOCKER_STATE/cnet-$name" ]; then cat "$DOCKER_STATE/cnet-$name"; fi ;;
+      *NetworkSettings*)
+        # 接続中の網は cnet-<名前> に「網の名前=ID」の行で持つ。範囲の照会は全部、index の照会は指定の網の ID を返す。
+        case "$3" in
+          *range*) cat "$DOCKER_STATE/cnet-$name" 2>/dev/null || : ;;
+          *) wanted=$(printf '%s' "$3" | sed -n 's/.*index .NetworkSettings.Networks "\([^"]*\)".*/\1/p'); sed -n "s/^$wanted=//p" "$DOCKER_STATE/cnet-$name" 2>/dev/null || : ;;
+        esac ;;
       *'{{.Id}}'*) printf 'cid-%s\n' "$name" ;;
       *) exit 1 ;;
     esac ;;
@@ -76,6 +81,22 @@ case "$1 $2" in
   "rm -f")
     if [ ! -f "$DOCKER_STATE/container-$3" ]; then printf '%s\n' "Error: No such container: $3" >&2; exit 1; fi
     rm -f "$DOCKER_STATE/container-$3" "$DOCKER_STATE/running-$3" "$DOCKER_STATE/cnet-$3"
+    exit 0 ;;
+  "network connect")
+    # 最後の引数が段コンテナ、その前が網の名前。接続の失敗は段コンテナごとのフラグで起こす。
+    prev=
+    for arg in "$@"; do net=$prev; prev=$arg; done
+    container=$prev
+    if [ ! -f "$DOCKER_STATE/container-$container" ]; then printf '%s\n' "Error: No such container: $container" >&2; exit 1; fi
+    if [ -f "$DOCKER_STATE/connect-fail-$container" ]; then printf '%s\n' 'network connect failed' >&2; exit 1; fi
+    if [ ! -f "$DOCKER_STATE/network-$net" ]; then printf '%s\n' "Error: network $net not found" >&2; exit 1; fi
+    printf '%s=%s\n' "$net" "$(cat "$DOCKER_STATE/network-$net")" >> "$DOCKER_STATE/cnet-$container"
+    exit 0 ;;
+  "network disconnect")
+    if [ -f "$DOCKER_STATE/cnet-$4" ]; then
+      grep -v -- "^$3=" "$DOCKER_STATE/cnet-$4" > "$DOCKER_STATE/cnet-$4.tmp" || :
+      mv "$DOCKER_STATE/cnet-$4.tmp" "$DOCKER_STATE/cnet-$4"
+    fi
     exit 0 ;;
   "run -d")
     name= spec= net=
@@ -94,7 +115,7 @@ case "$1 $2" in
     if [ ! -f "$DOCKER_STATE/network-$net" ]; then printf '%s\n' "Error: network $net not found" >&2; exit 1; fi
     printf '%s\n' "$spec" > "$DOCKER_STATE/container-$name"
     : > "$DOCKER_STATE/running-$name"
-    cat "$DOCKER_STATE/network-$net" > "$DOCKER_STATE/cnet-$name"
+    printf '%s=%s\n' "$net" "$(cat "$DOCKER_STATE/network-$net")" > "$DOCKER_STATE/cnet-$name"
     if [ -f "$DOCKER_STATE/crash-$name" ]; then
       rm -f "$DOCKER_STATE/crash-$name"
       kill -KILL "$PPID"
@@ -188,6 +209,9 @@ CHAIN_1=9a0b1c2d3e4
 EXIT_C=6d3e4f5a6b7
 GAMMA_A=7b8c9d0e1f2
 BADCACHE_A=8c9d0e1f2a3
+# 多段の配置（段の間の網）の試験に使う、入口と出口の登録
+MULTI_HOP=0c1d2e3f4a5
+MULTI_EXIT=1d2e3f4a5b6
 cat > "$temporary/registry.json" <<JSON
 [
   {"deviceId":"$EXIT_A","provider":"alpha","role":"exit","mac":"02:00:00:00:00:01","loginState":"unknown"},
@@ -201,7 +225,9 @@ cat > "$temporary/registry.json" <<JSON
   {"deviceId":"$CHAIN_1","provider":"alpha","role":"hop","mac":"02:00:00:00:00:21","loginState":"unknown"},
   {"deviceId":"$EXIT_C","provider":"alpha","role":"exit","mac":"02:00:00:00:00:31","loginState":"unknown"},
   {"deviceId":"$GAMMA_A","provider":"gamma","role":"exit","mac":"02:00:00:00:00:41","loginState":"unknown"},
-  {"deviceId":"$BADCACHE_A","provider":"cachebad","role":"exit","mac":"02:00:00:00:00:42","loginState":"unknown"}
+  {"deviceId":"$BADCACHE_A","provider":"cachebad","role":"exit","mac":"02:00:00:00:00:42","loginState":"unknown"},
+  {"deviceId":"$MULTI_HOP","provider":"alpha","role":"hop","mac":"02:00:00:00:00:51","loginState":"unknown"},
+  {"deviceId":"$MULTI_EXIT","provider":"alpha","role":"exit","mac":"02:00:00:00:00:52","loginState":"unknown"}
 ]
 JSON
 
@@ -743,12 +769,8 @@ submit restart-fail "$(place_request restart-fail "$EXIT_C" alpha exit 02:00:00:
 expect_error restart-fail 'slot container could not be restarted'
 rm -f "$DOCKER_STATE/restart-fail"
 
-# 33e. 段数 2 以上、役割と位置の不一致は、docker を呼ばずに拒否する
+# 33e. 役割と位置の不一致は、docker を呼ばずに拒否する（入口は出口の位置にできず、出口は途中の位置にできない）
 before_reject=$(count_log '')
-submit multi-exit-end "$(place_request multi-exit-end "$EXIT_C" alpha exit 02:00:00:00:00:31 3 3 false)"
-expect_error multi-exit-end 'multi-stage placement is not supported yet'
-submit multi-hop "$(place_request multi-hop "$CHAIN_1" alpha hop 02:00:00:00:00:21 1 3 false)"
-expect_error multi-hop 'multi-stage placement is not supported yet'
 submit exit-in-middle "$(place_request exit-in-middle "$EXIT_C" alpha exit 02:00:00:00:00:31 1 2 false)"
 expect_error exit-in-middle 'placement does not match role'
 submit hop-alone "$(place_request hop-alone "$CHAIN_1" alpha hop 02:00:00:00:00:21 1 1 false)"
@@ -786,11 +808,128 @@ expect_error dup-last-bad 'request format is invalid'
 submit placement "{\"requestId\":\"placement\",\"action\":\"ensure\",\"deviceId\":\"$EXIT_C\",\"provider\":\"alpha\",\"role\":\"exit\",\"mac\":\"02:00:00:00:00:31\"}"
 expect_ok placement
 
-# 33j. 段数 2 以上（4097 段を含む）は、docker を呼ばずに多段の未対応として拒否する
-before_multi=$(count_log '')
-submit multi-4097 "$(place_request multi-4097 "$EXIT_C" alpha exit 02:00:00:00:00:31 4097 4097 false)"
-expect_error multi-4097 'multi-stage placement is not supported yet'
-[ "$(count_log '')" -eq "$before_multi" ] || fail "a multi-stage placement reached docker"
+# 33j〜33s. 段の間の網（5.1）。段の位置と段数から、1 本目（eth0）と 2 本目（eth1）の網を決める。
+#   段の間の網 k は 10.213.0.0/16 の k 番目の /28（オフセット 16*(k-1)）。下側（位置 k）が .2、上側（位置 k+1）が .3。
+#   1 本目が変わるときは作り直し（同じ MAC と保存領域）、2 本目は動かしたまま付け外す。
+#   入口（MULTI_HOP）は hop、出口（MULTI_EXIT）は exit。
+# 網の接続の一覧（名前だけ、順不同）を、偽の docker の記録から出す。引数: 段コンテナの名前
+attached_names() {
+  if [ -f "$DOCKER_STATE/cnet-$1" ]; then sed 's/=.*//' "$DOCKER_STATE/cnet-$1" | sort | tr '\n' ' '; fi
+}
+# 段コンテナが、指定の網の名前だけにつながっていることを確かめる。引数: 段コンテナの名前 網の名前...
+expect_attached() {
+  name=$1
+  shift
+  expected=$(printf '%s\n' "$@" | sort | tr '\n' ' ')
+  [ "$(attached_names "$name")" = "$expected" ] || fail "$name is attached to [$(attached_names "$name")], expected [$expected]"
+}
+# 1 本目の網が変わらないのに作り直したら失敗にする。引数: 段コンテナの名前 作り直し前の run の数
+expect_same_runs() {
+  [ "$(count_runs "$1")" -eq "$2" ] || fail "$1 was recreated although its first network did not change"
+}
+multi_hop=vpngwgui-slot-$MULTI_HOP
+multi_exit=vpngwgui-slot-$MULTI_EXIT
+
+# 33j. 段数 2 の入口（位置 1）: 1 本目は外の網、2 本目は段の間の網 1 の下側（.2）。網は作る
+submit mh-1-2 "$(place_request mh-1-2 "$MULTI_HOP" alpha hop 02:00:00:00:00:51 1 2 false)"
+expect_ok mh-1-2
+assert_log 'network create --driver bridge --internal --subnet 10.213.0.0/28 --opt com.docker.network.bridge.name=vgw-l1 vpngwgui-link-1'
+expect_in_run "vpngwgui-slot-$MULTI_HOP" '--network name=vpngwgui-out,driver-opt=com.docker.network.endpoint.ifname=eth0' '--mac-address 02:00:00:00:00:51'
+assert_log "network connect --driver-opt com.docker.network.endpoint.ifname=eth1 --ip 10.213.0.2 vpngwgui-link-1 $multi_hop"
+expect_attached "$multi_hop" vpngwgui-out vpngwgui-link-1
+
+# 33k. 段数 3 の中段（位置 2）: 1 本目が段の間の網 1 の上側（.3）に変わるので作り直す（同じ MAC と保存領域）。
+#      2 本目は段の間の網 2 の下側（.18）。内側の段なので、外部 DNS の resolv.conf を渡す
+runs_before=$(count_runs "$multi_hop")
+submit mh-2-3 "$(place_request mh-2-3 "$MULTI_HOP" alpha hop 02:00:00:00:00:51 2 3 false)"
+expect_ok mh-2-3
+[ "$(count_runs "$multi_hop")" -eq "$((runs_before + 1))" ] || fail "a hop whose first network changed was not recreated"
+expect_in_run "vpngwgui-slot-$MULTI_HOP" \
+  '--network name=vpngwgui-link-1,driver-opt=com.docker.network.endpoint.ifname=eth0,ip=10.213.0.3' \
+  '--mac-address 02:00:00:00:00:51' \
+  "-v vpngwgui-slot-$MULTI_HOP-alpha-data:/var/lib/alpha" \
+  "-v $temporary/resolv/$MULTI_HOP.resolv.conf:/etc/resolv.conf"
+grep -Fxq 'nameserver 1.1.1.1' "$temporary/resolv/$MULTI_HOP.resolv.conf" || fail "the inner stage has no external resolv.conf"
+assert_log "network connect --driver-opt com.docker.network.endpoint.ifname=eth1 --ip 10.213.0.18 vpngwgui-link-2 $multi_hop"
+expect_attached "$multi_hop" vpngwgui-link-1 vpngwgui-link-2
+
+# 33l. 段数だけが変わる（位置 2 のまま 3 段から 4 段へ）: 1 本目も 2 本目も同じなので、作り直しも付け外しもしない
+runs_before=$(count_runs "$multi_hop")
+connects_before=$(count_log 'network connect')
+disconnects_before=$(count_log 'network disconnect')
+submit mh-2-4 "$(place_request mh-2-4 "$MULTI_HOP" alpha hop 02:00:00:00:00:51 2 4 false)"
+expect_ok mh-2-4
+expect_same_runs "$multi_hop" "$runs_before"
+[ "$(count_log 'network connect')" -eq "$connects_before" ] || fail "a change of the length alone connected a network"
+[ "$(count_log 'network disconnect')" -eq "$disconnects_before" ] || fail "a change of the length alone disconnected a network"
+expect_attached "$multi_hop" vpngwgui-link-1 vpngwgui-link-2
+
+# 33m. 待機（配置なし）にすると、1 本目が外の網に戻るので作り直す。2 本目はなし
+runs_before=$(count_runs "$multi_hop")
+submit mh-standby "$(standby_request mh-standby "$MULTI_HOP" alpha hop 02:00:00:00:00:51 false)"
+expect_ok mh-standby
+[ "$(count_runs "$multi_hop")" -eq "$((runs_before + 1))" ] || fail "a standby hop whose first network changed was not recreated"
+expect_in_run "vpngwgui-slot-$MULTI_HOP" '--network name=vpngwgui-out,driver-opt=com.docker.network.endpoint.ifname=eth0'
+expect_attached "$multi_hop" vpngwgui-out
+
+# 33n. 待機の入口を（位置 1 の段数 2 に）戻すと、1 本目（外の網）は同じなので作り直さず、2 本目の網だけをつなぐ
+runs_before=$(count_runs "$multi_hop")
+connects_before=$(count_log 'network connect')
+submit mh-1-2-again "$(place_request mh-1-2-again "$MULTI_HOP" alpha hop 02:00:00:00:00:51 1 2 false)"
+expect_ok mh-1-2-again
+expect_same_runs "$multi_hop" "$runs_before"
+[ "$(count_log 'network connect')" -eq "$((connects_before + 1))" ] || fail "the second network was not connected to the running hop"
+expect_attached "$multi_hop" vpngwgui-out vpngwgui-link-1
+
+# 33o. 位置 1 の入口を待機に戻す: 1 本目（外の網）は変わらないので作り直さず、2 本目の網だけを外す（動かしたまま）
+runs_before=$(count_runs "$multi_hop")
+disconnects_before=$(count_log 'network disconnect')
+submit mh-detach "$(standby_request mh-detach "$MULTI_HOP" alpha hop 02:00:00:00:00:51 false)"
+expect_ok mh-detach
+expect_same_runs "$multi_hop" "$runs_before"
+[ "$(count_log 'network disconnect')" -eq "$((disconnects_before + 1))" ] || fail "the second network was not disconnected from the running hop"
+expect_attached "$multi_hop" vpngwgui-out
+
+# 33p. eth1 の接続が失敗したら、失敗として返す。直った後の同じ配置（別の requestId）で接続する
+: > "$DOCKER_STATE/connect-fail-$multi_hop"
+submit mh-connect-fail "$(place_request mh-connect-fail "$MULTI_HOP" alpha hop 02:00:00:00:00:51 1 2 false)"
+expect_error mh-connect-fail 'eth1 network could not be connected'
+rm -f "$DOCKER_STATE/connect-fail-$multi_hop"
+submit mh-connect-retry "$(place_request mh-connect-retry "$MULTI_HOP" alpha hop 02:00:00:00:00:51 1 2 false)"
+expect_ok mh-connect-retry
+expect_attached "$multi_hop" vpngwgui-out vpngwgui-link-1
+
+# 33q. 出口（段数 2 の位置 2）: 1 本目は段の間の網 1 の上側（.3）で、2 本目はなし。網 1 は二重に作らない
+runs_before=$(count_runs "$multi_exit")
+submit me-2-2 "$(place_request me-2-2 "$MULTI_EXIT" alpha exit 02:00:00:00:00:52 2 2 false)"
+expect_ok me-2-2
+[ "$(count_runs "$multi_exit")" -eq "$((runs_before + 1))" ] || fail "the exit was not placed"
+expect_in_run "vpngwgui-slot-$MULTI_EXIT" '--network name=vpngwgui-link-1,driver-opt=com.docker.network.endpoint.ifname=eth0,ip=10.213.0.3' '--mac-address 02:00:00:00:00:52'
+refute_log "network connect --driver-opt com.docker.network.endpoint.ifname=eth1 --ip 10.213.0.3"
+expect_attached "$multi_exit" vpngwgui-link-1
+[ "$(count_log 'network create --driver bridge --internal --subnet 10.213.0.0/28')" -eq 1 ] || fail "the link network 1 was created more than once"
+
+# 33r. 段数 5 の出口（位置 5）と、段の間の網 17 の境界（10.213.1.0/28、上側 .3）。網 4 と 17 は、番号の桁が上がるところで正しい範囲にする
+submit me-5-5 "$(place_request me-5-5 "$MULTI_EXIT" alpha exit 02:00:00:00:00:52 5 5 false)"
+expect_ok me-5-5
+expect_in_run "vpngwgui-slot-$MULTI_EXIT" '--network name=vpngwgui-link-4,driver-opt=com.docker.network.endpoint.ifname=eth0,ip=10.213.0.51'
+assert_log 'network create --driver bridge --internal --subnet 10.213.0.48/28 --opt com.docker.network.bridge.name=vgw-l4 vpngwgui-link-4'
+submit me-18-18 "$(place_request me-18-18 "$MULTI_EXIT" alpha exit 02:00:00:00:00:52 18 18 false)"
+expect_ok me-18-18
+expect_in_run "vpngwgui-slot-$MULTI_EXIT" '--network name=vpngwgui-link-17,driver-opt=com.docker.network.endpoint.ifname=eth0,ip=10.213.1.3'
+assert_log 'network create --driver bridge --internal --subnet 10.213.1.0/28 --opt com.docker.network.bridge.name=vgw-l17 vpngwgui-link-17'
+
+# 33s. 段数の上限は段の間の網の数（4096）で決まる。段数 4097 の出口は網 4096（10.213.255.240/28、上側 .243）、4098 は範囲外として docker を呼ばずに拒否する
+submit me-4097 "$(place_request me-4097 "$MULTI_EXIT" alpha exit 02:00:00:00:00:52 4097 4097 false)"
+expect_ok me-4097
+expect_in_run "vpngwgui-slot-$MULTI_EXIT" '--network name=vpngwgui-link-4096,driver-opt=com.docker.network.endpoint.ifname=eth0,ip=10.213.255.243'
+before_range=$(count_log '')
+submit me-4098 "$(place_request me-4098 "$MULTI_EXIT" alpha exit 02:00:00:00:00:52 4098 4098 false)"
+expect_error me-4098 'placement exceeds the segment network range'
+[ "$(count_log '')" -eq "$before_range" ] || fail "a placement outside the network range reached docker"
+
+# 33t. 同じ網の作成は、段の間の網 1 について 1 回だけ（上の全部の段で共有する）
+[ "$(count_log 'network create --driver bridge --internal --subnet 10.213.0.0/28')" -eq 1 ] || fail "the link network 1 was created more than once"
 
 # 34. 一覧キャッシュの置き場（cacheDir）は、宣言があるときだけ --env STAGE_CACHE_DIR で渡す。宣言がなければ渡さない（既存の段は変わらない）
 submit place-gamma "$(place_request place-gamma "$GAMMA_A" gamma exit 02:00:00:00:00:41 1 1 false)"
