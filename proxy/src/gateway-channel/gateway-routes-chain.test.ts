@@ -9,7 +9,7 @@ function handlerWith(apply: (value: unknown) => Promise<unknown>) {
   const fallback = vi.fn();
   const handler = createGatewayRequestHandler(
     {
-      gatewayController: { applySettings: async () => ({ succeeded: true, applied: true }), getStatus: () => ({}), setExitProvider: vi.fn() } as never,
+      gatewayController: { applySettings: async () => ({ succeeded: true, applied: true }), getStatus: () => ({}) } as never,
       gatewayGuard: { applySettings: async () => true, getStatus: () => ({}) } as never,
       dnsRelayController: { applySettings: async () => undefined, getStatus: () => ({ state: "stopped" }) } as never,
       explicitProxyController: { applySettings: vi.fn(), getStatus: () => ({ state: "stopped" }) } as never,

@@ -1,7 +1,7 @@
 // 責務: GatewayController（設定・VPN接続状態の変化に応じたnft再構成の調停）の単体テスト。
 // 実nftコマンドには依存せず、コンストラクタのrunNftフックにスタブ関数を注入して検証する。
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { GatewayController } from "./gateway-controller.js";
 import { GATEWAY_TABLE_NAME } from "./ruleset.js";
 import type { NftResult } from "./nft-client.js";
@@ -16,22 +16,57 @@ function makeRecordingRunNft() {
 }
 
 describe("GatewayController", () => {
-  it("出口コンテナが接続中ならLANを通し、切断または状態取得不能なら遮断する", async () => {
+  it("削除済みの旧方式（exitGatewayState）を渡しても呼ばれず、出口の規則を足さない（出口は setExitBridge だけで決まる）", async () => {
     const { runNft, scripts } = makeRecordingRunNft();
-    let exit = { connected: true, bridgeIface: "br-exit", address: "10.70.0.2" } as const | undefined;
-    const controller = new GatewayController("eth0", "eth0", runNft, {
-      exitGatewayState: async () => exit,
-    });
+    const exitGatewayState = vi.fn(async () => ({ connected: true, bridgeIface: "br-exit", address: "10.70.0.2" }));
+    // 旧方式のオプションは型の上では存在しないため、キャストして渡す。
+    const controller = new GatewayController("eth0", "eth0", runNft, { exitGatewayState } as never);
     await controller.applySettings({ transparentGatewayEnabled: true, killSwitch: true });
-    expect(scripts.at(-1)).toContain('iifname "eth0" oifname "br-exit" accept');
-    exit = { connected: false, bridgeIface: "br-exit", address: "10.70.0.2" };
-    await controller.refreshExitGateway();
-    expect(scripts.at(-1)).toContain('iifname "eth0" drop');
-    expect(scripts.at(-1)).not.toContain('iifname "eth0" oifname "br-exit" accept');
-    exit = undefined;
-    await controller.refreshExitGateway();
-    expect(scripts.at(-1)).toContain('iifname "eth0" drop');
+    expect(exitGatewayState).not.toHaveBeenCalled();
+    expect(scripts.at(-1)).not.toContain("br-exit");
+    const legacy = controller as unknown as Record<string, unknown>;
+    expect(legacy.setExitProvider).toBeUndefined();
+    expect(legacy.refreshExitGateway).toBeUndefined();
   });
+
+  it("reapply は、設定が前回と同じでも nft を再適用し、結果を返す（API からの即時確認）", async () => {
+    const { runNft, scripts } = makeRecordingRunNft();
+    const controller = new GatewayController("eth0", "eth0", runNft);
+    const settings = { transparentGatewayEnabled: true, killSwitch: true };
+    await controller.applySettings(settings);
+    scripts.length = 0;
+
+    const outcome = await controller.reapply();
+
+    expect(outcome.reconciled).toBe(true);
+    expect(outcome.succeeded).toBe(true);
+    expect(outcome.applied).toBe(true);
+    expect(scripts).toHaveLength(1);
+    expect(scripts[0]).toContain("add table");
+  });
+
+  it("reapply で nft が失敗したら succeeded=false を返し、次の通知で再試行できる状態にする", async () => {
+    let call = 0;
+    const scripts: string[] = [];
+    const runNft = async (script: string): Promise<NftResult> => {
+      scripts.push(script);
+      call += 1;
+      return { exitCode: call === 2 ? 1 : 0, stdout: "", stderr: "" };
+    };
+    const controller = new GatewayController("eth0", "eth0", runNft);
+    const settings = { transparentGatewayEnabled: true, killSwitch: true };
+    await controller.applySettings(settings);
+
+    const failed = await controller.reapply();
+    expect(failed.succeeded).toBe(false);
+    expect(controller.getStatus().state).toBe("error");
+
+    const retried = await controller.applySettings(settings);
+    expect(retried.reconciled).toBe(true);
+    expect(retried.succeeded).toBe(true);
+    expect(scripts).toHaveLength(3);
+  });
+
   it("transparentGatewayEnabled=falseの場合、撤去のみ行いapplyは実行しない", async () => {
     const { runNft, scripts } = makeRecordingRunNft();
     const controller = new GatewayController("eth0", "eth0", runNft);
@@ -272,12 +307,10 @@ describe("GatewayController: ドメイン迂回・DNSリダイレクト", () => 
     expect(scripts).toHaveLength(2);
   });
 
-  it("ポリシールーティングを整えられなければ監査イベントを出す。監視ごとの再確認は迂回が有効なときだけ行う", async () => {
+  it("ポリシールーティングを整えられなければ監査イベントを出す。再適用のたびに整え直す", async () => {
     const { controller, policyCalls, events } = setup({ policyOk: false });
-    await controller.refreshPolicyRouting();
-    expect(policyCalls).toEqual([]);
     await controller.applySettings({ transparentGatewayEnabled: true, killSwitch: true, dns: { bypassEnabled: true } });
-    await controller.refreshPolicyRouting();
+    await controller.reapply();
     expect(policyCalls).toEqual([true, true]);
     expect(events.some((event) => event.event === "bypass_routing_error")).toBe(true);
   });

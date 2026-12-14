@@ -1,7 +1,7 @@
 // 責務: GatewayController の出口の形（setExitBridge、仮想ネットワークの出口）の試験。nft は偽の実行関数で受け、生成されたスクリプトを確かめる。
-// 既存の出口の経路（exitGatewayState）との併用はしない（出口の形を指定したら、そちらは使わない）。
+// 旧方式の出口の経路は削除済み。出口は setExitBridge の形だけで決まり、旧形式の規則は足さない。
 
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { GatewayController } from "./gateway-controller.js";
 import { GATEWAY_TABLE_NAME } from "./ruleset.js";
 import type { NftResult } from "./nft-client.js";
@@ -39,15 +39,12 @@ describe("GatewayController.setExitBridge（出口の網の形）", () => {
     expect(scripts.at(-1)).toContain('oifname "vgw-out" accept');
   });
 
-  it("出口の形を指定すると、既存の出口の経路（exitGatewayState）は呼ばず、旧形式の規則も足さない", async () => {
+  it("出口の形を指定すると、旧形式の出口の規則（vpngw_multihop の表）は足さない", async () => {
     const { runNft, scripts } = recording();
-    const exitGatewayState = vi.fn(async () => ({ connected: true, bridgeIface: "br-old", address: "10.70.0.2" }));
-    const controller = new GatewayController("enp1s0", "enp1s0", runNft, { exitGatewayState });
+    const controller = new GatewayController("enp1s0", "enp1s0", runNft);
 
     await controller.setExitBridge({ mode: "blocked", bridgeIface: "vgw-l1" });
 
-    expect(exitGatewayState).not.toHaveBeenCalled();
-    expect(scripts.at(-1)).not.toContain("br-old");
     expect(scripts.at(-1)).not.toContain("vpngw_multihop");
   });
 

@@ -122,7 +122,7 @@
   - _Depends: 2.6, 2.7, 2.9_
   - _Requirements: 4.1, 4.7, 6.1_
 
-- [ ] 2.11 旧方式の通信の扱いを削除する
+- [x] 2.11 旧方式の通信の扱いを削除する
   - ホストの既定の経路の置き換え、ホストのトンネル監視、出口専用の表、今の出口の状態の読み取りを削除する。API からの即時確認の要求は、今の内容の再適用にする
   - 古い規則のファイル `multihop-rules.ts` と試験を削除する。それを使う `e2e/multihop-lab/emit-rules.ts` と検査スクリプトも一緒に削除する（新しい検査は 5.2 で作る）
   - トンネルの判定のうち、動作検証が使う部分は 3.10 まで残す
@@ -441,3 +441,5 @@
 - 2.9: ホストの `inet vpngwgui` の出口 bridge の形は `buildGatewayRuleset` の `exitBridge: {mode: "open"|"blocked", bridgeIface}` で足した（`ruleset.ts`）。open は LAN→出口の網の NAT・許可と `ct state established` の戻りだけで、出口の網から入る破棄は置かない。blocked は出口への規則を置かず Kill Switch を強制する（Kill Switch 有効と同じ文字列）。off は従来と同一の出力。出口の網の名前が LAN・WAN と同じなら拒否し、`vpnIface` と `transparentGateway: false` の併用も拒否する。監査（`rule-audit.ts`）は、出口の指定があるとき forward と postrouting を生成関数の出力と順序を含めて完全一致で照合する（迂回の印の行だけ、チェーンごとの正確な行で除外）。旧形式 `multihop-rules.ts` の `buildExitGatewayRules` は未変更。2.10 の配線では、`gateway-controller.ts` が出口管理のとき `transparentGateway: false` を渡している点を直す必要がある（出口の形では例外になる）。Kill Switch 監査（`killSwitchOnly` の分岐）の対象の扱いも 2.10 で決める。実機の nft の表記は 5.x で確認する。
 - 2.10: `PUT /net/chain` の本体は `proxy/src/network/chain-gateway.ts`（段のクライアントは `stage-client.ts`、`gateway-routes.ts` に任意依存 `chainGateway` で配線。`server.ts` への組み込みは未実施）。外部操作の結果は「確認済み／未確認」で扱い、未確認の後は読み取りを含め `ip` を起動しない。経路を変える前に nft を遮断にし、全段とホスト経路が揃ってから最後に開く。失敗・期限切れ・未確認のときは、nft の遮断の完了を待ってから LAN の撤去を行い、遮断と撤去の両方を確認できたときだけ `blocked: true` を返す（例外は投げない）。`off`/`blocked` は、LAN の経路が残っていなければ中間の遮断を挟まず、状態が揃っていれば nft にも ip にも触れない。段数の上限は 4097、要求全体の期限は 15 秒（最悪 28 秒で API の待ち 30 秒に収まる見積もり）。`gateway-controller.ts` は `setExitBridge` を追加（出口の形があるとき透過ゲートウェイを強制）。
 - 2.10 の受け入れ済みの限界: ① 最後のレビュー（4 回目）は、codex が利用上限で使えず、会話の中で自分が行った（指摘 1〜4 の解消と、遮断の順序・冪等・未確認の扱いを読んで確認）。② 規則を優先度で全消去する `wipePriority` は、自分の優先度（200〜203）以外の優先度を許さない確認がない。表 200 を参照する別の持ち主の規則が、別の優先度にあって曖昧な削除になるときだけ起きる（通常は起きない）。2.11 のあとの整理か 5.x で、優先度の限定を足す。③ 実機の `ip rule del` の照合、`ip` の表記、sudo 配下のプロセスグループ、期限の数値は 5.x で確認する。④ 段コンテナ側の適用の記録はプロセス内だけで、再起動後は 1 回送り直す。⑤ `PUT /net/chain` の本文に上限のバイト数がない（共有部品）。⑥ API 側 `proxy-client.ts` の `applyStageRules` は旧形式のまま（API 側のタスクで直す）。
+- 2.11: 旧方式（出口専用の表、`exitGatewayState`、ホストの既定経路の書き換え、ホストのトンネル監視、`multihop-rules.ts`、`exit-runner-state.ts`、`connection-monitor.ts`、`e2e/multihop-lab`）を削除。`POST /net/connection-checks` は `gateway-channel/connection-check.ts` で `GatewayController.reapply()`（今の内容で nft を組み直す）にし、`checked` は再適用の成否（以前は nft 失敗でも true）。`tunnel-interface.ts` と `updateVpnInterface` は 3.10 まで残す（本番の呼び出し元は無い）。`stage-rules.ts` は新しい段コンテナの受け口が使うので残す（2.6 の注記の「2.11 で削除」は読み替え）。`api/src/multihop/connection-monitor.ts` は API 側で 3.8 の対象。
+- 2.11 の受け入れ済みの限界: ① ホストのトンネル監視を外したため、従来のホスト VPN 構成（出口の形を使わない透過ゲートウェイ＋Kill Switch）は VPN の状態の供給元が無く、3.x まで遮断のままになる（削除の指示どおり）。② 再適用の失敗の後に、先に始まった GatewayGuard の復旧処理があとから終わると、lease が再開しうる（`gateway-guard.ts` の既存の競合。2.12 の保護規則の整理で直す）。③ 撤去だけの再適用で nft の撤去が失敗しても成功扱いになる（既存の仕様。テーブル不在を正常とするため。2.12 で見直す）。④ codex の指摘 ②③ は 2.11 以前からの挙動で範囲外と判断し、会話内で自分が受け入れた。

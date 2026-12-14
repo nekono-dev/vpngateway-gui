@@ -6,7 +6,6 @@
 import { runNftScript, type NftResult } from "./nft-client.js";
 import { BYPASS_SET_NAME, GATEWAY_TABLE_NAME, buildGatewayRuleset, buildTeardownScript, type DnsRedirectInput, type ExitBridgeInput } from "./ruleset.js";
 import { BypassSet, type BypassAddressInput } from "./bypass-set.js";
-import { buildExitGatewayRules } from "./multihop-rules.js";
 
 // ドメイン迂回・DNSリダイレクトに関する設定。
 export interface GatewayDnsSettings {
@@ -28,9 +27,6 @@ export interface BypassRouting {
 }
 
 export interface GatewayControllerOptions {
-  // 出口ランナーの状態。Docker inspect 等の取得処理は呼び出し側から注入する。
-  exitGatewayState?: (providerId?: string) => Promise<{ connected: boolean; bridgeIface: string; address: string } | undefined>;
-  runIpCommand?: (command: string) => Promise<boolean>;
   policyRouting?: BypassRouting;
   bypassSet?: BypassSet;
   // 明示的プロキシ（3proxy）の実行ユーザーID。ドメイン迂回でホスト自身の発信も対象にする。
@@ -87,8 +83,8 @@ export interface GatewayVerificationState {
 export class GatewayController {
   private settings: GatewaySettings = DEFAULT_SETTINGS;
   private vpnIface: string | undefined;
-  // reconcile()の呼び出しはHTTPハンドラ（/settings受信時）・監視ループ（接続状態ポーリング）・
-  // コマンド実行後（/exec完了時）の複数経路から非同期に発生しうるため、nft操作の直列化に用いる。
+  // reconcile()の呼び出しはHTTPハンドラ（/settings受信時・/net/connection-checks）や状態変化の通知など
+  // 複数経路から非同期に発生しうるため、nft操作の直列化に用いる。
   private queue: Promise<ReconcileOutcome> = Promise.resolve({
     succeeded: false,
     applied: false,
@@ -118,12 +114,8 @@ export class GatewayController {
   }
 
   private readonly bypassSet: BypassSet;
-  private exitState: { connected: boolean; bridgeIface: string; address: string } | undefined;
-  private exitProviderId?: string;
-  // 出口が仮想ネットワーク（bridge）の形。設定されていれば、既存の出口の経路（exitGatewayState）は使わず、この形を nft に反映する。
+  // 出口が仮想ネットワーク（bridge）の形。設定されていれば、この形を nft に反映する（出口の唯一の入口）。
   private exitBridge: ExitBridgeInput | undefined;
-
-  setExitProvider(providerId: string): void { this.exitProviderId = providerId; void this.refreshExitGateway(); }
 
   /**
    * 目的: 出口が仮想ネットワーク（bridge）の形（通す・遮断・設定に従う）を設定し、nftルールを再構成する。
@@ -160,14 +152,13 @@ export class GatewayController {
   }
 
   /**
-   * 目的: 現在のVPN接続インターフェース名（未接続ならundefined）を更新し、変化していればnftルールを
-   *      再構成する。再接続・国変更・切断検知のいずれの経路からも呼び出せる共通の入り口。
-   * 入力: vpnIface(`tunnel-interface.ts`の`getEgressInterface()`が返す値)。
+   * 目的: 現在のVPN接続インターフェース名（未接続ならundefined）を更新し、変化していればnftルールを再構成する。
+   * 入力: vpnIface(VPN接続インターフェース名。未接続はundefined)。
    * 出力: 再構成結果。変化がなければ何もせず前回の結果をそのまま返す。
+   * 注意: 本番の呼び出し元は 2.11 で削除した（ホストのトンネル監視を外した）。VPN の状態の供給元は 3.x で決める。
    * 例: await controller.updateVpnInterface("tun0")
    */
   updateVpnInterface(vpnIface: string | undefined): Promise<ReconcileOutcome> {
-    if (this.options.exitGatewayState !== undefined) return this.refreshExitGateway();
     if (vpnIface === this.vpnIface) {
       return this.queue;
     }
@@ -175,9 +166,14 @@ export class GatewayController {
     return this.reconcile();
   }
 
-  /** 出口コンテナの状態を再取得し、取得不能を含めて規則を再構成する。 */
-  async refreshExitGateway(): Promise<ReconcileOutcome> {
-    if (this.options.exitGatewayState === undefined) return this.queue;
+  /**
+   * 目的: 今の設定・VPN接続状態・出口の形で nft ルールを組み直す（前回と同じ内容でも再適用する）。
+   *      API からの即時確認（POST /net/connection-checks）に使う。ホストの既定経路には触れない。
+   * 入力: なし。
+   * 出力: 再構成結果。nft が失敗すれば succeeded=false（GatewayGuard は onReconcileResult 経由で lease 更新を止める）。
+   * 例: const outcome = await controller.reapply()
+   */
+  reapply(): Promise<ReconcileOutcome> {
     return this.reconcile();
   }
 
@@ -256,15 +252,6 @@ export class GatewayController {
     return this.bypassSet.size();
   }
 
-  /**
-   * 目的: ポリシールーティングを現状に合わせ直す（接続監視ごとに呼ぶ。VPN接続でメインテーブルが書き換わった後や、
-   *      ゲートウェイの変化への追従）。迂回が無効なら何もしない。
-   */
-  async refreshPolicyRouting(): Promise<void> {
-    if (!this.isBypassActive()) return;
-    await this.syncPolicyRouting(true);
-  }
-
   private isBypassActive(): boolean {
     return this.lanIface !== undefined && this.settings.dns?.bypassEnabled === true;
   }
@@ -277,14 +264,7 @@ export class GatewayController {
 
   private reconcile(): Promise<ReconcileOutcome> {
     this.hasReconciled = true;
-    const reconciliation = this.queue.then(async () => {
-      // 出口の形を指定しているときは、既存の出口の経路の状態を取得しない（形は setExitBridge の値だけで決まる）。
-      if (this.options.exitGatewayState !== undefined && this.exitBridge === undefined) {
-        try { this.exitState = await this.options.exitGatewayState(this.exitProviderId); }
-        catch { this.exitState = undefined; }
-      }
-      return this.applyCurrentState();
-    });
+    const reconciliation = this.queue.then(() => this.applyCurrentState());
     const observed = reconciliation.then((outcome) => {
       this.options.onReconcileResult?.({ ok: this.lastReconcileSucceeded });
       return outcome;
@@ -330,38 +310,19 @@ export class GatewayController {
     // 再接続・国変更・設定変更のいずれでも、旧ルールが残ったまま新ルールが重複しないよう、毎回テーブル全体を
     // 組み立て直す。
     // 撤去と適用は1回のnft呼び出し内の原子的な置換（ruleset.ts参照）で行い、フィルタ不在の瞬間を作らない。
-    // 出口の形があれば、旧形式の出口の経路（exitRules）は足さない。出口の形は VPN トンネルの規則と併用しない（ruleset.ts）。
-    const exitManaged = chainExit === undefined && this.options.exitGatewayState !== undefined;
-    const baseScript = buildGatewayRuleset({
+    // 出口の形は VPN トンネルの規則と併用しない（ruleset.ts）。
+    const script = buildGatewayRuleset({
       lanIface: this.lanIface,
       wanIface: this.wanIface ?? this.lanIface,
       vpnIface: chainExit === undefined ? this.vpnIface : undefined,
       killSwitch: this.settings.killSwitch,
-      transparentGateway: chainExit !== undefined ? true : exitManaged ? false : transparent,
+      transparentGateway: transparentEffective,
       // 再構成で失われないよう、保持中の迂回対象を新しいテーブルへ同時に入れる（原子的な置換）。
       bypass: bypassEnabled ? { entries: this.bypassSet.live(), explicitProxyUid: this.options.explicitProxyUid } : undefined,
       dnsRedirect: dns?.redirect,
       exitBridge: chainExit,
     });
-    const exitState = this.exitState;
-    const exitRules = exitManaged && this.lanIface !== undefined
-      ? buildExitGatewayRules({
-          lanIface: this.lanIface,
-          exitBridgeIface: exitState?.bridgeIface ?? "br-blocked",
-          exitContainerAddress: exitState?.address ?? "0.0.0.0",
-          blocked: !transparent || exitState?.connected !== true,
-        })
-      : undefined;
-    const script = exitRules === undefined ? baseScript : `${baseScript}${exitRules.nftRules}`;
     const apply = await this.runNft(script);
-    if (apply.exitCode === 0 && exitRules !== undefined && exitState?.connected === true && this.options.runIpCommand !== undefined) {
-      for (const command of exitRules.ipCommands) {
-        if (!(await this.options.runIpCommand(command))) {
-          this.lastReconcileSucceeded = false;
-          return { succeeded: false, applied: false, vpnIface: undefined, reconciled: true, teardown: undefined, apply };
-        }
-      }
-    }
     this.lastReconcileSucceeded = apply.exitCode === 0;
     await this.syncPolicyRouting(bypassEnabled);
     return {

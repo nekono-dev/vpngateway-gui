@@ -12,7 +12,7 @@ import { parseSettingsRequest, toDnsRelaySettings, toGatewayDnsSettings } from "
 import type { SettingsRequestQueue } from "../settings-request-queue.js";
 
 export interface GatewayRequestHandlerDependencies {
-  gatewayController: Pick<GatewayController, "applySettings" | "getStatus" | "setExitProvider">;
+  gatewayController: Pick<GatewayController, "applySettings" | "getStatus">;
   gatewayGuard: Pick<GatewayGuard, "applySettings" | "getStatus">;
   dnsRelayController: Pick<DnsRelayController, "applySettings" | "getStatus">;
   explicitProxyController: Pick<ExplicitProxyController, "applySettings" | "getStatus">;
@@ -53,8 +53,6 @@ export function createGatewayRequestHandler(
     }
 
     await dependencies.dnsRelayController.applySettings(toDnsRelaySettings(body));
-    // profile 宣言に従う出口状態の取得対象を更新する。
-    if (body.activeProviderId) dependencies.gatewayController.setExitProvider(body.activeProviderId);
     const relayActive = dependencies.dnsRelayController.getStatus().state === "active";
     let outcome: Awaited<ReturnType<GatewayController["applySettings"]>> | undefined;
     const guardApplied = await dependencies.gatewayGuard.applySettings({
