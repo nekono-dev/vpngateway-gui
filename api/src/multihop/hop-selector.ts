@@ -9,12 +9,15 @@ export interface LocationCandidate {
   provider: string;
   // 規則が参照する値（例: ping・Score）。値の無い候補は、規則による比較の対象外になる。
   values: Readonly<Record<string, number>>;
+  // 接続名と国。計画と保存に引き継ぐ（無い候補は undefined のまま）。
+  name?: string;
+  country?: string;
 }
 
 export interface HopSelectionContext {
   // 出口の接続先の提供元（hop.provider が "exit" のときに使う）。
   exitProvider: string;
-  // この段の候補（全提供元。提供元の絞り込みは本関数で行う）。
+  // この段の候補（段の提供元の候補。提供元の絞り込みは本関数で行う）。
   candidates: ReadonlyArray<LocationCandidate>;
   // 乱数（0 以上 1 未満）。試験で固定できるよう注入する。
   rng: () => number;
@@ -24,8 +27,7 @@ export interface HopSelectionContext {
 
 export type HopSelectionError =
   | { kind: "no-candidate" }
-  | { kind: "rule-missing"; provider: string }
-  | { kind: "provider-required" };
+  | { kind: "rule-missing"; provider: string };
 
 export function resolveHop(hop: HopSpec, context: HopSelectionContext): Result<LocationCandidate, HopSelectionError> {
   if (hop.selection === "manual") {
@@ -34,7 +36,7 @@ export function resolveHop(hop: HopSpec, context: HopSelectionContext): Result<L
   }
 
   const provider = hop.provider === "exit" ? context.exitProvider : hop.provider;
-  const pool = context.candidates.filter((candidate) => hop.provider === "any" || candidate.provider === provider);
+  const pool = context.candidates.filter((candidate) => candidate.provider === provider);
 
   if (hop.selection === "random") {
     if (pool.length === 0) return err({ kind: "no-candidate" });
@@ -43,7 +45,6 @@ export function resolveHop(hop: HopSpec, context: HopSelectionContext): Result<L
   }
 
   // プロバイダ選択: 提供元の規則で最小の値を持つ候補を選ぶ。
-  if (hop.provider === "any") return err({ kind: "provider-required" });
   const rule = context.ruleFor(provider);
   if (!rule) return err({ kind: "rule-missing", provider });
   let best: LocationCandidate | undefined;

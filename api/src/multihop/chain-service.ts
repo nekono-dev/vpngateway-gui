@@ -3,7 +3,7 @@
 import type { ChainSpec } from "./chain-spec.js";
 import { getChainStatus, type ChainStatus } from "./chain-state-store.js";
 
-/** 経路 API が HTTP の応答へ写す失敗。statusCode と機械可読な error の種別を持つ。hopIndex は段の指定の並び（0 が出口の 1 つ前）。 */
+/** 経路 API が HTTP の応答へ写す失敗。statusCode と機械可読な error の種別を持つ。hopIndex は段の指定の並び（0 が入口）。 */
 export class ChainRequestError extends Error {
   constructor(readonly statusCode: number, readonly error: string, message: string, readonly hopIndex?: number) {
     super(message);

@@ -1,23 +1,24 @@
-// 責務: 経路の指定を、外段から並んだ計画へ変換し、失敗を段の位置つきのエラーで返すことを確かめる。
+// 責務: 経路の指定を、入口から出口の順に並んだ計画へ変換し、候補を段ごとに受け取って（接続名と国も引き継ぐ）、失敗を段の位置つきのエラーで返すことを確かめる。ログインは見ない。
 import { describe, expect, it } from "vitest";
 import type { ChainSpec } from "./chain-spec.js";
 import { planChain, type PlanInput } from "./chain-planner.js";
 import type { LocationCandidate } from "./hop-selector.js";
 
-const candidates: LocationCandidate[] = [
-  { locationId: "JP-tokyo", provider: "adguardvpn", values: { ping: 4 } },
-  { locationId: "CH-zurich", provider: "protonvpn", values: { Score: 0.8 } },
-  { locationId: "US-seattle", provider: "protonvpn", values: { Score: 2.4 } },
+const adguardHop: LocationCandidate[] = [
+  { locationId: "JP-tokyo", provider: "adguardvpn", values: { ping: 4 }, name: "Tokyo", country: "JP" },
+  { locationId: "US-lasvegas", provider: "adguardvpn", values: { ping: 153 }, name: "Las Vegas", country: "US" },
+];
+const protonHop: LocationCandidate[] = [
+  { locationId: "CH-zurich", provider: "protonvpn", values: { Score: 0.8 }, name: "Zurich", country: "CH" },
+  { locationId: "US-seattle", provider: "protonvpn", values: { Score: 2.4 }, name: "Seattle", country: "US" },
 ];
 
 function input(overrides: Partial<PlanInput> = {}): PlanInput {
   return {
-    exitLocationId: "US-seattle",
     exitProvider: "protonvpn",
-    candidates,
+    candidates: [adguardHop, protonHop],
     rng: () => 0,
     ruleFor: (provider) => (provider === "adguardvpn" ? { value: "ping" } : { value: "Score" }),
-    loggedIn: () => "loggedIn",
     supports: () => true,
     deviceFor: ({ hopId, position }) => `device-${hopId}-${position}`,
     ...overrides,
@@ -25,111 +26,103 @@ function input(overrides: Partial<PlanInput> = {}): PlanInput {
 }
 
 describe("planChain", () => {
-  it("段数 1（出口だけ）は、入口を持たない計画になる", () => {
-    const spec: ChainSpec = { exit: { locationId: "US-seattle" }, hops: [] };
-    const result = planChain(spec, input());
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.value.hops).toEqual([]);
-    expect(result.value.exit.locationId).toBe("US-seattle");
-    expect(result.value.exit.position).toBe(0);
+  it("総段数 1（出口だけ）は、入口を持たず出口を位置 1 にした計画になる", () => {
+    const spec: ChainSpec = { exit: { provider: "protonvpn", locationId: "US-seattle" }, hops: [] };
+    const result = planChain(spec, input({ candidates: [] }));
+    expect(result).toEqual({
+      ok: true,
+      value: {
+        hops: [],
+        exit: { position: 1, locationId: "US-seattle", provider: "protonvpn", hopId: "exit", deviceId: "device-exit-1", selection: "manual", onFailure: "blockAll" },
+      },
+    });
   });
 
-  it("段の計画は、外段から内段の順に並び、位置は出口からの距離を表す", () => {
+  it("総段数 3（入口 2 段＋出口）の計画は入口から出口の順に並び、位置は入口が 1、出口が 3 になる", () => {
     const spec: ChainSpec = {
-      exit: { locationId: "US-seattle" },
+      exit: { locationId: "US-lasvegas" },
       hops: [
-        { selection: "random", hopId: "test-hop", provider: "any", onFailure: "blockAll" }, // 出口の 1 つ前（位置 1）
-        { selection: "provider", hopId: "test-hop", provider: "adguardvpn", onFailure: "dropHop" }, // 位置 2（最外段）
+        { selection: "manual", hopId: "entry", provider: "adguardvpn", manualLocationId: "JP-tokyo", onFailure: "dropHop" },
+        { selection: "provider", hopId: "middle", provider: "exit", onFailure: "blockAll" },
       ],
     };
     const result = planChain(spec, input());
+    expect(result).toEqual({
+      ok: true,
+      value: {
+        hops: [
+          { position: 1, locationId: "JP-tokyo", name: "Tokyo", country: "JP", provider: "adguardvpn", hopId: "entry", deviceId: "device-entry-1", selection: "manual", onFailure: "dropHop" },
+          { position: 2, locationId: "CH-zurich", name: "Zurich", country: "CH", provider: "protonvpn", hopId: "middle", deviceId: "device-middle-2", selection: "provider", onFailure: "blockAll" },
+        ],
+        exit: { position: 3, locationId: "US-lasvegas", provider: "protonvpn", hopId: "exit", deviceId: "device-exit-3", selection: "manual", onFailure: "blockAll" },
+      },
+    });
+  });
+
+  it("出口の提供元を省略すると選択中の提供元を使い、接続先を省略すると出口の接続先は未定（自動接続）になる", () => {
+    const result = planChain({ exit: {}, hops: [] }, input({ exitProvider: "adguardvpn", candidates: [] }));
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.value.hops.map((hop) => hop.position)).toEqual([2, 1]);
-    expect(result.value.hops[0].provider).toBe("adguardvpn");
-    expect(result.value.hops[0].onFailure).toBe("dropHop");
-    expect(result.value.hops[1].onFailure).toBe("blockAll");
+    expect(result.value.exit.provider).toBe("adguardvpn");
+    expect(result.value.exit.locationId).toBeUndefined();
   });
 
-  it("候補が無い段は、段の位置つきの no-candidate を返す", () => {
+  it("提供元の exit の段は、指定された出口の提供元を使う", () => {
     const spec: ChainSpec = {
-      exit: { locationId: "US-seattle" },
-      hops: [{ selection: "manual", hopId: "test-hop", provider: "exit", manualLocationId: "DE-berlin", onFailure: "blockAll" }],
+      exit: { provider: "adguardvpn" },
+      hops: [{ selection: "provider", hopId: "entry", provider: "exit", onFailure: "blockAll" }],
     };
-    expect(planChain(spec, input())).toEqual({ ok: false, error: { kind: "no-candidate", hopIndex: 0 } });
+    const result = planChain(spec, input({ exitProvider: "protonvpn", candidates: [adguardHop] }));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.hops[0]).toMatchObject({ provider: "adguardvpn", locationId: "JP-tokyo" });
   });
 
-  it("ログインが失われている提供元の段は、relogin-required を段の位置つきで返す", () => {
+  it("候補が無い段は、その段の位置（入口からの順番）つきの no-candidate を返す", () => {
     const spec: ChainSpec = {
       exit: { locationId: "US-seattle" },
-      hops: [{ selection: "random", hopId: "test-hop", provider: "adguardvpn", onFailure: "blockAll" }],
+      hops: [
+        { selection: "random", hopId: "entry", provider: "protonvpn", onFailure: "blockAll" },
+        { selection: "manual", hopId: "second", provider: "exit", manualLocationId: "DE-berlin", onFailure: "blockAll" },
+      ],
     };
-    const result = planChain(spec, input({ loggedIn: (deviceId) => deviceId.includes("test-hop") ? "notLoggedIn" : "loggedIn" }));
-    expect(result).toEqual({ ok: false, error: { kind: "relogin-required", hopIndex: 0 } });
+    expect(planChain(spec, input({ candidates: [protonHop, protonHop] }))).toEqual({ ok: false, error: { kind: "no-candidate", hopIndex: 1 } });
   });
 
-  it.each(["notLoggedIn", "unknown"] as const)("%s の段は fail closed で位置つき relogin-required にする", (status) => {
+  it("プランで利用できない提供元の段は、段の位置と plan の理由つきで plan-unavailable を返す", () => {
     const spec: ChainSpec = {
       exit: { locationId: "US-seattle" },
-      hops: [{ selection: "random", hopId: "test-hop", provider: "adguardvpn", onFailure: "blockAll" }],
-    };
-    const result = planChain(spec, input({ loggedIn: (deviceId) => deviceId.includes("test-hop") ? status : "loggedIn" }));
-    expect(result).toEqual({ ok: false, error: { kind: "relogin-required", hopIndex: 0 } });
-  });
-
-  it("プランで利用できない提供元の段は、plan-unavailable を理由つきで返す", () => {
-    const spec: ChainSpec = {
-      exit: { locationId: "US-seattle" },
-      hops: [{ selection: "random", hopId: "test-hop", provider: "adguardvpn", onFailure: "blockAll" }],
+      hops: [{ selection: "random", hopId: "entry", provider: "adguardvpn", onFailure: "blockAll" }],
     };
     const result = planChain(spec, input({ supports: (provider) => provider !== "adguardvpn" }));
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.error).toEqual({ kind: "plan-unavailable", hopIndex: 0, reason: "plan" });
+    expect(result).toEqual({ ok: false, error: { kind: "plan-unavailable", hopIndex: 0, reason: "plan" } });
   });
 
-  it("同じ提供元の複数段は異なるデバイスを使い、ログイン確認もデバイス単位で行う", () => {
+  it("選び方の規則が宣言されていない提供元の段は、rule-missing の理由つきで plan-unavailable を返す", () => {
     const spec: ChainSpec = {
       exit: { locationId: "US-seattle" },
-      hops: [
-        { selection: "manual", hopId: "near", provider: "exit", manualLocationId: "US-seattle", onFailure: "blockAll" },
-        { selection: "manual", hopId: "far", provider: "exit", manualLocationId: "US-seattle", onFailure: "blockAll" },
-      ],
-    };
-    const lookups: string[] = [];
-    const result = planChain(spec, input({
-      deviceFor: ({ hopId, position }) => `device-${hopId}-${position}`,
-      loggedIn: (deviceId) => { lookups.push(deviceId); return "loggedIn"; },
-    }));
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.value.hops.map((hop) => hop.deviceId)).toEqual(["device-far-2", "device-near-1"]);
-    expect(new Set([...result.value.hops, result.value.exit].map((hop) => hop.deviceId)).size).toBe(3);
-    expect(lookups).toContain("device-near-1");
-    expect(lookups).toContain("device-far-2");
-  });
-
-  it.each(["notLoggedIn", "unknown"] as const)("出口デバイスが %s なら出口位置で relogin-required にする", (status) => {
-    const result = planChain({ exit: { locationId: "US-seattle" }, hops: [] }, input({ loggedIn: (deviceId) => deviceId === "device-exit-0" ? status : "loggedIn" }));
-    expect(result).toEqual({ ok: false, error: { kind: "relogin-required", hopIndex: -1 } });
-  });
-
-  it("選び方の規則が宣言されていない提供元の段は、plan-unavailable を返す", () => {
-    const spec: ChainSpec = {
-      exit: { locationId: "US-seattle" },
-      hops: [{ selection: "provider", hopId: "test-hop", provider: "protonvpn", onFailure: "blockAll" }],
+      hops: [{ selection: "provider", hopId: "entry", provider: "protonvpn", onFailure: "blockAll" }],
     };
     const result = planChain(spec, input({ ruleFor: () => undefined }));
     expect(result).toEqual({ ok: false, error: { kind: "plan-unavailable", hopIndex: 0, reason: "rule-missing" } });
   });
-  it("提供元を「どれでも」にして選ばれた候補がログインしていない提供元なら、relogin-required を返す", () => {
+
+  it("段のデバイスが無い、または同じデバイスを 2 回使う段は、device の理由つきで plan-unavailable を返す", () => {
     const spec: ChainSpec = {
       exit: { locationId: "US-seattle" },
-      hops: [{ selection: "random", hopId: "test-hop", provider: "any", onFailure: "blockAll" }],
+      hops: [
+        { selection: "random", hopId: "entry", provider: "protonvpn", onFailure: "blockAll" },
+        { selection: "random", hopId: "second", provider: "protonvpn", onFailure: "blockAll" },
+      ],
     };
-    // rng 0 で先頭の候補（adguardvpn の JP-tokyo）が選ばれる。その提供元はログインしていない。
-    const result = planChain(spec, input({ loggedIn: (deviceId) => deviceId.includes("test-hop") ? "notLoggedIn" : "loggedIn" }));
-    expect(result).toEqual({ ok: false, error: { kind: "relogin-required", hopIndex: 0 } });
+    const candidates = [protonHop, protonHop];
+    expect(planChain(spec, input({ candidates, deviceFor: () => undefined }))).toEqual({ ok: false, error: { kind: "plan-unavailable", hopIndex: 0, reason: "device" } });
+    // 出口（位置 3）は別のデバイス、段は同じデバイス。2 つ目の段で重複する。
+    expect(planChain(spec, input({ candidates, deviceFor: ({ position }) => (position === 3 ? "exit-device" : "same-device") }))).toEqual({ ok: false, error: { kind: "plan-unavailable", hopIndex: 1, reason: "device" } });
+  });
+
+  it("出口のデバイスが無いときは、出口の位置を指す plan-unavailable を返す", () => {
+    const result = planChain({ exit: { locationId: "US-seattle" }, hops: [] }, input({ deviceFor: () => undefined }));
+    expect(result).toEqual({ ok: false, error: { kind: "plan-unavailable", hopIndex: 0, reason: "device" } });
   });
 });

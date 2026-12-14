@@ -26,7 +26,7 @@ export const ChainStatusSchema = Type.Object({
   exitMtu: Type.Optional(Type.Integer()),
 });
 
-/** 経路の失敗の応答。hopIndex は段の指定の並び（0 が出口の 1 つ前）で、段に紐づく失敗のときだけ付く。 */
+/** 経路の失敗の応答。hopIndex は段の指定の並び（0 が入口）で、段に紐づく失敗のときだけ付く。 */
 export const ChainErrorResponseSchema = Type.Object({
   error: Type.String(),
   message: Type.Optional(Type.String()),

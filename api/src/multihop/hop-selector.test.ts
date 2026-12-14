@@ -18,11 +18,16 @@ function ctx(rng: () => number, exitProvider: string, candidates: LocationCandid
 }
 
 describe("resolveHop", () => {
-  it("ランダムは乱数に従って候補から 1 つ選ぶ", () => {
-    const first = resolveHop({ selection: "random", hopId: "test-hop", provider: "any", onFailure: "blockAll" }, ctx(() => 0, "protonvpn"));
-    const last = resolveHop({ selection: "random", hopId: "test-hop", provider: "any", onFailure: "blockAll" }, ctx(() => 0.999, "protonvpn"));
-    expect(first).toEqual({ ok: true, value: pool[0] });
+  it("ランダムは出口と同じ提供元の候補から、乱数に従って 1 つ選ぶ", () => {
+    const first = resolveHop({ selection: "random", hopId: "test-hop", provider: "exit", onFailure: "blockAll" }, ctx(() => 0, "protonvpn"));
+    const last = resolveHop({ selection: "random", hopId: "test-hop", provider: "exit", onFailure: "blockAll" }, ctx(() => 0.999, "protonvpn"));
+    expect(first).toEqual({ ok: true, value: pool[2] });
     expect(last).toEqual({ ok: true, value: pool[3] });
+  });
+
+  it("ランダムで提供元を明示すると、その提供元の候補だけから選ぶ", () => {
+    const result = resolveHop({ selection: "random", hopId: "test-hop", provider: "adguardvpn", onFailure: "blockAll" }, ctx(() => 0.999, "protonvpn"));
+    expect(result).toEqual({ ok: true, value: pool[1] });
   });
 
   it("プロバイダ選択で提供元が exit のときは、出口と同じ提供元の候補から規則で最小を選ぶ", () => {
@@ -64,7 +69,7 @@ describe("resolveHop", () => {
 
   it("候補が空なら no-candidate を返す", () => {
     const result = resolveHop(
-      { selection: "random", hopId: "test-hop", provider: "any", onFailure: "blockAll" },
+      { selection: "random", hopId: "test-hop", provider: "exit", onFailure: "blockAll" },
       ctx(() => 0, "protonvpn", []),
     );
     expect(result).toEqual({ ok: false, error: { kind: "no-candidate" } });
