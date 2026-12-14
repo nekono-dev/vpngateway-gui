@@ -131,7 +131,7 @@
   - _Boundary: GatewayController_
   - _Requirements: 6.1_
 
-- [ ] 2.12 遮断中であることを保存し、proxy の起動時と保護規則の動きを整える
+- [x] 2.12 遮断中であることを保存し、proxy の起動時と保護規則の動きを整える
   - 遮断を適用する前に、遮断中であることを proxy 専用の永続ボリュームに保存し、通すか設定に従う内容の適用に成功したら消す（決定 22）
   - 起動時と設定の反映時に保存があれば、API が経路の内容を送り直すまで、全体の Kill Switch の設定に関わらず遮断を保つ。proxy の再起動では経路表の規則を消さない
   - 起動時の保護規則（`vpngwgui_guard`）が、通す扱いで LAN の通信を止めず、proxy の停止時は止めることを確かめる
@@ -443,3 +443,5 @@
 - 2.10 の受け入れ済みの限界: ① 最後のレビュー（4 回目）は、codex が利用上限で使えず、会話の中で自分が行った（指摘 1〜4 の解消と、遮断の順序・冪等・未確認の扱いを読んで確認）。② 規則を優先度で全消去する `wipePriority` は、自分の優先度（200〜203）以外の優先度を許さない確認がない。表 200 を参照する別の持ち主の規則が、別の優先度にあって曖昧な削除になるときだけ起きる（通常は起きない）。2.11 のあとの整理か 5.x で、優先度の限定を足す。③ 実機の `ip rule del` の照合、`ip` の表記、sudo 配下のプロセスグループ、期限の数値は 5.x で確認する。④ 段コンテナ側の適用の記録はプロセス内だけで、再起動後は 1 回送り直す。⑤ `PUT /net/chain` の本文に上限のバイト数がない（共有部品）。⑥ API 側 `proxy-client.ts` の `applyStageRules` は旧形式のまま（API 側のタスクで直す）。
 - 2.11: 旧方式（出口専用の表、`exitGatewayState`、ホストの既定経路の書き換え、ホストのトンネル監視、`multihop-rules.ts`、`exit-runner-state.ts`、`connection-monitor.ts`、`e2e/multihop-lab`）を削除。`POST /net/connection-checks` は `gateway-channel/connection-check.ts` で `GatewayController.reapply()`（今の内容で nft を組み直す）にし、`checked` は再適用の成否（以前は nft 失敗でも true）。`tunnel-interface.ts` と `updateVpnInterface` は 3.10 まで残す（本番の呼び出し元は無い）。`stage-rules.ts` は新しい段コンテナの受け口が使うので残す（2.6 の注記の「2.11 で削除」は読み替え）。`api/src/multihop/connection-monitor.ts` は API 側で 3.8 の対象。
 - 2.11 の受け入れ済みの限界: ① ホストのトンネル監視を外したため、従来のホスト VPN 構成（出口の形を使わない透過ゲートウェイ＋Kill Switch）は VPN の状態の供給元が無く、3.x まで遮断のままになる（削除の指示どおり）。② 再適用の失敗の後に、先に始まった GatewayGuard の復旧処理があとから終わると、lease が再開しうる（`gateway-guard.ts` の既存の競合。2.12 の保護規則の整理で直す）。③ 撤去だけの再適用で nft の撤去が失敗しても成功扱いになる（既存の仕様。テーブル不在を正常とするため。2.12 で見直す）。④ codex の指摘 ②③ は 2.11 以前からの挙動で範囲外と判断し、会話内で自分が受け入れた。
+- 2.12: 遮断中の印は `proxy/src/network/blocked-marker.ts`（保存先 `PROXY_STATE_DIR`、既定 `/var/lib/vpngwgui-proxy`、Compose の名前付きボリューム `proxy-state` は proxy だけに見せる）。遮断を適用する前に印を保存し、開く側の nft が成功してから印を消して guard を再評価する（開く前に guard の BLOCK を確認する）。遮断の入口は `engageBlock`、開く入口は `openExit`、guard の nft 書き込みは `commitState` の 1 か所（世代・BLOCK の要求番号・保持中の BLOCK `heldBlock` を検査）。撤去は `add table` + `delete table` の原子的な形に変え、文言に依存しない。起動時に印があれば guard を BLOCK にする（`holdBlockedIfMarked`、`server.ts` に最小限の配線）。
+- 2.12 の受け入れ済みの限界（レビューは 10 往復で打ち切り、ユーザー許可で実装済み扱い）: ① `createChainGateway` は `server.ts` に未配線で、印の書き込み・消去は本番ではまだ動かない（試験のみ）。② 印を保存してから guard の BLOCK を確認するまでの短い窓は到達可能（以前から開いている状態）。③ 印の操作が期限切れで止まると、以後の印の操作は proxy の再起動まで失敗する（遮断側）。④ 結果不明（終了コード -1）の書き込みの後始末、BLOCK の再試行の頻度、回復通知の多重化（タイマー以外は in-flight 制限なし）は最小限の扱いで、細かな端の競合は未解消の可能性がある。⑤ 期限を使い切ると LAN 経路と段の規則が残りうる（guard の BLOCK とホストの遮断は確認、`blocked: false`、次の要求で整える）。⑥ 既存の名前付きボリュームの所有者は Dockerfile の chown では直らない。⑦ 実機の nft・Docker は未確認（5.x）。nft の不在の文言は検証サーバで採取して試験に使った。⑧ 保存先が書けない環境（ボリュームのない開発環境）では印が保存できず、遮断の適用は 409 になる。

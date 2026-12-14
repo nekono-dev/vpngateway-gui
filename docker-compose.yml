@@ -53,6 +53,8 @@ services:
       - ctl-socket:/var/run/vpngw-ctl
       - gateway-socket:/run/vpngw-gateway
       - /var/lib/vpngwgui-host-ctl:/var/run/vpngw-host-ctl:rw
+      # 遮断中の印（再起動の後も遮断を保つため）。proxy だけが書く。
+      - proxy-state:/var/lib/vpngwgui-proxy
     environment:
       CTL_SOCKET_DIR: /var/run/vpngw-ctl
       VENDORS_DIR: /etc/vpngwgui/vendors
@@ -69,3 +71,4 @@ volumes:
   gateway-socket: {}
   ctl-socket: {}
   slot-requests: {}
+  proxy-state: {}

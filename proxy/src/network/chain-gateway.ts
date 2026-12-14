@@ -7,6 +7,8 @@ import { HOST_EXIT_TABLE, HOST_RULE_PRIORITIES, MAX_STAGE_COUNT, buildHostRules,
 import type { StageClient, TimeBudget } from "./stage-client.js";
 import type { IpCommandResult, IpRunner } from "./policy-routing.js";
 import type { ExitMode } from "./ruleset.js";
+import type { BlockedMarkerStore } from "./blocked-marker.js";
+import { settleWithin } from "./settle-within.js";
 import type { StageStatus } from "../exec/stage-endpoints.js";
 import { STAGE_TERMINATE_GRACE_MS } from "../exec/stage-shared.js";
 
@@ -27,7 +29,8 @@ const QUEUE_MAX_PENDING = 5;
 // - commandMs: 1 回の外部操作（ip）の期限。期限を超えたら、ランナーが止めて消滅を確認してから返る。
 // - overrunMs: 期限のあとに、消滅の確認（SIGTERM の猶予と SIGKILL の猶予）で延びる最大時間（stage-shared の猶予 2 秒 × 2）。
 // - cleanupGraceMs: 失敗のあとの遮断と撤去に与える、別の猶予（要求の期限が尽きていても試せるように）。
-// 最悪: requestMs + overrunMs（最後の 1 件）+ cleanupGraceMs + overrunMs = 15 + 4 + 5 + 4 = 28 秒（API の待ち 30 秒以内）。
+// 最悪: requestMs + overrunMs（要求の期限の直前に始めた 1 件）+ cleanupGraceMs + overrunMs（遮断と撤去の絶対期限の直前に始めた 1 件）= 15 + 4 + 5 + 4 = 28 秒（API の待ち 30 秒以内）。
+// 遮断（保存・guard・nft）と LAN の撤去は、失敗のあとの同じ絶対期限（cleanupGraceMs）を共用する。猶予を段階ごとに足さない。
 export const CHAIN_TIMEOUTS = {
   requestMs: 15_000,
   commandMs: 5_000,
@@ -82,6 +85,10 @@ interface RequestCtx {
   deadlineAt: number;
   ipUnconfirmed: boolean;
   nftUnsettled: boolean;
+  // 開く・設定に従う形の nft（openExit）を通ったか。通らずに終わったときだけ、最後に印を消す。
+  opened: boolean;
+  // この要求で、遮断の入口（印の保存と guard の BLOCK の確認）を通ったか。開く側の nft の前提（P2）に使う。
+  blockConfirmed: boolean;
 }
 
 // 「blocked の適用が確認できた」という証拠。LAN の経路を書き換える関数は、この証拠を受け取ってから動く。
@@ -354,8 +361,24 @@ interface PlannedStage {
   previousVia: string | null;
 }
 
+// guard（GatewayGuard）への依存。holdBlockedIfMarked は印があるときに BLOCK を確認する。holdBlocked は印に関わらず BLOCK を確認する（保存できなかった遮断）。
+// reconcileBlockedMarker は印を消したあとに状態を決め直す。戻り値の false は、確認できなかったこと。
+export interface ChainGuard {
+  holdBlockedIfMarked(): Promise<boolean>;
+  holdBlocked(): Promise<boolean>;
+  reconcileBlockedMarker(): Promise<boolean>;
+  // 要求より前に発行された OFF/LEASE/再評価の書き込みを無効にする（期限切れの後始末・遮断の入口で使う）。
+  invalidatePendingWrites(): void;
+  // いま BLOCK を保持しているか（保持中の BLOCK が立ち、状態も BLOCK）。遮断の応答を返す直前に、先の確認を使い回さず読み直す。
+  holdsBlock(): boolean;
+}
+
 export interface ChainGatewayDependencies {
   stageClient: StageClient;
+  // 遮断中の印の保存先。blocked を適用する前に保存し、open・off の適用に成功したら消す（再起動後も遮断を保つため）。
+  blockedMarker: Pick<BlockedMarkerStore, "isBlocked" | "markBlocked" | "clear">;
+  // 印を消したときに、印が有ったなら guard を決め直す。
+  guard: ChainGuard;
   // 出口の nft の形を設定する（GatewayController.setExitBridge）。succeeded は反映の成否、applied は遮断などの規則が実際に入ったか。
   hostExit: {
     setExitBridge(exit: { mode: ExitMode; bridgeIface: string } | undefined): Promise<{ succeeded: boolean; applied: boolean }>;
@@ -629,20 +652,79 @@ export function createChainGateway(deps: ChainGatewayDependencies): ChainGateway
     recorded.set(planned.ref.deviceId, JSON.stringify(planned.rules));
   };
 
-  // 失敗の後の遮断と撤去。段の記録を捨て、nft の遮断を先に試し、その結果を待ってから LAN の撤去を試す（順序を保つ）。
-  // 未確認の後は撤去を起動しない。例外は投げず、必ず 409 を返す。blocked は、遮断と撤去の両方を確認できたときだけ真。
+  // 印の I/O は 1 つずつ直列に行う（期限切れの後の操作が、前の保存・消去を追い越さないように）。期限は呼び出し側が待つ時間で決め、操作そのものは止めない。
+  // 期限切れの消去は「結果不明」として失敗扱いにし、後続の保存は消去の後ろに並ぶ（消去が後から効いても、保存が最後になる）。
+  let markerTail: Promise<unknown> = Promise.resolve();
+  const markerOp = <T,>(operation: () => Promise<T>): Promise<T> => {
+    const result = markerTail.then(operation);
+    markerTail = result.catch(() => undefined);
+    return result;
+  };
+
+  // 印を保存する（期限つき）。期限切れ・失敗は、保存できなかったこととして false。
+  const trySaveMarker = (ms: number): Promise<boolean> =>
+    settleWithin(() => markerOp(() => deps.blockedMarker.markBlocked()).then(() => true), ms).then((ok) => ok === true);
+
+  // 閉じる（遮断）の唯一の入口: 要求より前の OFF/LEASE を無効にし、印を保存し、guard が BLOCK を確認してから、呼び出し側が nft を遮断にする（I2）。
+  // 印の保存・guard の確認のどちらかが失敗・期限切れなら段の失敗にし、nft の遮断へ進ませない。
+  const engageBlock = async (ctx: RequestCtx, budget: TimeBudget): Promise<void> => {
+    deps.guard.invalidatePendingWrites();
+    if (!(await trySaveMarker(budget.ms()))) throw step("marker_save_failed");
+    const held = await settleWithin(() => deps.guard.holdBlockedIfMarked(), budget.ms());
+    if (held !== true) throw step("guard_block_failed");
+    ctx.blockConfirmed = true;
+  };
+
+  // 印を消して guard を決め直す。開く nft の成功を確かめた後にだけ呼ぶ。消せない・決め直せない（失敗・例外・期限切れ）ときは段の失敗にする。
+  // 期限切れの再評価は、後から OFF/LEASE が成功しうるので、要求より前の書き込みを無効にする（P1 の取り消し）。
+  const releaseBlockedMarker = async (budget: TimeBudget): Promise<void> => {
+    const cleared = await settleWithin(() => markerOp(() => deps.blockedMarker.clear()).then(() => true), budget.ms());
+    if (cleared !== true) throw step("marker_clear_failed");
+    const reconciled = await settleWithin(() => deps.guard.reconcileBlockedMarker(), budget.ms());
+    if (reconciled !== true) {
+      deps.guard.invalidatePendingWrites();
+      throw step("guard_reconcile_failed");
+    }
+  };
+
+  // 開く・設定に従う形の nft の唯一の入口（P2）: 先頭で guard が BLOCK であることを前提にする（この要求で確認済みでなければ、先に遮断の入口を通す）。
+  // 次に nft を開き、成功を確かめてから印を消して guard を決め直す。開く前に印を消さない（開く nft の前後で落ちても、印が残るので再起動後も遮断が掛かる）。
+  const openExit = async (ctx: RequestCtx, mode: "open" | "off", bridge: string, budget: TimeBudget, needsExit: boolean): Promise<void> => {
+    ctx.opened = true;
+    if (!ctx.blockConfirmed) await engageBlock(ctx, budget);
+    if (needsExit) requireNft(ctx, await setExit(ctx, mode, bridge, budget.ms()));
+    await releaseBlockedMarker(budget);
+  };
+
+  // 印があるか（期限つき。読めない・期限切れは、あるものとして扱う）。
+  const markerPresent = async (budget: TimeBudget): Promise<boolean> => {
+    const read = await settleWithin(() => deps.blockedMarker.isBlocked(), budget.ms());
+    return read !== false;
+  };
+
+  // 失敗の後の遮断と撤去（P1 の取り消しを先に行う）。blocked は、応答を返す直前に guard が BLOCK を保持していることも確かめる（保存より先に確認された BLOCK の穴を塞ぐ）。遮断（印の保存・guard の BLOCK・nft の遮断）と LAN の撤去は、同じ絶対期限を使う。
+  // 遮断の 3 つは並行に始め、期限まで待つ（保存の完了を待ってから遮断を始めない）。LAN の撤去は、同じ期限の残りでだけ試す（期限を過ぎて追加の猶予を使わない）。
+  // 例外は投げず、必ず 409 を返す。blocked は、印の保存・guard の BLOCK・nft の遮断・LAN の撤去の全てを確認できたときだけ真。
   const failClosed = async (req: ChainApplyRequest, reason: string, ctx: RequestCtx): Promise<ChainApplyResult> => {
     try {
       for (const stage of req.stages) recorded.delete(stage.deviceId);
+      deps.guard.invalidatePendingWrites();
+      const end = Date.now() + cleanupGraceMs;
+      const remaining = (): number => Math.max(0, end - Date.now());
       const bridge = exitBridgeNameFor(req.length);
-      const nft = await setExit(ctx, "blocked", bridge, cleanupGraceMs);
+      const [saved, guardOutcome, nft] = await Promise.all([
+        trySaveMarker(remaining()),
+        settleWithin(() => deps.guard.holdBlocked(), remaining()),
+        setExit(ctx, "blocked", bridge, remaining()),
+      ]);
       let lanCleared = false;
       try {
-        lanCleared = await clearLanRoutes(ctx, deadlineBudget(Date.now() + cleanupGraceMs));
+        lanCleared = await clearLanRoutes(ctx, deadlineBudget(end));
       } catch {
         lanCleared = false;
       }
-      return { status: 409, body: { error: "chain_apply_failed", reason, blocked: nft.kind === "confirmed" && lanCleared } };
+      const blocked = saved && guardOutcome === true && nft.kind === "confirmed" && lanCleared && deps.guard.holdsBlock();
+      return { status: 409, body: { error: "chain_apply_failed", reason, blocked } };
     } catch {
       return { status: 409, body: { error: "chain_apply_failed", reason, blocked: false } };
     }
@@ -681,39 +763,51 @@ export function createChainGateway(deps: ChainGatewayDependencies): ChainGateway
       const hostChanged = host === undefined || !rulesMatch(host, expected) || !routesMatch(host, expected);
       const exitChanged = lastExit !== `open:${bridge}`;
       const changed = stagesChanged || hostChanged || exitChanged;
-      // 変更がないときは何もしない（冪等）。変更があるときは、まず nft で LAN を遮断する（経路が途中で開いたままにならないように）。
-      let proof: BlockedProof | undefined;
+      // 変更がないときは何もしない（冪等）。変更があるときは、遮断の入口を通してから nft を遮断にする（経路が途中で開いたままにならないように）。
       if (changed) {
+        await engageBlock(ctx, budget);
         requireNft(ctx, await setExit(ctx, "blocked", bridge, budget.ms()));
-        proof = { bridge };
       }
       for (const stage of planned) await applyStage(stage, budget);
       if (hostChanged) {
-        if (proof === undefined) throw step("stage_state_invalid");
-        await applyLanRoutes(ctx, want, budget, proof);
+        if (!changed) throw step("stage_state_invalid");
+        await applyLanRoutes(ctx, want, budget, { bridge });
       }
-      // 全段とホストの経路が揃ってから、最後に開く。開く前と、成功を返す前に、期限を確認する。
-      if (changed) requireNft(ctx, await setExit(ctx, "open", bridge, budget.ms()));
+      // 全段とホストの経路が揃ってから、最後に開く（印の消去と guard の再評価のあとにだけ）。
+      if (changed) await openExit(ctx, "open", bridge, budget, true);
       budget.ms();
-    } else {
-      // 外すとき: 形が揃っていれば何もしない。撤去が要るときは、nft を遮断にしてから LAN の経路と段の規則を外す。
-      // off は、そのあと設定に従う形へ戻す（撤去の間は転送を再開しない）。撤去が要らず形だけが違うときは、最終の形だけを設定する。
-      const target = req.traffic;
+    } else if (req.traffic === "blocked") {
+      // 切断中・切断後の遮断: 遮断の入口を通してから、nft を遮断にし、撤去が要るときは LAN の経路と段の規則を外す。
+      await engageBlock(ctx, budget);
       const host = await readHost(ctx, budget);
       const stagesNeed = planned.some((stage) => !stageSynced(stage));
       const needsTeardown = host === undefined ? true : hostPresent(host) || stagesNeed;
-      const needsExit = lastExit !== `${target}:${bridge}`;
       if (!needsTeardown) {
-        if (needsExit) requireNft(ctx, await setExit(ctx, target, bridge, budget.ms()));
-        budget.ms();
+        if (lastExit !== `blocked:${bridge}`) requireNft(ctx, await setExit(ctx, "blocked", bridge, budget.ms()));
       } else {
         requireNft(ctx, await setExit(ctx, "blocked", bridge, budget.ms()));
         if (!(await clearLanRoutes(ctx, budget))) throw step("host_route_remove_failed");
         for (const stage of planned) await applyStage(stage, budget);
-        if (target === "off") requireNft(ctx, await setExit(ctx, "off", bridge, budget.ms()));
-        budget.ms();
       }
+      budget.ms();
+    } else {
+      // 通すの解除（設定に従う）: 撤去が要るときは、遮断の入口を通して nft を遮断にし、LAN の経路と段の規則を外してから、設定に従う形へ戻す。
+      const host = await readHost(ctx, budget);
+      const stagesNeed = planned.some((stage) => !stageSynced(stage));
+      const needsTeardown = host === undefined ? true : hostPresent(host) || stagesNeed;
+      if (!needsTeardown) {
+        await openExit(ctx, "off", bridge, budget, lastExit !== `off:${bridge}`);
+      } else {
+        await engageBlock(ctx, budget);
+        requireNft(ctx, await setExit(ctx, "blocked", bridge, budget.ms()));
+        if (!(await clearLanRoutes(ctx, budget))) throw step("host_route_remove_failed");
+        for (const stage of planned) await applyStage(stage, budget);
+        await openExit(ctx, "off", bridge, budget, true);
+      }
+      budget.ms();
     }
+    // 開く操作を経ずに終わり（変更なしの通す）、印が残っていれば、消して guard を決め直す。印が無ければ何もしない。
+    if (req.traffic !== "blocked" && !ctx.opened && (await markerPresent(budget))) await releaseBlockedMarker(budget);
     return {
       status: 200,
       body: {
@@ -725,7 +819,7 @@ export function createChainGateway(deps: ChainGatewayDependencies): ChainGateway
 
   // 1 件の処理は、例外を含めて必ず結果を返す（次の要求の待ちを止めないため）。要求全体の期限を、この処理の開始から数える。
   const execute = async (req: ChainApplyRequest): Promise<ChainApplyResult> => {
-    const ctx: RequestCtx = { deadlineAt: Date.now() + requestTimeoutMs, ipUnconfirmed: false, nftUnsettled: false };
+    const ctx: RequestCtx = { deadlineAt: Date.now() + requestTimeoutMs, ipUnconfirmed: false, nftUnsettled: false, opened: false, blockConfirmed: false };
     try {
       return await run(req, ctx, deadlineBudget(ctx.deadlineAt));
     } catch (error) {

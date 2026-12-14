@@ -5,8 +5,8 @@ import { describe, expect, it } from "vitest";
 import { buildGatewayRuleset, buildTeardownScript, GATEWAY_TABLE_NAME } from "./ruleset.js";
 
 describe("buildTeardownScript", () => {
-  it("専用テーブルの削除コマンドを生成する", () => {
-    expect(buildTeardownScript()).toBe(`delete table inet ${GATEWAY_TABLE_NAME}\n`);
+  it("専用テーブルを作ってから消す命令を生成する（テーブルが無くても失敗しない）", () => {
+    expect(buildTeardownScript()).toBe(`add table inet ${GATEWAY_TABLE_NAME}\ndelete table inet ${GATEWAY_TABLE_NAME}\n`);
   });
 });
 

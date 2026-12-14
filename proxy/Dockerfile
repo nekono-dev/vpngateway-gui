@@ -50,6 +50,8 @@ COPY --from=proxy-build /src/bin/3proxy /usr/local/bin/3proxy
 # capabilityに含まれる）だけをファイルcapabilityで付与する。
 RUN setcap cap_net_bind_service=+ep /usr/local/bin/node
 RUN mkdir -p /var/run/vpngw-ctl && chown vpngwgui:vpngwgui /var/run/vpngw-ctl
+# 遮断中の印を置く永続ボリュームの保存先。名前付き volume は初回に、この所有者（vpngwgui）を引き継ぐ。
+RUN mkdir -p /var/lib/vpngwgui-proxy && chown vpngwgui:vpngwgui /var/lib/vpngwgui-proxy && chmod 0700 /var/lib/vpngwgui-proxy
 ENV CTL_SOCKET_PATH=/var/run/vpngw-ctl/net.sock
 ENV HOME=/home/vpngwgui
 COPY compose/gateway-entrypoint.sh /usr/local/bin/gateway-entrypoint.sh

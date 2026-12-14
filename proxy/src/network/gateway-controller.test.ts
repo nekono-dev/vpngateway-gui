@@ -3,7 +3,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { GatewayController } from "./gateway-controller.js";
-import { GATEWAY_TABLE_NAME } from "./ruleset.js";
+import { buildTeardownScript, GATEWAY_TABLE_NAME } from "./ruleset.js";
 import type { NftResult } from "./nft-client.js";
 
 function makeRecordingRunNft() {
@@ -77,7 +77,7 @@ describe("GatewayController", () => {
     expect(outcome.applied).toBe(false);
     expect(outcome.apply).toBeUndefined();
     expect(scripts).toHaveLength(1);
-    expect(scripts[0]).toBe(`delete table inet ${GATEWAY_TABLE_NAME}\n`);
+    expect(scripts[0]).toBe(buildTeardownScript());
   });
 
   it("lanIface未設定の場合、transparentGatewayEnabled=trueでも撤去のみで終える", async () => {
@@ -263,7 +263,7 @@ describe("GatewayController: ドメイン迂回・DNSリダイレクト", () => 
   it("迂回もDNSリダイレクトも透過ゲートウェイも無効なら、テーブルを撤去しポリシールーティングも外す", async () => {
     const { controller, scripts, policyCalls } = setup();
     await controller.applySettings({ transparentGatewayEnabled: false, killSwitch: true, dns: { bypassEnabled: false } });
-    expect(scripts).toEqual(["delete table inet vpngwgui\n"]);
+    expect(scripts).toEqual([buildTeardownScript()]);
     expect(policyCalls).toEqual([false]);
   });
 
@@ -313,5 +313,154 @@ describe("GatewayController: ドメイン迂回・DNSリダイレクト", () => 
     await controller.reapply();
     expect(policyCalls).toEqual([true, true]);
     expect(events.some((event) => event.event === "bypass_routing_error")).toBe(true);
+  });
+});
+
+describe("GatewayController の撤去のみの再適用（nft の撤去の結果）", () => {
+  // 透過ゲートウェイも迂回も DNS リダイレクトも無い設定は、撤去のみの分岐に入る。
+  const offSettings = { transparentGatewayEnabled: false, killSwitch: false } as const;
+
+  // 撤去は add と delete を 1 つの命令にした原子的な形（テーブルが無くても delete の失敗にならない）。
+  it("撤去の命令は、テーブルを作ってから消す形（テーブルが無くても失敗しない）", async () => {
+    const scripts: string[] = [];
+    const runNft = async (script: string): Promise<NftResult> => {
+      scripts.push(script);
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+    const controller = new GatewayController("eth0", "eth0", runNft);
+
+    await controller.applySettings(offSettings);
+
+    expect(scripts).toEqual(["add table inet vpngwgui\ndelete table inet vpngwgui\n"]);
+  });
+
+  // 実物（検証サーバの nft の出力）: テーブルが無いときに delete だけを流すと、位置情報付きの失敗になる。
+  const REAL_ABSENT = "/dev/stdin:1:19-35: Error: Could not process rule: No such file or directory\ndelete table inet vpngwgui\n                  ^^^^^^^^^^^^^^^^^\n";
+
+  it("実物の文言（位置情報・Could not process rule 付き）の対象テーブルの不在は、撤去の成功として扱う", async () => {
+    const runNft = async (): Promise<NftResult> => ({ exitCode: 1, stdout: "", stderr: REAL_ABSENT });
+    const controller = new GatewayController("eth0", "eth0", runNft);
+
+    const outcome = await controller.applySettings(offSettings);
+
+    expect(outcome.succeeded).toBe(true);
+  });
+
+  it("テーブルが無い（No such file or directory）ときの撤去は正常として成功にする", async () => {
+    const reconciled: Array<{ ok: boolean; error?: string }> = [];
+    // nft が対象のテーブルの不在を報告するときの形（エラーの行と、失敗した命令の行）。
+    const runNft = async (): Promise<NftResult> => ({ exitCode: 1, stdout: "", stderr: "Error: No such file or directory\ndelete table inet vpngwgui\n^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n" });
+    const controller = new GatewayController("eth0", "eth0", runNft, { onReconcileResult: (result) => reconciled.push(result) });
+
+    const outcome = await controller.applySettings(offSettings);
+
+    expect(outcome.succeeded).toBe(true);
+    expect(reconciled).toEqual([{ ok: true }]);
+  });
+
+  it("撤去が成功（終了コード 0・標準エラーなし）なら成功として返す", async () => {
+    const runNft = async (): Promise<NftResult> => ({ exitCode: 0, stdout: "", stderr: "" });
+    const controller = new GatewayController("eth0", "eth0", runNft);
+
+    const outcome = await controller.applySettings(offSettings);
+
+    expect(outcome.succeeded).toBe(true);
+  });
+
+  it("テーブルがあるのに撤去が失敗したら（権限などの理由）、失敗として返し、失敗を通知する", async () => {
+    const reconciled: Array<{ ok: boolean; error?: string }> = [];
+    const runNft = async (): Promise<NftResult> => ({ exitCode: 1, stdout: "", stderr: "Error: Could not process rule: Operation not permitted" });
+    const controller = new GatewayController("eth0", "eth0", runNft, { onReconcileResult: (result) => reconciled.push(result) });
+
+    const outcome = await controller.applySettings(offSettings);
+
+    expect(outcome.succeeded).toBe(false);
+    expect(outcome.applied).toBe(false);
+    expect(reconciled).toEqual([{ ok: false }]);
+  });
+
+  it("撤去が失敗したあとの同じ設定の再通知は前回の成功扱いにせず、nft を再試行する", async () => {
+    const scripts: string[] = [];
+    const results: NftResult[] = [
+      { exitCode: 1, stdout: "", stderr: "Error: Could not process rule: Operation not permitted" },
+      { exitCode: 0, stdout: "", stderr: "" },
+    ];
+    const runNft = async (script: string): Promise<NftResult> => {
+      scripts.push(script);
+      return results.shift() ?? { exitCode: 0, stdout: "", stderr: "" };
+    };
+    const controller = new GatewayController("eth0", "eth0", runNft);
+
+    await controller.applySettings(offSettings);
+    const second = await controller.applySettings(offSettings);
+
+    expect(scripts).toHaveLength(2);
+    expect(second.succeeded).toBe(true);
+    expect(second.reconciled).toBe(true);
+  });
+
+  it.each([
+    ["別の理由の No such file or directory（sudo の失敗など）", "sudo: nft: No such file or directory"],
+    ["別の表の不在（対象の表ではない）", "Error: No such file or directory\ndelete table inet other\n^^^^^^^^^^^^^^^^^^^^^^^^\n"],
+    ["テーブル名を含まない不在の表示", "Error: No such file or directory\n"],
+    ["権限の失敗（Operation not permitted）", "Error: Could not process rule: Operation not permitted"],
+    ["実物の形だが、対象が類似名の別テーブル（vpngwgui_guard）", "/dev/stdin:1:1-36: Error: Could not process rule: No such file or directory\ndelete table inet vpngwgui_guard\n^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"],
+  ])("対象テーブルの不在でない %s は、失敗として返す", async (_label, stderr) => {
+    const runNft = async (): Promise<NftResult> => ({ exitCode: 1, stdout: "", stderr });
+    const controller = new GatewayController("eth0", "eth0", runNft);
+
+    const outcome = await controller.applySettings(offSettings);
+
+    expect(outcome.succeeded).toBe(false);
+  });
+
+  it("nft の実行ファイルや sudo が見つからない（起動に失敗）は、失敗として返す", async () => {
+    const runNft = async (): Promise<NftResult> => ({ exitCode: -1, stdout: "", stderr: "spawn sudo ENOENT" });
+    const controller = new GatewayController("eth0", "eth0", runNft);
+
+    const outcome = await controller.applySettings(offSettings);
+
+    expect(outcome.succeeded).toBe(false);
+  });
+
+  // 標準入力から読んだ命令の診断は、位置情報の接頭辞を持つ（/dev/stdin:行:列-列: ...）。
+  const positioned = "/dev/stdin:1:1-29: Error: No such file or directory\ndelete table inet vpngwgui\n^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n";
+
+  it("位置情報付きの対象テーブルの不在は、撤去も同じ設定の再送も成功にする", async () => {
+    const scripts: string[] = [];
+    const runNft = async (script: string): Promise<NftResult> => {
+      scripts.push(script);
+      return { exitCode: 1, stdout: "", stderr: positioned };
+    };
+    const controller = new GatewayController("eth0", "eth0", runNft);
+
+    const first = await controller.applySettings(offSettings);
+    const second = await controller.applySettings(offSettings);
+
+    expect(first.succeeded).toBe(true);
+    expect(second.succeeded).toBe(true);
+    expect(scripts).toEqual(["add table inet vpngwgui\ndelete table inet vpngwgui\n"]);
+  });
+
+  it("類似名の別テーブル（vpngwgui_guard）の不在は、対象の不在として扱わず失敗にする（文言が位置情報付きでも）", async () => {
+    const runNft = async (): Promise<NftResult> => ({
+      exitCode: 1,
+      stdout: "",
+      stderr: "/dev/stdin:1:1-36: Error: No such file or directory\ndelete table inet vpngwgui_guard\n^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n",
+    });
+    const controller = new GatewayController("eth0", "eth0", runNft);
+
+    const outcome = await controller.applySettings(offSettings);
+
+    expect(outcome.succeeded).toBe(false);
+  });
+
+  it("起動失敗（終了コード -1）は、文言が対象テーブルの不在に見えても失敗にする", async () => {
+    const runNft = async (): Promise<NftResult> => ({ exitCode: -1, stdout: "", stderr: positioned });
+    const controller = new GatewayController("eth0", "eth0", runNft);
+
+    const outcome = await controller.applySettings(offSettings);
+
+    expect(outcome.succeeded).toBe(false);
   });
 });

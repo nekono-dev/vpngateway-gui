@@ -89,7 +89,8 @@ describe("handleConnectionCheck（今の内容の再適用）", () => {
     await handleConnectionCheck(controller, failed.res, audit);
     expect(JSON.parse(failed.state.body ?? "{}")).toEqual({ checked: false });
     expect(controller.getStatus().state).toBe("error");
-    expect(guard.getStatus()).toMatchObject({ state: "LEASE", healthy: false, leaseValid: true });
+    // 健康でない間は lease を有効と見せない（healthy=false かつ leaseValid=true を作らない）。
+    expect(guard.getStatus()).toMatchObject({ state: "LEASE", healthy: false, leaseValid: false });
 
     await vi.advanceTimersByTimeAsync(4000);
     expect(guardBatches).toHaveLength(1);

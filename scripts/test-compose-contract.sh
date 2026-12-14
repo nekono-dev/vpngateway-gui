@@ -27,6 +27,12 @@ for dockerfile in vendors/adguardvpn/Dockerfile vendors/protonvpn/Dockerfile; do
   fi
 done
 
+# proxy の永続ボリュームの保存先（遮断中の印）は、proxy のユーザー（vpngwgui）が書ける所有者で作る。名前付き volume は初回に image の所有者を引き継ぐ。
+grep -Fq 'RUN mkdir -p /var/lib/vpngwgui-proxy && chown vpngwgui:vpngwgui /var/lib/vpngwgui-proxy' proxy/Dockerfile || {
+  printf '%s\n' 'proxy/Dockerfile must create /var/lib/vpngwgui-proxy owned by vpngwgui' >&2
+  exit 1
+}
+
 # runner の固定アドレスと profile の宣言を照合し、Docker socket を使わない出口情報契約を確認する。
 for vendor in adguardvpn protonvpn; do
   docker compose -p vpngwgui -f docker-compose.yml -f "vendors/$vendor/compose.yml" config --format json |
@@ -105,9 +111,14 @@ for fragment in '' vendors/protonvpn/compose.yml vendors/adguardvpn/compose.yml 
     if (!hostCtlMount || hostCtlMount.type !== "bind" || hostCtlMount.source !== "/var/lib/vpngwgui-host-ctl" || hostCtlMount.read_only) {
       throw new Error("proxy must read-write bind mount /var/lib/vpngwgui-host-ctl to /var/run/vpngw-host-ctl");
     }
+    const stateMount = services.proxy.volumes.find((mount) => mount.target === "/var/lib/vpngwgui-proxy");
+    if (!stateMount || stateMount.type !== "volume" || stateMount.source !== "proxy-state" || stateMount.read_only) {
+      throw new Error("proxy must read-write mount the proxy-state volume to /var/lib/vpngwgui-proxy");
+    }
+    if (config.volumes?.["proxy-state"]?.name !== "vpngwgui_proxy-state") throw new Error("proxy-state volume is not project-stable");
     for (const serviceName of ["api", "web"]) {
-      if ((services[serviceName].volumes ?? []).some((mount) => mount.target === "/var/run/vpngw-host-ctl" || mount.source === "/var/lib/vpngwgui-host-ctl")) {
-        throw new Error(`${serviceName} must not mount host reboot control directory`);
+      if ((services[serviceName].volumes ?? []).some((mount) => mount.target === "/var/run/vpngw-host-ctl" || mount.source === "/var/lib/vpngwgui-host-ctl" || mount.source === "proxy-state")) {
+        throw new Error(`${serviceName} must not mount host reboot control directory or the proxy state volume`);
       }
     }
     if (!config.networks?.["app-net"]) throw new Error("app-net missing");

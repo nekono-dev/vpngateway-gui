@@ -70,6 +70,19 @@ export interface GatewayStatus {
 
 const DEFAULT_SETTINGS: GatewaySettings = { transparentGatewayEnabled: false, killSwitch: true };
 
+/**
+ * 目的: nft の撤去の失敗が「対象のテーブル（vpngwgui）の不在」だけかを判定する（補助。撤去の命令は add + delete の原子的な形のため、通常は使わない）。
+ * 入力: stderr（nft の標準エラー）。標準入力から読んだ命令の診断は `/dev/stdin:行:列-列: Error: Could not process rule: No such file or directory` の形を取りうる。
+ * 出力: 「Error: （Could not process rule: の有無は問わず）No such file or directory」の行の直後の行が、対象テーブルの削除命令（行全体の一致）なら true。
+ * 失敗時の方針: 類似名の別テーブル（vpngwgui_guard など）・別の表・文言が違う失敗（sudo の失敗・権限の失敗を含む）は false（失敗として扱う）。
+ */
+const ABSENT_ERROR_PATTERN = /Error:\s+(?:Could not process rule:\s+)?No such file or directory\s*$/;
+function isTargetTableAbsent(stderr: string): boolean {
+  const target = `delete table inet ${GATEWAY_TABLE_NAME}`;
+  const lines = stderr.split("\n");
+  return lines.some((line, index) => ABSENT_ERROR_PATTERN.test(line) && lines[index + 1]?.trim() === target);
+}
+
 // 設定の動作検証が参照する、ゲートウェイの現在の状態（インターフェース・設定）。
 export interface GatewayVerificationState {
   lanIface: string | undefined;
@@ -298,12 +311,15 @@ export class GatewayController {
     if (this.lanIface === undefined || (!transparentEffective && !bypassEnabled && dns?.redirect === undefined)) {
       // 透過ゲートウェイ・ドメイン迂回・DNSリダイレクトのいずれも不要、またはインストールスクリプト未実行等で
       // LAN側インターフェースが不明な場合は、安全に構成できない（誤ったインターフェースでの転送を避ける）ため
-      // 撤去のみで終える。テーブルが存在しない場合nftはエラー終了しうるが、撤去が目的のため結果は無視する。
+      // 撤去のみで終える。テーブルが存在しない（既に撤去済み）のは正常（撤去の命令は add + delete のため失敗しない）。それ以外の nft の失敗は撤去の失敗として返す
+      // （規則が残っている可能性があるため、成功扱いにしない）。経路の後始末は、撤去の結果にかかわらず行う。
       const teardown = await this.runNft(buildTeardownScript());
       this.bypassSet.clear();
       await this.syncPolicyRouting(false);
-      this.lastReconcileSucceeded = true;
-      return { succeeded: true, applied: false, vpnIface: this.vpnIface, reconciled: true, teardown, apply: undefined };
+      // 起動に失敗した（終了コード -1）場合は、文言に関わらず失敗とする。
+      const torndown = teardown.exitCode === 0 || (teardown.exitCode !== -1 && isTargetTableAbsent(teardown.stderr));
+      this.lastReconcileSucceeded = torndown;
+      return { succeeded: torndown, applied: false, vpnIface: this.vpnIface, reconciled: true, teardown, apply: undefined };
     }
     if (!bypassEnabled) this.bypassSet.clear();
 

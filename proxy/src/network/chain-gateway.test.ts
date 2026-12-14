@@ -2,7 +2,22 @@
 // 外部コマンド（ip・nft）と段コンテナの応答（UDS の先）だけを偽にする。期待する網の割り振りは設計（段数ごとの網のつなぎ方）から手で書く。
 
 import { describe, expect, it } from "vitest";
-import { CHAIN_TIMEOUTS, createChainGateway, exitBridgeNameFor, parseChainApplyRequest } from "./chain-gateway.js";
+import { CHAIN_TIMEOUTS, createChainGateway, exitBridgeNameFor, parseChainApplyRequest, type ChainApplyResult } from "./chain-gateway.js";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach } from "vitest";
+import { BLOCKED_MARKER_FILE_NAME, createBlockedMarkerStore, type BlockedMarkerStore } from "./blocked-marker.js";
+
+const chainWorkRoot = fileURLToPath(new URL("../../../.cc-sdd-bootstrap/tmp/", import.meta.url));
+let chainBase: string;
+beforeEach(() => {
+  mkdirSync(chainWorkRoot, { recursive: true });
+  chainBase = mkdtempSync(join(chainWorkRoot, "chain-marker-"));
+});
+afterEach(() => {
+  rmSync(chainBase, { recursive: true, force: true });
+});
 import { createStageClient, type StageTransport } from "./stage-client.js";
 import { GatewayController } from "./gateway-controller.js";
 import type { ExitBridgeInput } from "./ruleset.js";
@@ -270,6 +285,14 @@ function delayOrTimeout(delayMs: number, timeoutMs: number): Promise<void> {
 }
 
 interface HarnessOptions {
+  // 遮断中の印（保存先の偽物）。初期値と、保存・消去の失敗を切り替える。
+  marker?: { blocked?: boolean; saveFails?: boolean; clearFails?: boolean };
+  // 実際の印の保存先を使う（偽物の代わり）。操作ログには、同じく保存と消去を記録する。
+  markerStore?: BlockedMarkerStore;
+  // nft の操作の瞬間に呼ぶ（操作の時点の観測に使う）。
+  onNft?: (mode: string) => void;
+  // 印を消したあとの guard の再評価の成否（省略時は成功）。
+  guardReconcileOk?: boolean;
   bridgeAddresses?: Record<string, string>;
   // "unset" は、ゲートウェイ（nft の組み立て）の LAN を未設定にする（インストールスクリプト未実行の環境）。
   controllerLan?: "unset";
@@ -280,25 +303,70 @@ interface HarnessOptions {
   delayIgnoresTimeout?: boolean;
   // n 回目の nft の適用（1 始まり）の遅延（ミリ秒）。0 なら即座に反映する。
   nftDelay?: (index: number, script: string) => number;
-  // ゲートウェイの設定（透過ゲートウェイの有効・Kill Switch）。
+  // ゲートウェイの設定（透過ゲートウェイの有効・Kill Switch）。印が無いときの guard の再評価の結果に使う。
   settings?: { transparentGatewayEnabled: boolean; killSwitch: boolean };
-  // 段の適用の時点で、LAN の経路の設定を変える（試験の補助）。
+}
+
+// 試験の途中で注入する障害（既定は全て成功）。試験は、準備の操作の後に値を変えてよい。
+interface Faults {
+  guardBlockFails: boolean;
+  // guard の BLOCK を、応答しないまま待たせる（期限との競合を模擬する）。
+  guardBlockHangs: boolean;
+  guardReconcileOk: boolean;
+  guardReconcileThrows: boolean;
+  // モード（"blocked"・"open"・"off"・"none"）と、そのモードの n 回目（rearm の後から 1 始まり）の nft が失敗するか。
+  nftFail: ((mode: string, nth: number) => boolean) | undefined;
+  // 同じく、nft の応答の遅延（ミリ秒）。遅い nft は、後続の nft と同じ列に並ぶ（本番の直列化と同じ）。
+  nftDelayFor: ((mode: string, nth: number) => number) | undefined;
+  // 印の保存・消去・読み取りが、応答しないまま待つ（I/O の期限との競合を模擬する）。
+  markerSaveHangs: boolean;
+  markerClearHangs: boolean;
+  markerReadHangs: boolean;
+  // 印の読み取りを、次の 1 回だけ失敗させる（読み取りの失敗を模擬する）。
+  markerReadFailsOnce: boolean;
+  // guard の再評価を、この時間の後に返す（期限切れの後に遅れて成功する書き込みを模擬する）。
+  guardReconcileDelayMs: number;
+  // 印の保存を、この時間の後に完了させる（保存が遅い間の割り込みを模擬する）。
+  markerSaveDelayMs: number;
+  // 応答の直前の保持の確認を、偽にする（保持が下りていた場合を模擬する）。
+  holdsBlockFalse: boolean;
+  // 再評価が、OFF を書いたあとに false を返す（BLOCK の再適用が失敗した割り込みの模擬。保持は下りた状態で残る）。
+  reconcileLeavesOff: boolean;
 }
 
 interface Harness {
-  gateway: ReturnType<typeof createChainGateway>;
+  gateway: { apply(value: unknown): Promise<ChainApplyResult> };
   controller: GatewayController;
   events: string[];
+  // 操作の名前（印・guard・nft の結果の列。テストの順序の検査に使う。テストが空にすることがある）。
+  order: string[];
+  // 監視用の操作ログ（発行・成功・失敗を別々に記録する。テストが消すことはない）。
+  trace: string[];
+  marker: { blocked: boolean; saveFails: boolean; clearFails: boolean };
   stages: FakeStage[];
   host: FakeHost;
   scripts: string[];
   timeouts: number[];
+  faults: Faults;
+  initialMarked: boolean;
+  // 応答と、その応答を返した時点の監視ログの長さ（その時点の状態を検査するため）。
+  results: Array<{ result: ChainApplyResult; at: number }>;
+  // 準備の操作の後に呼ぶ。nft のモードごとの回数を 0 に戻し、障害の n 回目を準備の後から数えさせる。
+  rearm(): void;
   setNftFailing(failing: boolean): void;
 }
+
+// 試験の後始末の検査（T0）に使う、作った試験環境の一覧。afterEach で、全ての操作ログを検査する。
+const monitored: Harness[] = [];
+
+// 決して応答しない約束（停止・未解決の I/O を模擬する）。
+const never = <T,>(): Promise<T> => new Promise<T>(() => undefined);
 
 // 本番の組み立て（GatewayController・段コンテナのクライアント・ChainGateway）に、偽のコマンドと偽の段コンテナを差し込む。
 function harness(specs: StageSpec[], options: HarnessOptions = {}): Harness {
   const events: string[] = [];
+  const order: string[] = [];
+  const trace: string[] = [];
   const scripts: string[] = [];
   const timeouts: number[] = [];
   let nftFailing = false;
@@ -318,6 +386,22 @@ function harness(specs: StageSpec[], options: HarnessOptions = {}): Harness {
     }
     return stage.handle(method, path, body);
   };
+  const faults: Faults = {
+    guardBlockFails: false,
+    guardBlockHangs: false,
+    guardReconcileOk: options.guardReconcileOk ?? true,
+    guardReconcileThrows: false,
+    nftFail: undefined,
+    nftDelayFor: undefined,
+    markerSaveHangs: false,
+    markerClearHangs: false,
+    markerReadHangs: false,
+    markerReadFailsOnce: false,
+    guardReconcileDelayMs: 0,
+    markerSaveDelayMs: 0,
+    holdsBlockFalse: false,
+    reconcileLeavesOff: false,
+  };
   let nftCalls = 0;
   const controller = new GatewayController(options.controllerLan === "unset" ? undefined : LAN, LAN, async (script): Promise<NftResult> => {
     nftCalls += 1;
@@ -326,11 +410,150 @@ function harness(specs: StageSpec[], options: HarnessOptions = {}): Harness {
     if (delay > 0) await sleep(delay);
     return nftFailing ? { exitCode: 1, stdout: "", stderr: "nft failed" } : { exitCode: 0, stdout: "", stderr: "" };
   });
-  // nft の操作（モード）を観測するため、本番の setExitBridge を包んで記録する。
+  // 操作の種類ごとの回数（障害の注入と遅延は、モードの n 回目で切り替える）。
+  const modeCount = new Map<string, number>();
+  // nft の直列の列（本番の GatewayController と同じく、遅い操作は後続を待たせる）。
+  let nftQueue: Promise<unknown> = Promise.resolve();
+  // nft の操作（モード）を観測するため、本番の setExitBridge を包んで記録する。失敗・遅延の注入もここで行う。
+  // "none" は出口の指定を外す操作（設定に従う形）。監視ログでは off と書く。
   const hostExit = {
-    setExitBridge: (exit?: ExitBridgeInput) => {
-      events.push(`nft:${exit?.mode ?? "none"}`);
-      return controller.setExitBridge(exit);
+    setExitBridge: (exit?: ExitBridgeInput): Promise<{ succeeded: boolean; applied: boolean }> => {
+      const mode = exit?.mode ?? "none";
+      const traceMode = mode === "none" ? "off" : mode;
+      const nth = (modeCount.get(mode) ?? 0) + 1;
+      modeCount.set(mode, nth);
+      events.push(`nft:${mode}`);
+      order.push(`nft:${mode}`);
+      trace.push(`issue:nft:${traceMode}`);
+      options.onNft?.(mode);
+      const settle = (outcome: { succeeded: boolean; applied: boolean }) => {
+        const ok = outcome.succeeded && (mode === "none" || outcome.applied);
+        trace.push(ok ? `ok:nft:${traceMode}` : `fail:nft:${traceMode}`);
+        return outcome;
+      };
+      if (faults.nftFail?.(mode, nth) === true) return Promise.resolve(settle({ succeeded: false, applied: false }));
+      const delay = faults.nftDelayFor?.(mode, nth) ?? 0;
+      const run = async () => {
+        if (delay > 0) await sleep(delay);
+        return controller.setExitBridge(exit);
+      };
+      const result = nftQueue.then(run, run);
+      nftQueue = result.catch(() => undefined);
+      return result.then(settle);
+    },
+  };
+  // 印の保存先（偽物か実物）。発行・成功・失敗を監視ログに記録する。
+  const marker = { blocked: options.marker?.blocked ?? false, saveFails: options.marker?.saveFails ?? false, clearFails: options.marker?.clearFails ?? false };
+  const initialMarked = marker.blocked;
+  const fakeStore: BlockedMarkerStore = {
+    isBlocked: async () => marker.blocked,
+    markBlocked: async () => {
+      marker.blocked = true;
+    },
+    clear: async () => {
+      marker.blocked = false;
+    },
+  };
+  const store = options.markerStore ?? fakeStore;
+  const blockedMarker: BlockedMarkerStore = {
+    isBlocked: async () => {
+      if (faults.markerReadHangs) return never<boolean>();
+      if (faults.markerReadFailsOnce) {
+        faults.markerReadFailsOnce = false;
+        throw new Error("marker read failed");
+      }
+      return store.isBlocked();
+    },
+    markBlocked: async () => {
+      order.push("marker:save");
+      trace.push("issue:marker:save");
+      if (faults.markerSaveHangs) return never<void>();
+      try {
+        if (marker.saveFails) throw new Error("save failed");
+        if (faults.markerSaveDelayMs > 0) await sleep(faults.markerSaveDelayMs);
+        await store.markBlocked();
+      } catch (error) {
+        trace.push("fail:marker:save");
+        throw error;
+      }
+      trace.push("ok:marker:save");
+    },
+    clear: async () => {
+      order.push("marker:clear");
+      trace.push("issue:marker:clear");
+      if (faults.markerClearHangs) return never<void>();
+      try {
+        if (marker.clearFails) throw new Error("clear failed");
+        await store.clear();
+      } catch (error) {
+        trace.push("fail:marker:clear");
+        throw error;
+      }
+      trace.push("ok:marker:clear");
+    },
+  };
+  // guard の偽物。BLOCK の確認（発行と結果）と、印の消去後の再評価を記録する。
+  let guardEpoch = 0;
+  let guardHeld = false;
+  const guardBlock = async (kind: "hold" | "force"): Promise<boolean> => {
+    guardEpoch += 1;
+    trace.push(`issue:guard:${kind}`);
+    if (faults.guardBlockHangs) return never<boolean>();
+    if (faults.guardBlockFails) {
+      trace.push("fail:guard:BLOCK");
+      return false;
+    }
+    order.push("guard:BLOCK");
+    trace.push("ok:guard:BLOCK");
+    guardHeld = true;
+    return true;
+  };
+  const guard = {
+    holdBlockedIfMarked: async (): Promise<boolean> => {
+      if (!(await blockedMarker.isBlocked())) return false;
+      return guardBlock("hold");
+    },
+    holdBlocked: (): Promise<boolean> => guardBlock("force"),
+    invalidatePendingWrites: (): void => {
+      guardEpoch += 1;
+      trace.push("cancel:guard");
+    },
+    holdsBlock: (): boolean => guardHeld && !faults.holdsBlockFalse,
+    reconcileBlockedMarker: async (): Promise<boolean> => {
+      order.push("guard:reconcile");
+      trace.push("issue:guard:reconcile");
+      if (faults.guardReconcileThrows) {
+        trace.push("fail:guard:reconcile");
+        throw new Error("guard reconcile crashed");
+      }
+      if (!faults.guardReconcileOk) {
+        trace.push("fail:guard:reconcile");
+        return false;
+      }
+      if (faults.reconcileLeavesOff) {
+        guardHeld = false;
+        order.push("guard:OFF");
+        trace.push("ok:guard:OFF");
+        return false;
+      }
+      guardHeld = false;
+      const epochAtStart = guardEpoch;
+      if (faults.guardReconcileDelayMs > 0) await sleep(faults.guardReconcileDelayMs);
+      if (guardEpoch !== epochAtStart) {
+        // BLOCK の要求（または取り消し）が割り込んだ。OFF/LEASE は書かず、BLOCK に戻す。
+        order.push("guard:BLOCK");
+        trace.push("ok:guard:BLOCK");
+        return false;
+      }
+      if (await blockedMarker.isBlocked()) {
+        order.push("guard:BLOCK");
+        trace.push("ok:guard:BLOCK");
+        return false;
+      }
+      const lean = options.settings?.killSwitch === true && options.settings.transparentGatewayEnabled === true;
+      order.push(lean ? "guard:LEASE" : "guard:OFF");
+      trace.push(lean ? "ok:guard:LEASE" : "ok:guard:OFF");
+      return true;
     },
   };
   const gateway = createChainGateway({
@@ -342,19 +565,41 @@ function harness(specs: StageSpec[], options: HarnessOptions = {}): Harness {
     commandTimeoutMs: options.commandTimeoutMs ?? 5_000,
     requestTimeoutMs: options.requestTimeoutMs,
     cleanupGraceMs: options.cleanupGraceMs,
+    blockedMarker,
+    guard,
   });
-  return {
-    gateway,
+  const results: Array<{ result: ChainApplyResult; at: number }> = [];
+  const modeCounts = modeCount;
+  const harnessRef: Harness = {
+    gateway: {
+      apply: async (value: unknown) => {
+        trace.push("req:begin");
+        const result = await gateway.apply(value);
+        results.push({ result, at: trace.length });
+        return result;
+      },
+    },
     controller,
     events,
+    order,
+    trace,
+    marker,
     stages,
     host,
     scripts,
     timeouts,
+    faults,
+    initialMarked,
+    results,
+    rearm: () => {
+      modeCounts.clear();
+    },
     setNftFailing: (failing) => {
       nftFailing = failing;
     },
   };
+  monitored.push(harnessRef);
+  return harnessRef;
 }
 
 // 試験の補助: 規則の行の追加（本番と同じ引数の並び）。
@@ -377,7 +622,8 @@ const WRONG_200 = "from all iif enp1s0 lookup main";
 
 const refs = (specs: StageSpec[]) => specs.map((spec) => ({ deviceId: spec.deviceId, provider: spec.provider }));
 const openRequest = (specs: StageSpec[] = TWO_STAGES) => ({ stages: refs(specs), length: specs.length, traffic: "open" });
-const blockedRequest = (specs: StageSpec[] = TWO_STAGES) => ({ stages: refs(specs), length: specs.length, traffic: "blocked" });
+// 段なしの要求は、段数 2（外の網と段の間の網の既定）として送る（段数 0 は形として不正）。
+const blockedRequest = (specs: StageSpec[] = TWO_STAGES) => ({ stages: refs(specs), length: specs.length || 2, traffic: "blocked" });
 
 describe("parseChainApplyRequest（入力の検査）", () => {
   const valid = openRequest();
@@ -1010,18 +1256,20 @@ describe("ChainGateway（PUT /net/chain）", () => {
     expect(newScripts.at(-1)).not.toContain('oifname "vgw-l1" accept');
   });
 
-  it("遅い nft の遮断（猶予を超える）は確認できないので、blocked は false。LAN の撤去は試みられ、応答は 409 になる", async () => {
+  it("遅い nft の遮断（猶予を超える）は確認できないので、blocked は false。遮断と LAN の撤去は同じ絶対期限を使い、猶予を使い切ったあとで LAN の撤去は始めない（応答は 409）", async () => {
     // 2 回目の適用の open（4 番目）と、その後の遮断（5 番目）は、猶予を超えて止まる。
     const h = harness(TWO_STAGES, { requestTimeoutMs: 150, cleanupGraceMs: 100, nftDelay: (index) => (index >= 4 ? 10_000 : 0) });
     await h.gateway.apply(openRequest());
     h.stages[0]!.spec = { ...h.stages[0]!.spec, eth1: { address: "10.213.0.9", prefixLength: 28 } };
 
     const started = Date.now();
+    const eventsBefore = h.events.length;
     const result = await h.gateway.apply(openRequest());
 
     expect(Date.now() - started).toBeLessThan(2_000);
     expect(result).toEqual({ status: 409, body: { error: "chain_apply_failed", reason: "deadline_exceeded", blocked: false } });
-    expect(h.events.some((event) => event.startsWith("ip -4 rule del"))).toBe(true);
+    // 遮断の猶予を使い切ったあとに、LAN の撤去を新しい猶予で始めない（最悪時間を 30 秒以内に保つ）。
+    expect(h.events.slice(eventsBefore).some((event) => event.startsWith("ip -4 rule del"))).toBe(false);
   });
 
   it("要求全体の期限を過ぎたら、次の段へ要求を送らずに遮断して失敗にする", async () => {
@@ -1075,6 +1323,7 @@ describe("ChainGateway（PUT /net/chain）", () => {
     expect(result).toEqual({ status: 409, body: { error: "chain_apply_failed", reason: "deadline_exceeded", blocked: false } });
   });
 
+  // 遮断と LAN の撤去は、失敗のあとの同じ絶対期限（cleanupGraceMs）を共用する（猶予を二度使わない。上の見積もりの前提）。
   it("期限の見積もり: 最後の 1 件の超過（最大 4 秒）と後始末を含めても、API の待ち 30 秒を超えない", () => {
     const worst = CHAIN_TIMEOUTS.requestMs + CHAIN_TIMEOUTS.overrunMs + CHAIN_TIMEOUTS.cleanupGraceMs + CHAIN_TIMEOUTS.overrunMs;
     expect(CHAIN_TIMEOUTS.overrunMs).toBe(4_000);
@@ -1110,5 +1359,752 @@ describe("ChainGateway（PUT /net/chain）", () => {
       expect(result).toEqual({ status: 400, body: { error: "invalid_request_shape" } });
     }
     expect(h.events).toEqual([]);
+  });
+});
+
+describe("ChainGateway と遮断中の印（再起動後も遮断を保つための保存）", () => {
+  it("blocked を受けると、nft の遮断より先に印を保存する", async () => {
+    const h = harness(TWO_STAGES);
+    await h.gateway.apply(openRequest());
+    h.order.length = 0;
+
+    const result = await h.gateway.apply(blockedRequest());
+
+    expect(result.status).toBe(200);
+    expect(h.order.indexOf("marker:save")).toBeGreaterThanOrEqual(0);
+    expect(h.order.indexOf("marker:save")).toBeLessThan(h.order.indexOf("nft:blocked"));
+    expect(h.marker.blocked).toBe(true);
+  });
+
+  it("切断中（段なし）の blocked でも、印を先に保存する", async () => {
+    const h = harness(TWO_STAGES);
+
+    await h.gateway.apply({ stages: [], length: 2, traffic: "blocked" });
+
+    expect(h.order[0]).toBe("marker:save");
+    expect(h.marker.blocked).toBe(true);
+  });
+
+  it("open の適用が成功したら印を消し、印があったときだけ guard を再評価する（nft の開放のあと）", async () => {
+    const h = harness(TWO_STAGES, { marker: { blocked: true } });
+
+    const result = await h.gateway.apply(openRequest());
+
+    expect(result.status).toBe(200);
+    expect(h.marker.blocked).toBe(false);
+    // 開く nft の前に、印の消去と guard の再評価が済んでいる（I1）。
+    const lastOpen = h.order.lastIndexOf("nft:open");
+    expect(h.order.indexOf("marker:clear")).toBeGreaterThanOrEqual(0);
+    expect(lastOpen).toBeLessThan(h.order.indexOf("marker:clear"));
+    expect(h.order.indexOf("marker:clear")).toBeLessThan(h.order.indexOf("guard:reconcile"));
+  });
+
+  it("印が無い open の成功（変更なし）では、印の消去のあとも guard を再評価しない", async () => {
+    const h = harness(TWO_STAGES, { marker: { blocked: false } });
+    await h.gateway.apply(openRequest());
+    h.order.length = 0;
+
+    await h.gateway.apply(openRequest());
+
+    expect(h.order).not.toContain("guard:reconcile");
+    expect(h.marker.blocked).toBe(false);
+  });
+
+  it("off の適用が成功したら、印を消す（設定に従う形へ戻る）", async () => {
+    const h = harness(TWO_STAGES, { marker: { blocked: true } });
+
+    const result = await h.gateway.apply({ stages: [], length: 2, traffic: "off" });
+
+    expect(result.status).toBe(200);
+    expect(h.marker.blocked).toBe(false);
+  });
+
+  it("印の保存に失敗した blocked は、遮断を適用して 409 を返し、理由を marker_save_failed にする", async () => {
+    const h = harness(TWO_STAGES, { marker: { saveFails: true } });
+    await h.gateway.apply(openRequest());
+    h.order.length = 0;
+
+    const result = await h.gateway.apply(blockedRequest());
+
+    expect(result.status).toBe(409);
+    expect(result.body).toMatchObject({ error: "chain_apply_failed", reason: "marker_save_failed" });
+    // failClosed は guard の BLOCK と nft の遮断を並行に出す（最後の 2 件。順序は問わない）。
+    expect(h.order.slice(-3).sort()).toEqual(["guard:BLOCK", "marker:save", "nft:blocked"]);
+  });
+
+  it("印の消去に失敗した open は、遮断を適用して 409 を返し、印を残す（理由は marker_clear_failed）", async () => {
+    const h = harness(TWO_STAGES, { marker: { blocked: true, clearFails: true } });
+
+    const result = await h.gateway.apply(openRequest());
+
+    expect(result.status).toBe(409);
+    expect(result.body).toMatchObject({ error: "chain_apply_failed", reason: "marker_clear_failed" });
+    expect(h.order.slice(-3).sort()).toEqual(["guard:BLOCK", "marker:save", "nft:blocked"]);
+    expect(h.marker.blocked).toBe(true);
+  });
+
+  it("guard の再評価に失敗した open は、遮断を適用して 409 を返す（理由は guard_reconcile_failed）", async () => {
+    const h = harness(TWO_STAGES, { marker: { blocked: true }, guardReconcileOk: false });
+
+    const result = await h.gateway.apply(openRequest());
+
+    expect(result.status).toBe(409);
+    expect(result.body).toMatchObject({ error: "chain_apply_failed", reason: "guard_reconcile_failed" });
+    expect(h.order.slice(-3).sort()).toEqual(["guard:BLOCK", "marker:save", "nft:blocked"]);
+  });
+});
+
+describe("ChainGateway: 一時遮断（変更の途中で挟む遮断）の前にも印を保存する", () => {
+  it("変更を検出した open は、一時遮断の nft の前に印を保存する", async () => {
+    const h = harness(TWO_STAGES);
+
+    const result = await h.gateway.apply(openRequest());
+
+    expect(result.status).toBe(200);
+    const save = h.order.indexOf("marker:save");
+    expect(save).toBeGreaterThanOrEqual(0);
+    expect(save).toBeLessThan(h.order.indexOf("nft:blocked"));
+  });
+
+  it("印を保存できないときは、一時遮断の前に失敗する（遮断の適用は fail-closed で試みる）", async () => {
+    const h = harness(TWO_STAGES, { marker: { saveFails: true } });
+
+    const result = await h.gateway.apply(openRequest());
+
+    expect(result.status).toBe(409);
+    expect(result.body).toMatchObject({ reason: "marker_save_failed" });
+    // 一時遮断より前に、段の規則もホストの経路も変えていない。
+    const firstBlock = h.events.indexOf("nft:blocked");
+    const before = h.events.slice(0, firstBlock);
+    expect(before.some((event) => event.startsWith("stage:") || event.startsWith("ip "))).toBe(false);
+  });
+
+  it("一時遮断の nft を適用した時点で、実際の印ストアに印がある（その後に途中で失敗しても、再起動後も読める）", async () => {
+    const dir = join(chainBase, "state");
+    mkdirSync(dir);
+    const store = createBlockedMarkerStore(dir);
+    let markerAtTemporaryBlock: boolean | undefined;
+    const h = harness(TWO_STAGES, {
+      markerStore: store,
+      onNft: (mode) => {
+        if (mode === "blocked" && markerAtTemporaryBlock === undefined) {
+          markerAtTemporaryBlock = existsSync(join(dir, BLOCKED_MARKER_FILE_NAME));
+        }
+      },
+    });
+    h.setNftFailing(true);
+
+    const result = await h.gateway.apply(openRequest());
+
+    expect(result.status).toBe(409);
+    expect(markerAtTemporaryBlock).toBe(true);
+    // 別の保存先（再起動後の proxy）から読んでも、遮断中のまま。
+    await expect(createBlockedMarkerStore(dir).isBlocked()).resolves.toBe(true);
+  });
+
+  it("通す（open）の適用が成功すると、実際の印ストアの印は消える", async () => {
+    const dir = join(chainBase, "state-open");
+    mkdirSync(dir);
+    const store = createBlockedMarkerStore(dir);
+    await store.markBlocked();
+    const h = harness(TWO_STAGES, { markerStore: store });
+
+    const result = await h.gateway.apply(openRequest());
+
+    expect(result.status).toBe(200);
+    await expect(store.isBlocked()).resolves.toBe(false);
+  });
+});
+
+describe("ChainGateway: nft を遮断にする経路ごとに、最初の遮断の時点で印がある（実際の印ストア）", () => {
+  // 各経路の「最初の遮断（nft:blocked）」の瞬間に、印の実際の保存先にファイルがあったかを記録する。
+  function recordingHarness(specs: StageSpec[], name: string) {
+    const dir = join(chainBase, name);
+    mkdirSync(dir);
+    const markerPath = join(dir, BLOCKED_MARKER_FILE_NAME);
+    const seen: Array<{ mode: string; marker: boolean }> = [];
+    const store = createBlockedMarkerStore(dir);
+    const h = harness(specs, {
+      markerStore: store,
+      onNft: (mode) => seen.push({ mode, marker: existsSync(markerPath) }),
+    });
+    return { h, seen };
+  }
+  const firstBlocked = (seen: Array<{ mode: string; marker: boolean }>) => seen.find((entry) => entry.mode === "blocked");
+
+  it("変更を検出した open（一時遮断）: 最初の遮断の時点で印がある", async () => {
+    const { h, seen } = recordingHarness(TWO_STAGES, "open-changed");
+
+    await h.gateway.apply(openRequest());
+
+    expect(firstBlocked(seen)).toEqual({ mode: "blocked", marker: true });
+  });
+
+  it("off（LAN の経路の撤去が必要）: 最初の遮断の時点で印がある", async () => {
+    const { h, seen } = recordingHarness(TWO_STAGES, "off-teardown");
+    await h.gateway.apply(openRequest());
+    seen.length = 0;
+
+    const result = await h.gateway.apply({ stages: [], length: 2, traffic: "off" });
+
+    expect(result.status).toBe(200);
+    expect(firstBlocked(seen)).toEqual({ mode: "blocked", marker: true });
+  });
+
+  it("blocked（切断後の遮断中）: 最初の遮断の時点で印がある", async () => {
+    const { h, seen } = recordingHarness(TWO_STAGES, "blocked-after-open");
+    await h.gateway.apply(openRequest());
+    seen.length = 0;
+
+    await h.gateway.apply(blockedRequest());
+
+    expect(firstBlocked(seen)).toEqual({ mode: "blocked", marker: true });
+  });
+
+  it("blocked（切断中・段なし）: 最初の遮断の時点で印がある", async () => {
+    const { h, seen } = recordingHarness(TWO_STAGES, "blocked-empty");
+    await h.gateway.apply(openRequest());
+    seen.length = 0;
+
+    await h.gateway.apply({ stages: [], length: 2, traffic: "blocked" });
+
+    expect(firstBlocked(seen)).toEqual({ mode: "blocked", marker: true });
+  });
+
+  // failClosed は印の保存と nft の遮断を並行に始める（保存の完了を待たない）。そのため、最初の遮断の時点の印は保証しない。
+  // 代わりに、blocked:true を返すときは印の保存を確認済み（応答の時点で印がある）ことを確かめる。
+  it("失敗の後の遮断（failClosed: 段の状態を読めない）: blocked:true を返すなら、応答の時点で印がある", async () => {
+    const { h, seen } = recordingHarness(TWO_STAGES, "fail-closed");
+    h.stages[0]!.statusUnreachable = true;
+
+    const result = await h.gateway.apply(openRequest());
+
+    expect(result.status).toBe(409);
+    expect(seen.length).toBeGreaterThan(0);
+    if ((result.body as { blocked?: boolean }).blocked === true) expect(existsSync(join(chainBase, "fail-closed", BLOCKED_MARKER_FILE_NAME))).toBe(true);
+  });
+});
+
+// ---- T0: 不変条件の監視（操作ログの各接頭辞で検査する）----
+// 監視ログは「発行」と「成功・失敗」を別々に記録する。再生は成功した操作だけを状態に反映する（失敗・未完了は状態にしない）。
+// 印（M）・guard（G）・ホストの nft（N）を先頭から再生し、各接頭辞で次を検査する:
+//  - 到達可能（G≠BLOCK かつ N≠blocked）なら、印は無い。
+//  - 印を消す（成功）のは、開く・設定に従う nft が成功したあと（host が open/off）。
+//  - 開く・設定に従う nft の発行は、印があるなら guard が BLOCK のときだけ。
+//  - nft の遮断の発行は、guard の BLOCK の確認（成功）のあと、または同じ要求の強制 BLOCK の発行のあと。
+//  - guard の解除（LEASE・OFF の成功）は、印が無いときだけ。
+// 例外（窓）: 印の保存が成功した直後の接頭辞は、guard の BLOCK がこれから続くため、到達可能の検査から外す。
+interface Replay {
+  marked: boolean;
+  guard: string;
+  host: string;
+  // 印を保存してから、guard の BLOCK が成功したか。
+  guardOkSinceSave: boolean;
+  violations: string[];
+}
+
+// 同じ要求（次の req:begin まで）の中に、強制の BLOCK の発行があるか。失敗の後の遮断は、保存と並行に強制の BLOCK を発行する。
+function forceIssuedInRequest(log: readonly string[], from: number): boolean {
+  for (let j = from; j < log.length && log[j] !== "req:begin"; j += 1) {
+    if (log[j] === "issue:guard:force") return true;
+  }
+  return false;
+}
+
+function replay(log: readonly string[], initialMarked: boolean, upto: number = log.length): Replay {
+  const r: Replay = {
+    marked: initialMarked,
+    guard: initialMarked ? "BLOCK" : "OFF",
+    host: initialMarked ? "blocked" : "off",
+    guardOkSinceSave: false,
+    violations: [],
+  };
+  for (let i = 0; i < upto; i += 1) {
+    const event = log[i]!;
+    const violate = (text: string): void => {
+      r.violations.push(`${i} (${event}): ${text}`);
+    };
+    switch (event) {
+      case "ok:marker:save":
+        r.marked = true;
+        r.guardOkSinceSave = false;
+        break;
+      case "ok:marker:clear":
+        if (r.host !== "open" && r.host !== "off") violate("the marker was cleared before the nft was opened");
+        r.marked = false;
+        r.guardOkSinceSave = false;
+        break;
+      case "ok:guard:BLOCK":
+        r.guard = "BLOCK";
+        if (r.marked) r.guardOkSinceSave = true;
+        break;
+      case "ok:guard:LEASE":
+      case "ok:guard:OFF":
+        if (r.marked) violate("the guard was released while the marker is present");
+        r.guard = event.slice("ok:guard:".length);
+        break;
+      case "issue:nft:blocked":
+        // 強制の BLOCK は、同じ要求の中で（並行に）発行されていればよい（失敗の後の遮断）。
+        if (!(r.guardOkSinceSave || forceIssuedInRequest(log, i))) violate("nft blocked was issued before the guard BLOCK was confirmed");
+        break;
+      case "ok:nft:blocked":
+        r.host = "blocked";
+        break;
+      case "issue:nft:open":
+      case "issue:nft:off":
+        if (r.marked && r.guard !== "BLOCK") violate("open/off was issued while the marker is present and the guard is not BLOCK");
+        break;
+      case "ok:nft:open":
+      case "ok:nft:off":
+        r.host = event.slice("ok:nft:".length);
+        break;
+      default:
+        break;
+    }
+    const reachable = r.guard !== "BLOCK" && r.host !== "blocked";
+    if (reachable && r.marked && !r.guardOkSinceSave) {
+      // 窓: 印を保存したあと、guard の BLOCK が確認されるまで。遷移の途中なので、到達可能の検査から外す（終了時の状態は応答の検査で見る）。
+    } else if (reachable && r.marked) violate("reachable while the marker is present");
+  }
+  return r;
+}
+
+// 応答の検査: 409 で blocked:true なら、その時点で 印あり・G=BLOCK・N=blocked。200 の open/off なら、印なし・G≠BLOCK・N=その形。
+function responseViolations(h: Harness): string[] {
+  const out: string[] = [];
+  for (const { result, at } of h.results) {
+    const r = replay(h.trace, h.initialMarked, at);
+    if (result.status === 409 && result.body.blocked === true) {
+      if (!r.marked) out.push(`409 blocked:true without the marker (at ${at})`);
+      if (r.guard !== "BLOCK") out.push(`409 blocked:true without guard BLOCK (at ${at})`);
+      if (r.host !== "blocked") out.push(`409 blocked:true without nft blocked (at ${at})`);
+    }
+    if (result.status === 200 && result.body.traffic !== "blocked") {
+      const host = result.body.traffic === "open" ? "open" : "off";
+      if (r.marked) out.push(`200 ${result.body.traffic} while the marker is present (at ${at})`);
+      if (r.guard === "BLOCK") out.push(`200 ${result.body.traffic} while the guard is BLOCK (at ${at})`);
+      if (r.host !== host) out.push(`200 ${result.body.traffic} but nft is ${r.host} (at ${at})`);
+    }
+  }
+  return out;
+}
+
+// 各試験のあとに、作った全ての環境の操作ログを検査する（偽物が何でも通さないための後始末）。
+afterEach(() => {
+  const violations = monitored.flatMap((h, index) => [
+    ...replay(h.trace, h.initialMarked).violations.map((v) => `environment ${index}: ${v}`),
+    ...responseViolations(h).map((v) => `environment ${index}: ${v}`),
+  ]);
+  monitored.length = 0;
+  expect(violations).toEqual([]);
+});
+
+// ---- T1: 遷移ごとの失敗点 ----
+const REQ_MS = 400;
+const GRACE_MS = 200;
+const TIMEOUT_REASONS = ["deadline_exceeded", "nft_unsettled"];
+// guard の確認が期限までに返らないとき。要求の期限を過ぎていれば、理由は期限切れになる（既存の優先の規則）。
+const HANG_REASONS = ["deadline_exceeded", "guard_block_failed"];
+const shortOptions: HarnessOptions = { requestTimeoutMs: REQ_MS, cleanupGraceMs: GRACE_MS };
+const offRequest = (specs: StageSpec[] = TWO_STAGES) => ({ stages: refs(specs), length: specs.length || 2, traffic: "off" });
+
+// 試験の準備（遷移の前の状態を作る）。準備の nft の回数は数えない（障害は、遷移の操作から数える）。
+const SCENARIOS: Record<string, () => Promise<{ h: Harness; request: unknown }>> = {
+  "blocked（撤去不要）": async () => ({ h: harness([], shortOptions), request: blockedRequest([]) }),
+  "blocked（撤去要）": async () => {
+    const h = harness(TWO_STAGES, shortOptions);
+    await h.gateway.apply(openRequest());
+    h.rearm();
+    return { h, request: blockedRequest() };
+  },
+  "open（変更あり）": async () => ({ h: harness(TWO_STAGES, shortOptions), request: openRequest() }),
+  "off（撤去不要）": async () => ({ h: harness([], shortOptions), request: offRequest([]) }),
+  "off（撤去要）": async () => {
+    const h = harness(TWO_STAGES, shortOptions);
+    await h.gateway.apply(openRequest());
+    h.rearm();
+    return { h, request: offRequest() };
+  },
+};
+
+// 失敗点（準備の後に注入する）。
+const FAULTS: Record<string, (h: Harness) => void> = {
+  "印の保存": (h) => {
+    h.marker.saveFails = true;
+  },
+  "guard の BLOCK": (h) => {
+    h.faults.guardBlockFails = true;
+  },
+  "guard の BLOCK のハング": (h) => {
+    h.faults.guardBlockHangs = true;
+  },
+  "遮断の nft（1 回目）の失敗": (h) => {
+    h.faults.nftFail = (mode, nth) => mode === "blocked" && nth === 1;
+  },
+  "遮断の nft（1 回目）の期限超え": (h) => {
+    h.faults.nftDelayFor = (mode, nth) => (mode === "blocked" && nth === 1 ? REQ_MS * 3 : 0);
+  },
+  "LAN の撤去（1 回目の削除）": (h) => {
+    let calls = 0;
+    h.host.failing = (args) => {
+      if (args[1] === "rule" && args[2] === "del") {
+        calls += 1;
+        return calls === 1;
+      }
+      return false;
+    };
+  },
+  "段の規則": (h) => {
+    h.stages[0]!.failApplyWith = { status: 500, blocked: false };
+  },
+  "LAN の経路（1 回目の置き換え）": (h) => {
+    let calls = 0;
+    h.host.failing = (args) => {
+      if (args[1] === "route" && args[2] === "replace") {
+        calls += 1;
+        return calls === 1;
+      }
+      return false;
+    };
+  },
+  "印の消去": (h) => {
+    h.marker.clearFails = true;
+  },
+  "guard の再評価（false）": (h) => {
+    h.faults.guardReconcileOk = false;
+  },
+  "guard の再評価（例外）": (h) => {
+    h.faults.guardReconcileThrows = true;
+  },
+  "開く・設定の nft の失敗": (h) => {
+    // 設定に従う形（off）は、nft の操作名が "none"（出口の指定を外す）で記録される。
+    h.faults.nftFail = (mode) => mode === "open" || mode === "none";
+  },
+  "開く・設定の nft の期限超え": (h) => {
+    h.faults.nftDelayFor = (mode) => (mode === "open" || mode === "none" ? REQ_MS * 3 : 0);
+  },
+};
+
+// 遷移ごとに、起こりうる失敗と、その期待（理由・blocked）。blocked は、遮断と撤去を確認できたときだけ true。
+const MATRIX: Array<[scenario: string, fault: string, reasons: readonly string[], blocked: boolean]> = [
+  ["blocked（撤去不要）", "印の保存", ["marker_save_failed"], false],
+  ["blocked（撤去不要）", "guard の BLOCK", ["guard_block_failed"], false],
+  ["blocked（撤去不要）", "guard の BLOCK のハング", HANG_REASONS, false],
+  ["blocked（撤去不要）", "遮断の nft（1 回目）の失敗", ["nft_apply_failed"], true],
+  ["blocked（撤去不要）", "遮断の nft（1 回目）の期限超え", TIMEOUT_REASONS, false],
+
+  ["blocked（撤去要）", "印の保存", ["marker_save_failed"], false],
+  ["blocked（撤去要）", "guard の BLOCK", ["guard_block_failed"], false],
+  ["blocked（撤去要）", "guard の BLOCK のハング", HANG_REASONS, false],
+  ["blocked（撤去要）", "遮断の nft（1 回目）の失敗", ["nft_apply_failed"], true],
+  ["blocked（撤去要）", "遮断の nft（1 回目）の期限超え", TIMEOUT_REASONS, false],
+  ["blocked（撤去要）", "LAN の撤去（1 回目の削除）", ["host_route_remove_failed"], true],
+  ["blocked（撤去要）", "段の規則", ["stage_rules_failed"], true],
+
+  ["open（変更あり）", "印の保存", ["marker_save_failed"], false],
+  ["open（変更あり）", "guard の BLOCK", ["guard_block_failed"], false],
+  ["open（変更あり）", "guard の BLOCK のハング", HANG_REASONS, false],
+  ["open（変更あり）", "遮断の nft（1 回目）の失敗", ["nft_apply_failed"], true],
+  ["open（変更あり）", "遮断の nft（1 回目）の期限超え", TIMEOUT_REASONS, false],
+  ["open（変更あり）", "段の規則", ["stage_rules_failed"], true],
+  ["open（変更あり）", "LAN の経路（1 回目の置き換え）", ["host_route_failed"], true],
+  ["open（変更あり）", "印の消去", ["marker_clear_failed"], true],
+  ["open（変更あり）", "guard の再評価（false）", ["guard_reconcile_failed"], true],
+  ["open（変更あり）", "guard の再評価（例外）", ["guard_reconcile_failed"], true],
+  ["open（変更あり）", "開く・設定の nft の失敗", ["nft_apply_failed"], true],
+  ["open（変更あり）", "開く・設定の nft の期限超え", TIMEOUT_REASONS, false],
+
+  ["off（撤去不要）", "印の消去", ["marker_clear_failed"], true],
+  ["off（撤去不要）", "guard の再評価（false）", ["guard_reconcile_failed"], true],
+  ["off（撤去不要）", "guard の再評価（例外）", ["guard_reconcile_failed"], true],
+  ["off（撤去不要）", "開く・設定の nft の失敗", ["nft_apply_failed"], true],
+  ["off（撤去不要）", "開く・設定の nft の期限超え", TIMEOUT_REASONS, false],
+
+  ["off（撤去要）", "印の保存", ["marker_save_failed"], false],
+  ["off（撤去要）", "guard の BLOCK", ["guard_block_failed"], false],
+  ["off（撤去要）", "guard の BLOCK のハング", HANG_REASONS, false],
+  ["off（撤去要）", "遮断の nft（1 回目）の失敗", ["nft_apply_failed"], true],
+  ["off（撤去要）", "遮断の nft（1 回目）の期限超え", TIMEOUT_REASONS, false],
+  ["off（撤去要）", "LAN の撤去（1 回目の削除）", ["host_route_remove_failed"], true],
+  ["off（撤去要）", "段の規則", ["stage_rules_failed"], true],
+  ["off（撤去要）", "印の消去", ["marker_clear_failed"], true],
+  ["off（撤去要）", "guard の再評価（false）", ["guard_reconcile_failed"], true],
+  ["off（撤去要）", "guard の再評価（例外）", ["guard_reconcile_failed"], true],
+  ["off（撤去要）", "開く・設定の nft の失敗", ["nft_apply_failed"], true],
+  ["off（撤去要）", "開く・設定の nft の期限超え", TIMEOUT_REASONS, false],
+];
+
+describe("ChainGateway: 遷移ごとの失敗点（不変条件を保つ。T1）", () => {
+  it.each(MATRIX)("%s × %s: 409 で、理由と blocked の値が期待どおり（blocked は遮断と撤去を確認できたときだけ）", async (scenario, fault, reasons, blocked) => {
+    const { h, request } = await SCENARIOS[scenario]!();
+    FAULTS[fault]!(h);
+
+    const result = await h.gateway.apply(request);
+
+    expect(result.status).toBe(409);
+    expect(result.body).toMatchObject({ error: "chain_apply_failed", blocked });
+    expect(reasons).toContain((result.body as { reason?: string }).reason);
+  });
+
+  it("空のホストからの blocked（実印ストア）: ip の変更系は 0 件、順序は [印の保存 → guard の BLOCK → nft の遮断]、印が残る", async () => {
+    const store = createBlockedMarkerStore(chainBase);
+    const h = harness([], { markerStore: store, ...shortOptions });
+
+    const result = await h.gateway.apply(blockedRequest([]));
+
+    expect(result.status).toBe(200);
+    const changes = h.host.startedCalls.filter((call) => /^-4 rule (add|del)|^-4 route (replace|del|flush)/.test(call));
+    expect(changes).toEqual([]);
+    expect(h.order).toEqual(["marker:save", "guard:BLOCK", "nft:blocked"]);
+    expect(await store.isBlocked()).toBe(true);
+  });
+
+  it("空のホストの 2 回目の blocked は nft を再適用せず、印と guard を再確認する", async () => {
+    const store = createBlockedMarkerStore(chainBase);
+    const h = harness([], { markerStore: store, ...shortOptions });
+    await h.gateway.apply(blockedRequest([]));
+    h.order.length = 0;
+
+    const result = await h.gateway.apply(blockedRequest([]));
+
+    expect(result.status).toBe(200);
+    expect(h.order).toEqual(["marker:save", "guard:BLOCK"]);
+    expect(await store.isBlocked()).toBe(true);
+  });
+
+  it("open（変更あり）の順序は [印の保存 → guard の BLOCK → nft の遮断 → 段の規則と LAN の経路 → 印の消去 → guard の再評価 → nft の開放]", async () => {
+    const h = harness(TWO_STAGES);
+
+    const result = await h.gateway.apply(openRequest());
+
+    expect(result.status).toBe(200);
+    expect(h.order).toEqual(["marker:save", "guard:BLOCK", "nft:blocked", "nft:open", "marker:clear", "guard:reconcile", "guard:OFF"]);
+    // 遮断と開放のあいだに、段の規則と LAN の経路が入る（遮断の確認のあとにだけ変更する）。
+    const blockedAt = h.events.indexOf("nft:blocked");
+    const openAt = h.events.indexOf("nft:open");
+    const changeAt = h.events.findIndex((event, index) => index > blockedAt && (event.startsWith("stage:") || event.startsWith("ip -4 route replace")));
+    expect(changeAt).toBeGreaterThan(blockedAt);
+    expect(changeAt).toBeLessThan(openAt);
+  });
+
+  it("open の最終の nft がタイムアウトしたら、failClosed が印を保存し直し、guard を BLOCK にし、nft の遮断を出す", async () => {
+    const h = harness(TWO_STAGES, shortOptions);
+    h.faults.nftDelayFor = (mode) => (mode === "open" ? REQ_MS * 3 : 0);
+
+    const result = await h.gateway.apply(openRequest());
+
+    expect(result.status).toBe(409);
+    const openAt = h.order.indexOf("nft:open");
+    expect(openAt).toBeGreaterThanOrEqual(0);
+    expect(h.order.slice(openAt + 1)).toEqual(expect.arrayContaining(["marker:save", "guard:BLOCK", "nft:blocked"]));
+  });
+
+  it("blocked から off（guard OFF）へ: 最後の nft の開放の前に、印の消去と guard の再評価が出る", async () => {
+    const h = harness(TWO_STAGES, { ...shortOptions, settings: { transparentGatewayEnabled: true, killSwitch: false } });
+    await h.gateway.apply(openRequest());
+    await h.gateway.apply(blockedRequest());
+    h.order.length = 0;
+
+    const result = await h.gateway.apply(offRequest());
+
+    expect(result.status).toBe(200);
+    const lastOff = h.order.lastIndexOf("nft:none");
+    expect(h.order.indexOf("marker:clear")).toBeGreaterThanOrEqual(0);
+    expect(lastOff).toBeLessThan(h.order.indexOf("marker:clear"));
+    expect(h.order.indexOf("marker:clear")).toBeLessThan(h.order.indexOf("guard:OFF"));
+  });
+
+  it("open（変更なし）は nft も印の消去も guard の再評価も起こさない", async () => {
+    const h = harness(TWO_STAGES);
+    await h.gateway.apply(openRequest());
+    h.order.length = 0;
+    const eventsBefore = h.events.length;
+
+    const result = await h.gateway.apply(openRequest());
+
+    expect(result.status).toBe(200);
+    expect(h.order).toEqual([]);
+    expect(h.events.slice(eventsBefore).filter((event) => event.startsWith("ip ") && !event.includes(" show ") && !event.includes(" -j "))).toEqual([]);
+  });
+});
+
+describe("ChainGateway: 印の保存・読み取り・消去が返らなくても、期限内に応答し、guard の BLOCK と nft の遮断を発行する（T2）", () => {
+  it("印の保存が返らなくても、期限内に 409 を返し、guard の BLOCK と nft の遮断を発行する（保存は並行の一つ）", async () => {
+    const h = harness([], shortOptions);
+    h.faults.markerSaveHangs = true;
+    const started = Date.now();
+
+    const result = await h.gateway.apply(blockedRequest([]));
+
+    expect(Date.now() - started).toBeLessThan(3000);
+    expect(result.status).toBe(409);
+    expect((result.body as { blocked?: boolean }).blocked).toBe(false);
+    expect(["marker_save_failed", "deadline_exceeded"]).toContain((result.body as { reason?: string }).reason);
+    expect(h.trace).toContain("issue:guard:force");
+    expect(h.trace).toContain("issue:nft:blocked");
+  });
+
+  it("印の消去が返らないまま開く nft が成功したら、期限内に 409 を返し、guard の BLOCK と nft の遮断を発行する", async () => {
+    const h = harness(TWO_STAGES, shortOptions);
+    h.faults.markerClearHangs = true;
+    const started = Date.now();
+
+    const result = await h.gateway.apply(openRequest());
+
+    expect(Date.now() - started).toBeLessThan(3000);
+    expect(result.status).toBe(409);
+    expect((result.body as { blocked?: boolean }).blocked).toBe(false);
+    const openedAt = h.trace.indexOf("ok:nft:open");
+    expect(openedAt).toBeGreaterThanOrEqual(0);
+    expect(h.trace.indexOf("issue:guard:force", openedAt)).toBeGreaterThan(openedAt);
+    expect(h.trace.indexOf("issue:nft:blocked", openedAt)).toBeGreaterThan(openedAt);
+  });
+
+  it("印の読み取りが返らなくても、期限内に応答し、印の保存が残ったまま blocked を確認して返す", async () => {
+    const h = harness([], shortOptions);
+    h.faults.markerReadHangs = true;
+
+    const result = await h.gateway.apply(blockedRequest([]));
+
+    expect(result.status).toBe(409);
+    expect((result.body as { blocked?: boolean }).blocked).toBe(true);
+    expect(h.trace).toContain("ok:marker:save");
+    expect(h.trace).toContain("issue:guard:force");
+    expect(h.trace).toContain("ok:nft:blocked");
+  });
+
+  it("変更なしの open で印の読み取りが返らなければ、期限内に応答する（期限切れは失敗として、遮断を発行する）", async () => {
+    const h = harness(TWO_STAGES, shortOptions);
+    await h.gateway.apply(openRequest());
+    h.faults.markerReadHangs = true;
+    const started = Date.now();
+
+    const result = await h.gateway.apply(openRequest());
+
+    expect(Date.now() - started).toBeLessThan(3000);
+    expect([200, 409]).toContain(result.status);
+  });
+});
+
+describe("ChainGateway: 開く側の nft の前提（P2）・要求より前の書き込みの無効化（P1）・遮断と撤去の共通の期限（項目 4）", () => {
+  it("P2 の再現: blocked で印の保存とホストの遮断が成功し guard の BLOCK が失敗したあとの off は、BLOCK を確認するまで開く nft を発行せず 409 を返す", async () => {
+    const h = harness([], shortOptions);
+    h.faults.guardBlockFails = true;
+    const first = await h.gateway.apply(blockedRequest([]));
+    expect(first.status).toBe(409);
+
+    const result = await h.gateway.apply(offRequest([]));
+
+    expect(result.status).toBe(409);
+    expect((result.body as { blocked?: boolean }).blocked).toBe(false);
+    const second = h.trace.lastIndexOf("req:begin");
+    expect(h.trace.slice(second).includes("issue:nft:off")).toBe(false);
+  });
+
+  it("P2: 撤去不要の off も、開く nft の前に印を保存し guard の BLOCK を確認する（確認できたら開いてよい）", async () => {
+    const h = harness([], shortOptions);
+
+    const result = await h.gateway.apply(offRequest([]));
+
+    expect(result.status).toBe(200);
+    const second = h.trace.lastIndexOf("req:begin");
+    const tail = h.trace.slice(second);
+    expect(tail.indexOf("ok:guard:BLOCK")).toBeGreaterThanOrEqual(0);
+    expect(tail.indexOf("ok:guard:BLOCK")).toBeLessThan(tail.indexOf("issue:nft:off"));
+  });
+
+  it("P1 の再現: 再評価が期限切れになったあとに遅れて成功する OFF は残らず、取り消しのあと BLOCK に戻る", async () => {
+    const h = harness(TWO_STAGES, { ...shortOptions, settings: { transparentGatewayEnabled: true, killSwitch: true } });
+    h.faults.guardReconcileDelayMs = REQ_MS * 3;
+
+    const result = await h.gateway.apply(openRequest());
+    expect(result.status).toBe(409);
+    await sleep(REQ_MS * 3 + 100);
+
+    expect(h.trace).toContain("cancel:guard");
+    const lastSave = h.trace.lastIndexOf("ok:marker:save");
+    expect(lastSave).toBeGreaterThanOrEqual(0);
+    expect(h.trace.slice(lastSave).some((event) => event === "ok:guard:OFF" || event === "ok:guard:LEASE")).toBe(false);
+  });
+
+  it("項目 4: 遮断と LAN の撤去は同じ絶対期限を使い、応答は 要求の期限 + 猶予 を超えない（猶予を二度使わない）", async () => {
+    const h = harness(TWO_STAGES, { requestTimeoutMs: REQ_MS, cleanupGraceMs: GRACE_MS });
+    await h.gateway.apply(openRequest());
+    // 段の住所を変えて、次の開く要求を「変更あり」にする（LAN の経路が残っている状態で、開く nft が期限を超える）。
+    h.stages[0]!.spec = { ...h.stages[0]!.spec, eth1: { address: "10.213.0.9", prefixLength: 28 } };
+    h.faults.nftDelayFor = (mode) => (mode === "open" ? REQ_MS * 3 : 0);
+    // LAN の撤去の 1 回ごとに 100 ミリ秒かかる（停止の確認の遅れの模擬）。猶予を二度使うと、この時間が延びる。
+    h.host.slowSettled = { match: (args) => args[1] === "rule" && args[2] === "del", ms: 100 };
+    h.rearm();
+
+    const started = Date.now();
+    const result = await h.gateway.apply(openRequest());
+
+    expect(result.status).toBe(409);
+    // 要求の期限 + 猶予 + 途中の 1 回の遅れ（100）+ 余裕。猶予を二度使うと、これを超える。
+    expect(Date.now() - started).toBeLessThan(REQ_MS + GRACE_MS + 150);
+  });
+
+  it.each([
+    ["印の保存", (h: Harness) => { h.marker.saveFails = true; }, ["marker_save_failed"], false],
+    ["guard の BLOCK", (h: Harness) => { h.faults.guardBlockFails = true; }, ["guard_block_failed"], false],
+    ["guard の BLOCK のハング", (h: Harness) => { h.faults.guardBlockHangs = true; }, HANG_REASONS, false],
+  ] as Array<[string, (h: Harness) => void, readonly string[], boolean]>)("撤去不要の off × %s: 開く nft の前の遮断の確認が失敗したら、開かずに 409 を返す", async (_label, fault, reasons, blocked) => {
+    const h = harness([], shortOptions);
+    fault(h);
+
+    const result = await h.gateway.apply(offRequest([]));
+
+    expect(result.status).toBe(409);
+    expect(reasons).toContain((result.body as { reason?: string }).reason);
+    expect((result.body as { blocked?: boolean }).blocked).toBe(blocked);
+    const second = h.trace.lastIndexOf("req:begin");
+    expect(h.trace.slice(second).includes("issue:nft:off")).toBe(false);
+  });
+});
+
+describe("ChainGateway: 保持中の BLOCK と、応答の直前の確認（blocked は、保存・BLOCK・nft・LAN 撤去を応答の時点で確かめたときだけ真）", () => {
+  it("印の保存が猶予を超えるなら、guard の BLOCK と nft の遮断が確認できても blocked は false（応答は 409）", async () => {
+    const h = harness(TWO_STAGES, shortOptions);
+    await h.gateway.apply(openRequest());
+    h.stages[0]!.spec = { ...h.stages[0]!.spec, eth1: { address: "10.213.0.9", prefixLength: 28 } };
+    h.faults.nftDelayFor = (mode) => (mode === "open" ? REQ_MS * 3 : 0);
+    h.faults.markerSaveDelayMs = GRACE_MS * 3;
+
+    const result = await h.gateway.apply(openRequest());
+
+    expect(result.status).toBe(409);
+    expect((result.body as { blocked?: boolean }).blocked).toBe(false);
+  });
+});
+
+describe("ChainGateway: 応答の直前の保持の確認", () => {
+  it("応答の直前に guard が BLOCK を保持していなければ、他の確認が揃っていても blocked は false", async () => {
+    const h = harness(TWO_STAGES, shortOptions);
+    await h.gateway.apply(openRequest());
+    h.stages[0]!.spec = { ...h.stages[0]!.spec, eth1: { address: "10.213.0.9", prefixLength: 28 } };
+    h.faults.nftFail = (mode) => mode === "open";
+    h.faults.holdsBlockFalse = true;
+
+    const result = await h.gateway.apply(openRequest());
+
+    expect(result.status).toBe(409);
+    expect((result.body as { blocked?: boolean }).blocked).toBe(false);
+  });
+});
+
+describe("ChainGateway: 再評価が OFF を書いたあとに保持が下りた場合（8 回目 2）", () => {
+  it("再評価が OFF を書いて false を返したら、failClosed は独自の BLOCK の確認（holdBlocked）に従い、応答の blocked も現に BLOCK の確認に従う", async () => {
+    const h = harness(TWO_STAGES, { ...shortOptions, settings: { transparentGatewayEnabled: true, killSwitch: true } });
+    h.faults.reconcileLeavesOff = true;
+
+    const result = await h.gateway.apply(openRequest());
+
+    expect(result.status).toBe(409);
+    expect(h.trace).toContain("ok:guard:OFF");
+    const offAt = h.trace.indexOf("ok:guard:OFF");
+    expect(h.trace.slice(offAt).includes("ok:guard:BLOCK")).toBe(true);
+    expect(h.trace.slice(offAt).includes("ok:nft:blocked")).toBe(true);
+    expect((result.body as { blocked?: boolean }).blocked).toBe(true);
   });
 });

@@ -19,6 +19,7 @@ import { matchRunnerPath, forwardToRunner } from "./gateway-channel/runner-forwa
 import { ensureIpForwardEnabled, isIpForwardEnabled } from "./network/ip-forward.js";
 import { GatewayController } from "./network/gateway-controller.js";
 import { GatewayGuard } from "./network/gateway-guard.js";
+import { createBlockedMarkerStore } from "./network/blocked-marker.js";
 import { installGatewayStopHandlers } from "./network/gateway-stop-guard.js";
 import { getLanIpv4Address, getLanSubnetCidr } from "./network/lan-subnet.js";
 import { PolicyRouting } from "./network/policy-routing.js";
@@ -60,10 +61,19 @@ const dnsRelayListenAddresses = [...(lanAddress !== undefined ? [lanAddress] : [
 const checkNonces = new CheckNonceRegistry();
 const settingsRequestQueue = new SettingsRequestQueue();
 
+// 遮断中の印の保存先（proxy 専用の永続ボリューム）。再起動の後も、遮断中なら設定に関わらず遮断を保つために読む。
+const blockedMarker = createBlockedMarkerStore(process.env.PROXY_STATE_DIR ?? "/var/lib/vpngwgui-proxy");
 const gatewayGuard = new GatewayGuard(LAN_IFACE ?? "", undefined, {
   listenerAvailable: false,
   onEvent: (event) => logAuditEvent(event),
+  blockedMarker,
 });
+// 起動時に印があれば、API の設定を待たずに遮断する（設定の反映より先の操作として直列化される）。
+// 失敗しても起動は止めない（LAN_IFACE 未設定などは監査ログに残す）。
+gatewayGuard.holdBlockedIfMarked().catch((error: unknown) => logAuditEvent({
+  event: "gateway_guard_hold_failed",
+  message: error instanceof Error ? error.message : String(error),
+}));
 const gatewayController = new GatewayController(LAN_IFACE, WAN_IFACE, undefined, {
   policyRouting: new PolicyRouting(LAN_IFACE),
   // 3proxyはこのプロセスから起動するため、実行ユーザーが同じ。迂回の対象にするホスト自身の発信の判定に使う。

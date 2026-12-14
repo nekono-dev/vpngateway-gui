@@ -131,12 +131,12 @@ export function bypassMarkRules(wanIface: string): Map<string, string[]> {
 /**
  * 目的: `inet vpngwgui`テーブルを撤去するnftスクリプトを組み立てる。
  * 入力: なし。
- * 出力: nftスクリプト文字列。テーブルが存在しない場合にnftがエラー終了しても
- *      （`nft-client.ts`側で無視する前提のため）実害はない。
- * 例: buildTeardownScript() // => "delete table inet vpngwgui\n"
+ * 出力: nftスクリプト文字列。テーブルを作ってから消す 1 組の命令（add + delete）。テーブルが無くても失敗しない
+ *      （delete だけだと、テーブルが無いときに nft が位置情報付きの失敗を返すため）。
+ * 例: buildTeardownScript() // => "add table inet vpngwgui\ndelete table inet vpngwgui\n"
  */
 export function buildTeardownScript(): string {
-  return `delete table inet ${GATEWAY_TABLE_NAME}\n`;
+  return `add table inet ${GATEWAY_TABLE_NAME}\ndelete table inet ${GATEWAY_TABLE_NAME}\n`;
 }
 
 /**
