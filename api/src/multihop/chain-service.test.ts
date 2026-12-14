@@ -103,3 +103,47 @@ describe("ChainService", () => {
     expect(error).toMatchObject({ statusCode: 404, error: "hop_not_found" });
   });
 });
+
+describe("ChainService の出口の操作（順番待ち）", () => {
+  it("接続と切断が同時に来ても、前の操作が終わってから次を実行する", async () => {
+    const events: string[] = [];
+    let finishConnect: () => void = () => {};
+    const exit = {
+      status: async () => ({ status: "disconnected" as const }),
+      connect: () =>
+        new Promise<{ status: "connected" }>((resolve) => {
+          events.push("connect:start");
+          finishConnect = () => {
+            events.push("connect:end");
+            resolve({ status: "connected" });
+          };
+        }),
+      disconnect: async () => {
+        events.push("disconnect");
+        return { status: "disconnected" as const };
+      },
+    };
+    const service = new ChainService(exit);
+    const connecting = service.exitConnect({ connect: true, locationId: "jp-tokyo" });
+    const disconnecting = service.exitDisconnect();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(events).toEqual(["connect:start"]);
+    finishConnect();
+    await connecting;
+    await disconnecting;
+    expect(events).toEqual(["connect:start", "connect:end", "disconnect"]);
+  });
+
+  it("前の操作が失敗しても、後の操作は実行される", async () => {
+    const exit = {
+      status: async () => ({ status: "disconnected" as const }),
+      connect: async () => {
+        throw new Error("boom");
+      },
+      disconnect: async () => ({ status: "disconnected" as const }),
+    };
+    const service = new ChainService(exit);
+    await expect(service.exitConnect({ connect: true, locationId: "jp-tokyo" })).rejects.toThrow("boom");
+    expect(await service.exitDisconnect()).toEqual({ status: "disconnected" });
+  });
+});

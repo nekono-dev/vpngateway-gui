@@ -39,6 +39,9 @@ export interface RouteAuditEntry {
   result: "ok" | "failed";
 }
 
+// 段の接続の命令を実行する前に失敗したことを示す。この段は接続を試みていないので、切断の対象にしない。
+export class NotAttemptedError extends Error {}
+
 // 外の世界への口。試験では偽の proxy と偽の常駐処理を入れる。
 export interface RoutePorts {
   // 段を配置する（placement が無ければ待機）。restart が真なら再起動を伴う。
@@ -47,7 +50,7 @@ export interface RoutePorts {
   checkStage(stage: RouteStage): Promise<RouteStageCheck>;
   // proxy に経路の内容を適用してもらう。
   applyChain(request: RouteChainRequest): Promise<RouteChainOutcome>;
-  // 段を接続する（時間制限は接続処理の宣言が持つ）。失敗は例外で知らせる。
+  // 段を接続する（時間制限は接続処理の宣言が持つ）。失敗は例外で知らせる。接続の命令を実行する前に失敗したら NotAttemptedError を投げる。
   connect(stage: RouteStage): Promise<void>;
   // 段を切断する。失敗は例外で知らせる。
   disconnect(stage: RouteStage): Promise<void>;
@@ -144,9 +147,11 @@ export class RouteController {
     for (const [index, stage] of stages.entries()) {
       const outcome = await this.applyRoute({ stages: identify(stages), length, traffic: "off" });
       if (!outcome.ok) return fail(stage.position, "chain-apply-failed", { attempted: index, proxyBlocked: outcome.blocked });
-      const connected = await attempt(() => this.ports.connect(stage));
-      this.ports.audit({ action: "connect", position: stage.position, deviceId: stage.deviceId, result: connected ? "ok" : "failed" });
-      if (!connected) return fail(stage.position, "connect-failed", { attempted: index + 1, proxyBlocked: false });
+      const connectOutcome = await this.connectStage(stage);
+      // 接続の命令を実行する前に失敗した段は、接続を試みていないため切断の対象に含めない。
+      if (connectOutcome === "notAttempted") return fail(stage.position, "connect-failed", { attempted: index, proxyBlocked: false });
+      this.ports.audit({ action: "connect", position: stage.position, deviceId: stage.deviceId, result: connectOutcome === "connected" ? "ok" : "failed" });
+      if (connectOutcome === "failed") return fail(stage.position, "connect-failed", { attempted: index + 1, proxyBlocked: false });
     }
 
     // 5. 全段が揃ったら、通信を通す。
@@ -158,12 +163,15 @@ export class RouteController {
     return opened.mtu === undefined ? { ok: true } : { ok: true, mtu: opened.mtu };
   }
 
-  /** 確立した経路を切断する。確立していなければ何もせず、待機の状態を返す。 */
-  async disconnect(): Promise<RouteTeardownResult> {
-    const stages = this.active;
-    if (stages === undefined) return { returnedToIdle: true, blocked: false };
+  /**
+   * 経路を切断する。段の一覧を渡せば、この操作の中で確立していなくても、その段を切断して待機に戻す（プロセスの再起動後の切断に使う）。
+   * 渡さなければ、この操作で確立した経路を切断する。確立していなければ何もせず、待機の状態を返す。
+   */
+  async disconnect(stages?: RouteStage[]): Promise<RouteTeardownResult> {
+    const target = stages ?? this.active;
     this.active = undefined;
-    return this.teardown(stages, stages.length);
+    if (target === undefined) return { returnedToIdle: true, blocked: false };
+    return this.teardown(target, target.length);
   }
 
   // 後始末: 接続を試みた段を内側から切断し、proxy を段なしの off に戻し、全段を待機に戻す。切断に失敗した段は再起動して待機に戻す。
@@ -186,6 +194,16 @@ export class RouteController {
       if (!(await this.placeStage(stage, undefined, disconnectFailed.has(index)))) returnedToIdle = false;
     }
     return { returnedToIdle, blocked };
+  }
+
+  // 段の接続。命令を実行する前の失敗（NotAttemptedError）と、命令の失敗を区別する。
+  private async connectStage(stage: RouteStage): Promise<"connected" | "failed" | "notAttempted"> {
+    try {
+      await this.ports.connect(stage);
+      return "connected";
+    } catch (error) {
+      return error instanceof NotAttemptedError ? "notAttempted" : "failed";
+    }
   }
 
   private async placeStage(stage: RouteStage, placement: { position: number; length: number } | undefined, restart = false): Promise<boolean> {

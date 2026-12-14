@@ -1,24 +1,24 @@
-// 責務: 現在の接続状態取得（GET）と接続/切断の制御（PUT）。
-//`GET/PUT /v1/connection`に対応する。
+// 責務: 現在の接続状態取得（GET）と接続/切断の制御（PUT）。`GET/PUT /v1/connection`に対応する。接続と切断は経路サービス（出口の段コンテナ）へ渡し、順番待ちはそこで行う。
 
 import type { FastifyPluginAsyncTypebox } from "@fastify/type-provider-typebox";
+import type { Provider } from "../providers/provider-registry.js";
 import {
   ConnectionStatusSchema,
   ConnectionPutBodySchema,
   ErrorResponseSchema,
+  type ConnectionPutBody,
+  type ConnectionStatus,
 } from "../schemas/connection.js";
-import { getActiveProvider } from "../providers/active-provider-store.js";
-import { assertNotSwitching } from "../providers/provider-switcher.js";
-import { resolveArgv } from "../profile/placeholder-resolver.js";
-import { parseConnectionOutput } from "../profile/response-parser.js";
-import { isCommandSuccess } from "../profile/command-success.js";
-import { executeVendorCommand } from "../proxy-client/proxy-client.js";
-import { CommandExecutionError } from "../errors.js";
-import { pickFailureOutput } from "../lib/failure-output.js";
-import { reconcileLocation } from "../connection-state/connection-state-store.js";
-import { applyConnectionChange } from "../connection-state/apply-connection.js";
 
-export const registerConnectionRoute: FastifyPluginAsyncTypebox = async (fastify) => {
+/** 今の接続系の操作を担う経路サービス（出口の段コンテナに対して行う）。 */
+export interface ConnectionRouteService {
+  exitStatus(): Promise<ConnectionStatus>;
+  exitConnect(body: ConnectionPutBody): Promise<ConnectionStatus>;
+  exitDisconnect(): Promise<ConnectionStatus>;
+  disconnectOf(provider: Provider): Promise<void>;
+}
+
+export const registerConnectionRoute: FastifyPluginAsyncTypebox<{ service: ConnectionRouteService }> = async (fastify, options) => {
   fastify.get(
     "/v1/connection",
     {
@@ -30,31 +30,7 @@ export const registerConnectionRoute: FastifyPluginAsyncTypebox = async (fastify
         },
       },
     },
-    async () => {
-      const provider = getActiveProvider();
-      const { profile } = provider;
-      const argv = resolveArgv(profile, "status", {});
-      const result = await executeVendorCommand(provider.id, {
-        vendor: profile.vendor,
-        binary: profile.binary,
-        resolvedArgv: argv,
-        timeoutMs: profile.actions.status.timeoutMs,
-      });
-      // status/connect/disconnectはcompletionPatternを指定しないため、exitCodeがnull
-      // （プロセス実行継続中）になることはない。念のため-1（既存のタイムアウト表現）へ正規化する。
-      const exitCode = result.exitCode ?? -1;
-      // 未ログイン時のstatusが非ゼロで終了するCLI向けに、successPatternが定義されていれば
-      // 非ゼロexitでも成功とみなす（PUT /v1/connectionのapply-connection.tsと同じ判定。
-      // 一致時の出力は「未接続」を示す文言のためparseConnectionOutputが自然にdisconnectedと判定する）。
-      if (!isCommandSuccess(profile.actions.status, result)) {
-        throw new CommandExecutionError(
-          "status command failed",
-          exitCode,
-          pickFailureOutput(result.stderr, result.stdout),
-        );
-      }
-      return reconcileLocation(provider.id, parseConnectionOutput(profile.outputFormat, result.stdout, profile.output));
-    },
+    async () => options.service.exitStatus(),
   );
 
   fastify.put(
@@ -73,12 +49,6 @@ export const registerConnectionRoute: FastifyPluginAsyncTypebox = async (fastify
         },
       },
     },
-    async (request) => {
-      assertNotSwitching();
-      const provider = getActiveProvider();
-      // 接続先の解決・CLI実行・成否判定・永続化はapplyConnectionChange（Phase 16で切り出し。
-      // 起動時の接続復元（restore-connection.ts）と共有する）が行う。
-      return applyConnectionChange(provider, request.body);
-    },
+    async (request) => (request.body.connect ? options.service.exitConnect(request.body) : options.service.exitDisconnect()),
   );
 };

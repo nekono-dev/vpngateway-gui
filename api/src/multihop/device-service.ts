@@ -77,12 +77,17 @@ export class DeviceService {
   }
 }
 
-/** 本番の DeviceService を作る。依頼の置き場は API コンテナに mount された slot-requests（/var/lib/vpngwgui-slots）。 */
-export function createProductionDeviceService(): DeviceService {
+/** 本番の段コンテナの依頼の口。依頼の置き場は API コンテナに mount された slot-requests（/var/lib/vpngwgui-slots）。 */
+export function productionSlotRequest(): SlotRequest {
   const slotRoot = "/var/lib/vpngwgui-slots";
+  return new SlotRequest(join(slotRoot, "requests"), join(slotRoot, "responses"));
+}
+
+/** 本番の DeviceService を作る。 */
+export function createProductionDeviceService(): DeviceService {
   return new DeviceService({
     registry: new DeviceRegistry(join(stateDir(), "devices.json")),
-    slot: new SlotRequest(join(slotRoot, "requests"), join(slotRoot, "responses")),
+    slot: productionSlotRequest(),
     providerIds: () => getProviders().map((provider) => provider.id),
   });
 }

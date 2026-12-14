@@ -6,9 +6,10 @@ import { ActiveProviderBodySchema, ActiveProviderSchema, ProvidersResponseSchema
 import { getActiveProvider } from "../providers/active-provider-store.js";
 import { getProviders } from "../providers/provider-registry.js";
 import { switchProvider } from "../providers/provider-switcher.js";
+import type { Provider } from "../providers/provider-registry.js";
 import { checkRunnerHealth } from "../proxy-client/proxy-client.js";
 
-export const registerProvidersRoute: FastifyPluginAsyncTypebox = async (fastify) => {
+export const registerProvidersRoute: FastifyPluginAsyncTypebox<{ disconnectRoute: (provider: Provider) => Promise<void> }> = async (fastify, options) => {
   fastify.get(
     "/v1/providers",
     { schema: { response: { 200: ProvidersResponseSchema } } },
@@ -46,7 +47,7 @@ export const registerProvidersRoute: FastifyPluginAsyncTypebox = async (fastify)
       },
     },
     async (request) => {
-      const provider = await switchProvider(request.body.providerId);
+      const provider = await switchProvider(request.body.providerId, options.disconnectRoute);
       return { id: provider.id, displayName: provider.displayName };
     },
   );

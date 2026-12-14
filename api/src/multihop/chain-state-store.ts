@@ -10,6 +10,8 @@ export type ChainHopStatus = {
   position: number;
   locationId: string;
   provider: string;
+  // 段のデバイスの番号（出口の段コンテナ）。古い保存内容には無い。
+  deviceId?: string;
   selection: "random" | "provider" | "manual";
   state: "connected" | "disconnected" | "unknown";
   onFailure: "dropHop" | "blockAll";
@@ -89,9 +91,11 @@ export function saveChainStatus(status: ChainStatus): void {
   writeFileSync(file, JSON.stringify({ ...status, hops }));
 }
 
-export function toConnectionStatus(status: ChainStatus, provider: string): ConnectionStatus | undefined {
+// deviceId が指定され、保存された段が別のデバイスのものなら、その保存内容は対象の接続先を表さないため undefined を返す。
+export function toConnectionStatus(status: ChainStatus, provider: string, deviceId?: string): ConnectionStatus | undefined {
   if (status.hops.length !== 1 || status.hops[0].provider !== provider) return undefined;
   const hop = status.hops[0];
+  if (deviceId !== undefined && hop.deviceId !== undefined && hop.deviceId !== deviceId) return undefined;
   if (status.state !== "connected" || hop.state !== "connected") return { status: "disconnected" };
   return {
     status: "connected",

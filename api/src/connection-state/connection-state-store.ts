@@ -51,6 +51,7 @@ export function saveConnectedLocation(
   providerId: string,
   requested: { locationId?: string; country?: string },
   location: string | undefined,
+  deviceId?: string,
 ): void {
   saveChainStatus({
     state: "connected",
@@ -61,6 +62,7 @@ export function saveConnectedLocation(
       selection: "manual",
       state: "connected",
       onFailure: "blockAll",
+      ...(deviceId === undefined ? {} : { deviceId }),
       ...(requested.country ? { country: requested.country } : {}),
       ...(location ? { location } : {}),
     }],
@@ -89,13 +91,13 @@ export function clearConnectedLocation(providerId: string): void {
  * 例: reconcileLocation("vendora", { status: "connected", location: "TOKYO" })
  *     // => { status: "connected", location: "TOKYO", country: "jp", locationId: "jp-tokyo" }
  */
-export function reconcileLocation(providerId: string, observed: ConnectionStatus): ConnectionStatus {
+export function reconcileLocation(providerId: string, observed: ConnectionStatus, deviceId?: string): ConnectionStatus {
   if (observed.status !== "connected") {
     clearConnectedLocation(providerId);
     return observed;
   }
   const storedStatus = getChainStatus();
-  const legacy = storedStatus ? toConnectionStatus(storedStatus, providerId) : undefined;
+  const legacy = storedStatus ? toConnectionStatus(storedStatus, providerId, deviceId) : undefined;
   if (!legacy) return observed;
   const stored = { country: legacy.country, location: legacy.location, locationId: legacy.locationId };
   if (stored.location && observed.location && stored.location !== observed.location) {

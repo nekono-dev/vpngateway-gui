@@ -7,7 +7,7 @@ import { registerConnectionLocationsRoute } from "./routes/connection-locations.
 import { registerConnectionCityTabRoute } from "./routes/connection-city-tab.js";
 import { registerConnectionServersRoute } from "./routes/connection-servers.js";
 import { registerConnectionCitiesRoute } from "./routes/connection-cities.js";
-import { registerConnectionRoute } from "./routes/connection.js";
+import { registerConnectionRoute, type ConnectionRouteService } from "./routes/connection.js";
 import { registerConnectionCapabilitiesRoute } from "./routes/connection-capabilities.js";
 import { registerConnectionAvailableLocationsRoute } from "./routes/connection-available-locations.js";
 import { registerConnectionConfigRoute } from "./routes/connection-config.js";
@@ -59,7 +59,7 @@ function isSchemaValidationError(error: unknown): boolean {
  * 出力: ルート登録・エラーハンドラ設定済みのFastifyインスタンス。
  * 例: const app = buildApp(); await app.listen({ port: 3000 });
  */
-export function buildApp(options: { webHttpsEnabled?: boolean; logger?: FastifyServerOptions["logger"]; chainService?: ChainRouteService } = {}) {
+export function buildApp(options: { webHttpsEnabled?: boolean; logger?: FastifyServerOptions["logger"]; chainService?: ChainRouteService; connectionService?: ConnectionRouteService } = {}) {
   const app = Fastify({ logger: options.logger ?? true }).withTypeProvider<TypeBoxTypeProvider>();
   const secureSessionCookies = options.webHttpsEnabled === true;
 
@@ -167,7 +167,8 @@ export function buildApp(options: { webHttpsEnabled?: boolean; logger?: FastifyS
   app.register(registerConnectionCityTabRoute);
   app.register(registerConnectionServersRoute);
   app.register(registerConnectionCitiesRoute);
-  app.register(registerConnectionRoute);
+  const connectionService = options.connectionService ?? createProductionChainService();
+  app.register(registerConnectionRoute, { service: connectionService });
   app.register(registerConnectionChainRoute, { service: options.chainService ?? createProductionChainService() });
   app.register(registerConnectionCapabilitiesRoute);
   app.register(registerConnectionAvailableLocationsRoute);
@@ -175,7 +176,7 @@ export function buildApp(options: { webHttpsEnabled?: boolean; logger?: FastifyS
   app.register(registerConnectionLogRoute);
   app.register(registerConnectionGatewayRoute);
   app.register(registerSessionRoute);
-  app.register(registerProvidersRoute);
+  app.register(registerProvidersRoute, { disconnectRoute: (provider) => connectionService.disconnectOf(provider) });
   app.register(registerOperatorRoute, { secureSessionCookies });
   app.register(registerOperatorSessionRoute, { secureSessionCookies });
   app.register(registerVerificationsRoute);

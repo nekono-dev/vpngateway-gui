@@ -162,7 +162,7 @@ export async function applyConnectionChange(provider: Provider, body: Connection
   if (status.status === "connected") {
     // 接続先を指定した接続に加え、自動接続（target無し。接続先を選べないプラン等）でも空の内容で保存する
     // （Phase 16: 「接続中であったこと自体」が起動時の接続復元の手がかりになるため）。
-    saveConnectedLocation(provider.id, target ? { locationId: target.id, country: target.country } : {}, status.location);
+    saveConnectedLocation(provider.id, target ? { locationId: target.id, country: target.country } : {}, status.location, deviceId);
     if (target) {
       saveLastLocationId(provider.id, target.id);
       return { ...status, country: target.country, locationId: target.id };
