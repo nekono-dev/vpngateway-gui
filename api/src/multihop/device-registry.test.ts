@@ -1,4 +1,4 @@
-// 責務: DeviceRegistry がデバイスごとの識別情報とログイン状態を永続化し、不変値を守ることを確かめる。
+// 責務: DeviceRegistry がデバイスの識別の項目を永続化し、登録後の変更を拒否することを確かめる。
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,44 +18,44 @@ async function registry(): Promise<{ registry: DeviceRegistry; filePath: string 
   return { registry: new DeviceRegistry(filePath), filePath };
 }
 
+const exitA = { deviceId: "0a1b2c3d4e5", provider: "provider-a", role: "exit" as const, hopId: "exit", mac: "02:00:00:00:00:01" };
+const hopA = { deviceId: "1f2e3d4c5b6", provider: "provider-a", role: "hop" as const, hopId: "hop-1", mac: "02:00:00:00:00:02" };
+
 describe("DeviceRegistry", () => {
-  it("同一 provider の複数デバイスを保持し、ログイン状態と登録値を再起動後も復元する", async () => {
+  it("識別の項目だけを保存し、再起動後も同じ内容を復元する", async () => {
     const { registry: first, filePath } = await registry();
-    await first.register({ deviceId: "device-a", provider: "provider-a", role: "exit", mac: "02:00:00:00:00:01", volume: "vol-a", runnerSlot: "slot-a", runnerImage: "image-a", runnerNetwork: "net-a", dataPath: "/data" });
-    await first.register({ deviceId: "device-b", provider: "provider-a", role: "hop", mac: "02:00:00:00:00:02", volume: "vol-b", runnerSlot: "slot-b", runnerImage: "image-b", runnerNetwork: "net-b", dataPath: "/data" });
-    await first.setLoginState("device-a", "loggedIn");
-    await first.setLoginState("device-b", "notLoggedIn");
+    await first.register(exitA);
+    await first.register(hopA);
 
     const restored = new DeviceRegistry(filePath);
-    const records = await restored.list("provider-a");
-    expect(records.map(({ deviceId, role, mac, volume, runnerSlot, runnerImage, runnerNetwork, dataPath, loginState }) => ({ deviceId, role, mac, volume, runnerSlot, runnerImage, runnerNetwork, dataPath, loginState }))).toEqual([
-      { deviceId: "device-a", role: "exit", mac: "02:00:00:00:00:01", volume: "vol-a", runnerSlot: "slot-a", runnerImage: "image-a", runnerNetwork: "net-a", dataPath: "/data", loginState: "loggedIn" },
-      { deviceId: "device-b", role: "hop", mac: "02:00:00:00:00:02", volume: "vol-b", runnerSlot: "slot-b", runnerImage: "image-b", runnerNetwork: "net-b", dataPath: "/data", loginState: "notLoggedIn" },
-    ]);
+    expect(await restored.list("provider-a")).toEqual([{ ...exitA }, { ...hopA }]);
+    expect(JSON.parse(await readFile(filePath, "utf8"))).toEqual([{ ...exitA }, { ...hopA }]);
   });
 
-  it("登録後の MAC・volume の変更を拒否する", async () => {
+  it("同じ内容の再登録は既存の記録を返し、件数を増やさない", async () => {
     const { registry: store } = await registry();
-    await store.register({ deviceId: "device-a", provider: "provider-a", role: "exit", mac: "02:00:00:00:00:01", volume: "vol-a", runnerSlot: "slot-a", runnerImage: "image-a", runnerNetwork: "net-a", dataPath: "/data" });
-    await expect(store.register({ deviceId: "device-a", provider: "provider-a", role: "exit", mac: "02:00:00:00:00:03", volume: "vol-a", runnerSlot: "slot-a", runnerImage: "image-a", runnerNetwork: "net-a", dataPath: "/data" })).rejects.toThrow();
-    await expect(store.register({ deviceId: "device-a", provider: "provider-a", role: "exit", mac: "02:00:00:00:00:01", volume: "vol-c", runnerSlot: "slot-a", runnerImage: "image-a", runnerNetwork: "net-a", dataPath: "/data" })).rejects.toThrow();
+    await store.register(exitA);
+    await expect(store.register(exitA)).resolves.toEqual(exitA);
+    expect(await store.list()).toHaveLength(1);
   });
 
-  it("異なる deviceId で既存の runnerSlot を登録できない", async () => {
+  it("登録後の MAC・提供元・役割・段の名前の変更を拒否する", async () => {
     const { registry: store } = await registry();
-    await store.register({ deviceId: "device-a", provider: "provider-a", role: "exit", mac: "02:00:00:00:00:01", volume: "vol-a", runnerSlot: "slot-a", runnerImage: "image-a", runnerNetwork: "net-a", dataPath: "/data" });
-    await expect(store.register({ deviceId: "device-b", provider: "provider-a", role: "hop", mac: "02:00:00:00:00:02", volume: "vol-b", runnerSlot: "slot-a", runnerImage: "image-a", runnerNetwork: "net-a", dataPath: "/data" })).rejects.toThrow();
+    await store.register(hopA);
+    await expect(store.register({ ...hopA, mac: "02:00:00:00:00:03" })).rejects.toThrow();
+    await expect(store.register({ ...hopA, provider: "provider-b" })).rejects.toThrow();
+    await expect(store.register({ ...hopA, role: "exit" })).rejects.toThrow("役割");
+    await expect(store.register({ ...hopA, hopId: "hop-2" })).rejects.toThrow();
   });
 
-  it("役割（入口 hop・出口 exit）を保存し、登録後の役割の変更を拒否する", async () => {
-    const { registry: store, filePath } = await registry();
-    await store.register({ deviceId: "device-a", provider: "provider-a", role: "hop", mac: "02:00:00:00:00:01", volume: "vol-a", runnerSlot: "slot-a", runnerImage: "image-a", runnerNetwork: "net-a", dataPath: "/data" });
-    expect(JSON.parse(await readFile(filePath, "utf8"))).toEqual([expect.objectContaining({ deviceId: "device-a", role: "hop" })]);
-    await expect(store.register({ deviceId: "device-a", provider: "provider-a", role: "exit", mac: "02:00:00:00:00:01", volume: "vol-a", runnerSlot: "slot-a", runnerImage: "image-a", runnerNetwork: "net-a", dataPath: "/data" })).rejects.toThrow("役割");
+  it("別のデバイスに既存の MAC を登録できない", async () => {
+    const { registry: store } = await registry();
+    await store.register(exitA);
+    await expect(store.register({ ...hopA, mac: exitA.mac })).rejects.toThrow("MAC");
   });
 
   it("役割に exit と hop 以外の値を受け付けない", async () => {
     const { registry: store } = await registry();
-    await expect(store.register({ deviceId: "device-a", provider: "provider-a", role: "standby" as unknown as "hop", mac: "02:00:00:00:00:01", volume: "vol-a", runnerSlot: "slot-a", runnerImage: "image-a", runnerNetwork: "net-a", dataPath: "/data" })).rejects.toThrow("役割");
+    await expect(store.register({ ...exitA, role: "standby" as unknown as "hop" })).rejects.toThrow("役割");
   });
 });

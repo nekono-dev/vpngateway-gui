@@ -1,4 +1,4 @@
-// 責務: 段ごとのデバイス識別情報とログイン状態を永続保存し、不変値の変更を拒否する。
+// 責務: 段ごとのデバイスの識別の項目（番号・提供元・役割・段の名前・MAC）を永続保存し、登録後の変更を拒否する。イメージや保存領域はベンダーの宣言で決まるため記録しない。
 
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -6,30 +6,16 @@ import { dirname } from "node:path";
 // 段の役割。出口（exit）は経路の最後の段、入口（hop）はそれより前の段。登録の時点で決まり、変えられない。
 export type DeviceRole = "exit" | "hop";
 
+// デバイスの識別の項目。出口の段の名前は "exit"。
 export interface DeviceRecord {
   deviceId: string;
   provider: string;
   role: DeviceRole;
+  hopId: string;
   mac: string;
-  volume: string;
-  runnerSlot: string;
-  runnerImage: string;
-  runnerNetwork: string;
-  dataPath: string;
-  loginState: "loggedIn" | "notLoggedIn" | "unknown";
 }
 
-export interface DeviceRegistration {
-  deviceId: string;
-  provider: string;
-  role: DeviceRole;
-  mac: string;
-  volume: string;
-  runnerSlot: string;
-  runnerImage: string;
-  runnerNetwork: string;
-  dataPath: string;
-}
+export type DeviceRegistration = DeviceRecord;
 
 export class DeviceRegistry {
   private records: Map<string, DeviceRecord> | undefined;
@@ -50,6 +36,7 @@ export class DeviceRegistry {
       .map((record) => ({ ...record }));
   }
 
+  // 同じ内容の再登録は既存の記録を返す。内容が違えば変更として拒否する。
   async register(input: DeviceRegistration): Promise<DeviceRecord> {
     await this.load();
     const records = this.records as Map<string, DeviceRecord>;
@@ -61,29 +48,18 @@ export class DeviceRegistry {
       if (existing.role !== input.role) {
         throw new Error("登録済みデバイスの役割は変更できません");
       }
-      if (existing.mac !== input.mac || existing.volume !== input.volume) {
-        throw new Error("登録済みデバイスの MAC と volume は変更できません");
-      }
-      if (existing.provider !== input.provider || existing.runnerSlot !== input.runnerSlot || existing.runnerImage !== input.runnerImage || existing.runnerNetwork !== input.runnerNetwork || existing.dataPath !== input.dataPath) {
-        throw new Error("登録済みデバイスの宣言値は変更できません");
+      if (existing.mac !== input.mac || existing.provider !== input.provider || existing.hopId !== input.hopId) {
+        throw new Error("登録済みデバイスの MAC・提供元・段の名前は変更できません");
       }
       return { ...existing };
     }
-    if ([...records.values()].some((record) => record.mac === input.mac || record.volume === input.volume || record.runnerSlot === input.runnerSlot)) {
-      throw new Error("MAC・volume・runnerSlot はデバイス間で一意である必要があります");
+    if ([...records.values()].some((record) => record.mac === input.mac)) {
+      throw new Error("MAC はデバイス間で一意である必要があります");
     }
-    const record: DeviceRecord = { ...input, loginState: "unknown" };
+    const record: DeviceRecord = { deviceId: input.deviceId, provider: input.provider, role: input.role, hopId: input.hopId, mac: input.mac };
     records.set(record.deviceId, record);
     await this.persist();
     return { ...record };
-  }
-
-  async setLoginState(deviceId: string, loginState: DeviceRecord["loginState"]): Promise<void> {
-    await this.load();
-    const record = (this.records as Map<string, DeviceRecord>).get(deviceId);
-    if (!record) throw new Error("未登録の deviceId です");
-    record.loginState = loginState;
-    await this.persist();
   }
 
   private async load(): Promise<void> {

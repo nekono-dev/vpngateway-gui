@@ -4,11 +4,21 @@ import { getProviders } from "./providers/provider-registry.js";
 import { restoreConnectionOnStartup } from "./connection-state/restore-connection.js";
 import { notifyCurrentSettings, notifyStartupSettings } from "./settings/settings-notification-queue.js";
 import { startApiServer } from "./server.js";
+import { createProductionDeviceService } from "./multihop/device-service.js";
 
 async function main(): Promise<void> {
   const providers = getProviders();
   const app = await startApiServer();
   app.log.info({ providers: providers.map((provider) => provider.id) }, "enabled VPN providers loaded");
+
+  // 起動時に、選べる全提供元の出口の段コンテナを待機状態に用意する（準備できない提供元は警告を残す）。
+  void createProductionDeviceService().prepareExits().then((results) => {
+    for (const result of results) {
+      if (result.status === "host_not_prepared") app.log.warn({ provider: result.provider, guidance: result.guidance }, "exit device is not prepared");
+    }
+  }).catch((error: unknown) => {
+    app.log.warn({ error }, "failed to prepare exit devices");
+  });
 
   void notifyStartupSettings((error) => {
     app.log.warn({ error }, "failed to push current settings to proxy at startup");
