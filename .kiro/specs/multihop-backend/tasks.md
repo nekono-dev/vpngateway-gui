@@ -195,7 +195,7 @@
   - _Boundary: ChainService_
   - _Requirements: 1.3, 5.3, 10.1, 10.3_
 
-- [ ] 3.5 今の画面のログイン操作を、出口の段コンテナに向ける
+- [x] 3.5 今の画面のログイン操作を、出口の段コンテナに向ける
   - ログイン・状態・ログアウトは対象のデバイスを引数にする処理にまとめ、今の画面の操作は選択中の提供元の出口デバイスに対して行う。状態の結果の保持はデバイスごとに分ける
   - ログインが失われていたら再ログインが必要と返す
   - 流用: `routes/session.ts`、`session-probe.ts`
@@ -457,3 +457,4 @@
 - 3.3 の受け入れ済みの限界: ① 本番の口（`SlotRequest.place`・ログイン確認・`applyChain`・`applyConnectionChange`・監査）の結線と `ChainService` への結線は 3.4 / 3.7。② 接続状態の保存（`saveConnectedLocation` 等）は提供元の単位のまま（段ごとに分けるのは 3.4 / 3.5）。③ 本番の確認アダプタが `evaluateAccountOutput` からプランの制限を作る部分は未実装。④ 通信を通す（open）の失敗は proxy の応答に段の情報がないため出口の位置で報告。⑤ `RouteController` 自身は全体の期限を持たない（段ごとの宣言の時間制限と proxy の 30 秒のみ。全体の期限は配線で決める）。⑥ 要件 2.8（使用済みの接続先の除外）は未実装。⑦ 実機の出力・ping・MTU は 5.x。
 - 3.4: 今の接続系（GET/PUT `/v1/connection`）と提供元の切替は `ChainService` の順番待ち（`operation-queue.ts` の `routeQueue`）で直列に実行し、出口の段コンテナ（`deviceIdFor` の exit）を呼ぶ（`exit-route.ts` が `RouteController` と本番の口を結ぶ）。接続は `RouteController.establish`（段数 1）、切断は保存済みの経路（`route.json` の計画）の全段を `RouteController.disconnect(stages)` で切る（保存が無い・読めない・別の提供元なら出口 1 段）。切替は、同じ経路切断で proxy の通信停止と待機への復帰を確認してから提供元を更新（失敗時は切り替えない）。接続命令の前に失敗した段は切断しない（`NotAttemptedError`）。保存した接続状態は出口の番号（deviceId）を持ち、別デバイスの保存は無視。失敗の応答: plan-unavailable→403、relogin-required・connect-failed→422、その他→502。
 - 3.4 の受け入れ済みの限界: ① `route.json` の書き込みは本番では未結線（3.7 / 3.9）なので、本番の切断は当面出口 1 段。② 再起動後の復元（`restore-connection.ts`）は提供元のランナーのまま（3.9 で置き換え）。③ プラン制限（restricted）は未実装（`checkExitLogin` は restricted:false 固定）。④ 接続中に別の接続先で PUT すると establish が通信を一度止め待機へ置き直すため、実機で接続が一度切れる可能性（4.5 で確認）。⑤ 本番の `/v1/connection` はホスト準備と段コンテナの起動が無い環境では 502（旧ランナー前提の動作は 4.1 の切り替えまで）。⑥ `POST/DELETE /v1/connection/chain` は 501 のまま（3.7）。提供元の利用可否・一覧・ログインは提供元のランナーのまま（3.5・3.6）。⑦ 切替の通知が切断分も含め複数回になる。
+- 3.5: 今の画面のログイン・状態・ログアウトは `session/session-service.ts`（`exitTarget` / `sessionStatus` / `sessionLogin` / `sessionLogout`）経由で、選択中の提供元の出口デバイスを指す。`session-probe.ts` のキャッシュと同時実行の集約はデバイス番号キー（`getSessionInfo(provider, deviceId)` / `invalidateSessionInfo(deviceId)`）。「再ログインが必要」は既存の `loggedIn: false` の応答で表す（応答の形・API 定義・web の生成クライアントは変えない）。ログアウトの接続先の消去は出口デバイスのときだけ。`connection-capabilities.ts` / `connection-available-locations.ts` は probe の新しい引数に合わせ 1 行ずつ変更（判定も出口デバイスで行う。出口の段が無い環境では「不明」で制限なし。3.6 と重なる）。

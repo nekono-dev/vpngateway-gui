@@ -13,8 +13,13 @@ vi.mock("../proxy-client/proxy-client.js", () => ({ executeVendorCommand: execut
 const { evaluateAccountOutput, getSessionInfo, invalidateSessionInfo } = await import("./session-probe.js");
 const { getProviders } = await import("../providers/provider-registry.js");
 
+const { deviceIdFor } = await import("../multihop/device-service.js");
+
 const provider = getProviders()[0];
 const account = provider.profile.actions.account!;
+// 判定の対象は段のデバイス。出口と、入口の段（試験用の名前）を分けて扱う。
+const EXIT = deviceIdFor({ provider: provider.id, role: "exit" });
+const HOP = deviceIdFor({ provider: provider.id, role: "hop", hopId: "hop1" });
 
 const FREE_OUTPUT = "Setting  Value\nnetshield  Upgrade to enable\nTo upgrade to VPN Plus visit: https://account.protonvpn.com/pricing";
 const PAID_OUTPUT = "Setting  Value\nnetshield  off\nUse 'protonvpn config set <setting> <value>' to change settings.";
@@ -65,45 +70,64 @@ describe("evaluateAccountOutput", () => {
 describe("getSessionInfo", () => {
   beforeEach(() => {
     executeVendorCommandMock.mockReset();
-    invalidateSessionInfo(provider.id);
+    invalidateSessionInfo(EXIT);
+    invalidateSessionInfo(HOP);
   });
 
   it("判定結果を30秒間キャッシュし、同じ期間の再取得ではCLIを起動しない", async () => {
     executeVendorCommandMock.mockResolvedValue({ exitCode: 0, stdout: FREE_OUTPUT, stderr: "" });
-    const first = await getSessionInfo(provider);
-    const second = await getSessionInfo(provider);
+    const first = await getSessionInfo(provider, EXIT);
+    const second = await getSessionInfo(provider, EXIT);
     expect(first.plan?.id).toBe("free");
     expect(second).toEqual(first);
     expect(executeVendorCommandMock).toHaveBeenCalledTimes(1);
   });
 
-  it("invalidateSessionInfoで破棄すると再判定する", async () => {
+  it("判定のCLIは、引数で渡した段のデバイスに対して実行する", async () => {
+    executeVendorCommandMock.mockResolvedValue({ exitCode: 0, stdout: FREE_OUTPUT, stderr: "" });
+    await getSessionInfo(provider, EXIT);
+    expect(executeVendorCommandMock.mock.calls[0][2]).toBe(EXIT);
+  });
+
+  it("結果の保持はデバイスごとに分ける（別の段の判定で、出口のキャッシュを使わない）", async () => {
     executeVendorCommandMock.mockResolvedValueOnce({ exitCode: 0, stdout: FREE_OUTPUT, stderr: "" });
-    await getSessionInfo(provider);
-    invalidateSessionInfo(provider.id);
     executeVendorCommandMock.mockResolvedValueOnce({ exitCode: 0, stdout: PAID_OUTPUT, stderr: "" });
-    expect((await getSessionInfo(provider)).plan?.id).toBe("paid");
+    expect((await getSessionInfo(provider, EXIT)).plan?.id).toBe("free");
+    expect((await getSessionInfo(provider, HOP)).plan?.id).toBe("paid");
     expect(executeVendorCommandMock).toHaveBeenCalledTimes(2);
+    expect(executeVendorCommandMock.mock.calls[1][2]).toBe(HOP);
+  });
+
+  it("invalidateSessionInfoは、その段のデバイスの結果だけ破棄する", async () => {
+    executeVendorCommandMock.mockResolvedValue({ exitCode: 0, stdout: FREE_OUTPUT, stderr: "" });
+    await getSessionInfo(provider, EXIT);
+    await getSessionInfo(provider, HOP);
+    invalidateSessionInfo(EXIT);
+    executeVendorCommandMock.mockResolvedValueOnce({ exitCode: 0, stdout: PAID_OUTPUT, stderr: "" });
+    expect((await getSessionInfo(provider, EXIT)).plan?.id).toBe("paid");
+    expect(executeVendorCommandMock).toHaveBeenCalledTimes(3);
+    await getSessionInfo(provider, HOP);
+    expect(executeVendorCommandMock).toHaveBeenCalledTimes(3);
   });
 
   it("同時に来た要求は1回のCLI実行にまとめる", async () => {
     executeVendorCommandMock.mockImplementation(
       () => new Promise((resolve) => setTimeout(() => resolve({ exitCode: 0, stdout: PAID_OUTPUT, stderr: "" }), 20)),
     );
-    const results = await Promise.all([getSessionInfo(provider), getSessionInfo(provider), getSessionInfo(provider)]);
+    const results = await Promise.all([getSessionInfo(provider, EXIT), getSessionInfo(provider, EXIT), getSessionInfo(provider, EXIT)]);
     expect(executeVendorCommandMock).toHaveBeenCalledTimes(1);
     expect(results.every((info) => info.loggedIn === true)).toBe(true);
   });
 
   it("プロキシ未応答などで実行に失敗したら不明（空）を返し、キャッシュしない", async () => {
     executeVendorCommandMock.mockRejectedValueOnce(new Error("proxy down"));
-    expect(await getSessionInfo(provider)).toEqual({});
+    expect(await getSessionInfo(provider, EXIT)).toEqual({});
     executeVendorCommandMock.mockResolvedValueOnce({ exitCode: 0, stdout: PAID_OUTPUT, stderr: "" });
-    expect((await getSessionInfo(provider)).loggedIn).toBe(true);
+    expect((await getSessionInfo(provider, EXIT)).loggedIn).toBe(true);
   });
 
   it("標準エラーだけに未ログインの旨が出ても未ログインと判定する", async () => {
     executeVendorCommandMock.mockResolvedValue({ exitCode: 2, stdout: "", stderr: "Error: Authentication required" });
-    expect(await getSessionInfo(provider)).toEqual({ loggedIn: false });
+    expect(await getSessionInfo(provider, EXIT)).toEqual({ loggedIn: false });
   });
 });

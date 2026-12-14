@@ -6,7 +6,7 @@ import { CapabilitiesResponseSchema } from "../schemas/capabilities.js";
 import { getActiveProvider } from "../providers/active-provider-store.js";
 import { evaluateCapabilities } from "../capabilities/capability-evaluator.js";
 import { getLearnedRestrictions } from "../capabilities/restriction-learner.js";
-import { getSessionInfo } from "../session/session-probe.js";
+import { exitTarget, sessionStatus } from "../session/session-service.js";
 
 export const registerConnectionCapabilitiesRoute: FastifyPluginAsyncTypebox = async (fastify) => {
   fastify.get(
@@ -14,7 +14,7 @@ export const registerConnectionCapabilitiesRoute: FastifyPluginAsyncTypebox = as
     { schema: { response: { 200: CapabilitiesResponseSchema } } },
     async () => {
       const provider = getActiveProvider();
-      const session = await getSessionInfo(provider);
+      const session = await sessionStatus(exitTarget(provider));
       return { capabilities: evaluateCapabilities(provider.profile, session, getLearnedRestrictions(provider.id)) };
     },
   );
