@@ -15,7 +15,7 @@ import type { ChainPlan, HopPlan } from "./chain-planner.js";
 import { deviceIdFor, macFor } from "./device-service.js";
 import { appendRouteAudit } from "./route-audit.js";
 import type { ExitEstablishResult } from "./chain-service.js";
-import { ChainObservation, planPositions, sendRouteContent } from "./connection-monitor.js";
+import { ChainObservation, planPositions, planStages, sendRouteContent } from "./connection-monitor.js";
 import { getSettings } from "../settings/settings-store.js";
 import { loadRoute, saveRoute, singleExitRoute } from "./route-store.js";
 import { NotAttemptedError, RouteController, type RouteChainRequest, type RouteChainOutcome, type RouteFailureReason, type RoutePorts, type RouteStage, type RouteStageCheck } from "./route-controller.js";
@@ -26,6 +26,8 @@ export interface ExitRouteDeps {
   slot: Pick<SlotRequest, "place">;
   applyChain: (input: ChainApplyInput) => Promise<ChainApplyOutcome>;
   checkStage: (provider: Provider, stage: RouteStage) => Promise<RouteStageCheck>;
+  // 段の接続を確かめる（起動時の引き継ぎが使う）。確かめられなければ例外。
+  queryStage: (stage: RouteStage) => Promise<"connected" | "disconnected">;
   activeProvider: () => Provider;
   // 観測の入れ物（通信の扱いと段の状態）。既定は新しい入れ物。本番は監視と共有する。
   observation?: ChainObservation;
@@ -198,6 +200,37 @@ export class ExitRoute {
     await this.settle();
     // 段の観測は、送った後に切断として記録する（settle は切断の意図の段の観測を消すため、順番を守る）。
     for (const position of planPositions(route)) this.observation.hops.set(position, "disconnected");
+  }
+
+  /**
+   * 起動時の引き継ぎ（要件 9）。保存の意図に従う。
+   * 接続中: 段の接続を確かめ、未接続の段があれば保存の計画の接続先で張り直す。全段が接続中（または確かめられない）なら接続の命令は出さず、内容を送って監視に任せる。
+   * 張り直しに失敗したら、状態を切断にして意図を遮断にする（遮断を送る）。
+   * 遮断・切断: 接続せず、保存の内容を送る。
+   */
+  async resume(): Promise<void> {
+    const { route } = loadRoute();
+    if (route.intent !== "connected" || route.plan === undefined) {
+      await this.settle();
+      return;
+    }
+    const stages = planStages(route);
+    const states = await Promise.all(stages.map((stage) => this.deps.queryStage(stage).catch(() => "unknown" as const)));
+    if (!states.includes("disconnected")) {
+      // 接続のまま（確かめられない段は監視の判定に任せる）。接続の命令は出さない。
+      for (const [index, state] of states.entries()) {
+        if (state === "connected") this.observation.hops.set(stages[index].position, "connected");
+      }
+      await this.settle();
+      return;
+    }
+    const provider = this.deps.activeProvider();
+    const result = await new RouteController(new ExitPorts(provider, this.deps)).establish(route.plan);
+    if (!result.ok) {
+      // 張り直せなかった。状態は切断、意図は遮断（計画は残す）。遮断の内容を送る。
+      saveRoute({ ...route, intent: "blocked" });
+    }
+    await this.settle();
   }
 
   /** 出口の 1 段の経路を確立する。失敗は今と同じ種類のエラーで投げる。 */

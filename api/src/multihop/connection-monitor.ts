@@ -21,7 +21,7 @@ export class ChainObservation {
 export const chainObservation = new ChainObservation();
 
 /** 経路の段（計画の段を入口から出口の順に）。 */
-function planStages(route: RouteRecord): RouteStage[] {
+export function planStages(route: RouteRecord): RouteStage[] {
   if (route.plan === undefined) return [];
   return [...route.plan.hops, route.plan.exit].map((hop) => ({ position: hop.position, deviceId: hop.deviceId, provider: hop.provider, hopId: hop.hopId }));
 }
@@ -33,14 +33,15 @@ export function planPositions(route: RouteRecord): number[] {
 
 /**
  * 今の意図から、proxy へ送る内容を決める。
- * 接続中は全段を段数つきで open。遮断の意図は段なしの blocked。切断は段なしの off（設計の表どおり。通信を止めるかは proxy が全体の Kill Switch の設定で決める）。
+ * 接続中は全段を段数つきで open。遮断の意図は、多段（入口のある計画）なら段なしの blocked、段数 1（出口だけ）なら段なしの off（通信の扱いは全体の Kill Switch の設定で決まる。要件 4.7・9.4、設計の表どおり）。切断は段なしの off。
  */
 export function routeContent(route: RouteRecord): RouteChainRequest {
   if (route.intent === "connected" && route.plan !== undefined) {
     const stages = planStages(route);
     return { stages: stages.map((stage) => ({ deviceId: stage.deviceId, provider: stage.provider })), length: route.stageCount ?? stages.length, traffic: "open" };
   }
-  if (route.intent === "blocked") return { stages: [], length: 1, traffic: "blocked" };
+  const multiHop = (route.plan?.hops.length ?? 0) > 0;
+  if (route.intent === "blocked" && multiHop) return { stages: [], length: 1, traffic: "blocked" };
   return { stages: [], length: 1, traffic: "off" };
 }
 

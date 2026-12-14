@@ -85,6 +85,7 @@ describe("connection chain route", () => {
       connect: async () => { throw new Error("unused"); },
       disconnect: async () => ({ status: "disconnected" as const }),
       establish: async () => ({ ok: false as const, reason: "relogin-required" as const, error: new Error("raw") }),
+      resume: async () => undefined,
     };
     const app = withAuthenticatedInject(buildApp({ logger: false, chainService: new ChainService(exit) }));
     const response = await app.inject({ method: "POST", url: "/v1/connection/chain", payload: { exit: { locationId: "jp-tokyo" }, hops: [] } });

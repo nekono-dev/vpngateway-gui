@@ -56,6 +56,7 @@ function exitDeps(overrides: Partial<ExitRouteDeps>): ExitRouteDeps {
     slot: productionSlotRequest(),
     applyChain: (input) => applyChain(input),
     checkStage: checkExitLogin,
+    queryStage: queryStageStatus,
     activeProvider: getActiveProvider,
     ...overrides,
     observation,

@@ -61,8 +61,18 @@ describe("routeContent（今の意図から決まる送り直しの内容）", (
     expect(routeContent(disconnected)).toEqual({ stages: [], length: 1, traffic: "off" });
   });
 
-  it("遮断の意図は段なしで blocked にする", () => {
+  it("段数 1 の遮断の意図は段なしの off にする（通信の扱いは Kill Switch に従う）", () => {
     const blocked = singleExitRoute("blocked", { provider: "p", deviceId: "dev-exit" });
+    expect(routeContent(blocked)).toEqual({ stages: [], length: 1, traffic: "off" });
+  });
+
+  it("多段（入口のある計画）の遮断の意図は段なしで blocked にする", () => {
+    const blocked = {
+      ...singleExitRoute("blocked", { provider: "p", deviceId: "dev-exit" }),
+      stageCount: 2,
+      multiHop: true,
+      plan: { hops: [{ position: 1, provider: "p", hopId: "hop1", deviceId: "dev-hop", selection: "manual" as const, onFailure: "blockAll" as const }], exit: singleExitRoute("blocked", { provider: "p", deviceId: "dev-exit" }).plan!.exit },
+    };
     expect(routeContent(blocked)).toEqual({ stages: [], length: 1, traffic: "blocked" });
   });
 });
@@ -167,15 +177,15 @@ describe("ConnectionMonitor の送り直しと Kill Switch", () => {
     h.monitor.stop();
   });
 
-  it("切断後の遮断中は問い合わせをせず、段なしの blocked を送り直す（Kill Switch に関わらず）", async () => {
+  it("切断後の遮断中（段数 1）は問い合わせをせず、段なしの off を送り直す（Kill Switch が切なら通信は直接）", async () => {
     const h = harness(singleExitRoute("blocked", { provider: "p", deviceId: "dev-exit" }), { killSwitch: false });
     h.monitor.start();
     await vi.advanceTimersByTimeAsync(20_000);
     expect(h.queryStage).not.toHaveBeenCalled();
     expect(h.handleDisconnected).not.toHaveBeenCalled();
     expect(h.applied).toEqual([
-      { stages: [], length: 1, traffic: "blocked" },
-      { stages: [], length: 1, traffic: "blocked" },
+      { stages: [], length: 1, traffic: "off" },
+      { stages: [], length: 1, traffic: "off" },
     ]);
     h.monitor.stop();
   });

@@ -34,6 +34,8 @@ export interface ExitOperations {
   /** 出口の接続を、失敗の理由（固定の語）つきで返す。経路 API の接続はこちらを使う。 */
   establish(body: ConnectionPutBody): Promise<ExitEstablishResult>;
   disconnect(provider?: Provider): Promise<ConnectionStatus>;
+  /** 起動時の引き継ぎ（保存の経路に従って、接続のまま・張り直し・遮断の継続のいずれかにする）。 */
+  resume(): Promise<void>;
 }
 
 /** 出口の接続の結果。失敗は固定の理由（段の位置は出口の 1 つ）と、今の接続系と同じ種類の元の例外を持つ。 */
@@ -75,11 +77,12 @@ function toHopStatus(hop: PlanHop, state: "connected" | "disconnected"): ChainHo
 
 /**
  * 保存された経路と監視の観測値を、API の状態（ChainStatus）へ写す。
- * 段の状態と通信の扱いは、監視（または経路の操作）が観測した値を優先し、無いときは保存の意図から決める（接続中は接続・open、遮断は blocked、切断は Kill Switch に従い blocked か direct）。
+ * 段の状態と通信の扱いは、監視（または経路の操作）が観測した値を優先し、無いときは保存の意図から決める（接続中は接続・open、多段の遮断は blocked、それ以外は Kill Switch に従い blocked か direct。段数 1 の遮断も Kill Switch に従う）。
  */
 export function toChainStatus(route: RouteRecord, observation: ChainObservation, killSwitch: boolean): ChainStatus {
   const connected = route.intent === "connected";
-  const intentTraffic = connected ? "open" : route.intent === "blocked" || killSwitch ? "blocked" : "direct";
+  const multiHopBlocked = route.intent === "blocked" && (route.plan?.hops.length ?? 0) > 0;
+  const intentTraffic = connected ? "open" : multiHopBlocked || killSwitch ? "blocked" : "direct";
   const traffic = observation.traffic ?? intentTraffic;
   const hops = route.plan === undefined ? [] : [...route.plan.hops, route.plan.exit].map((hop) => toHopStatus(hop, observation.hops.get(hop.position) ?? (connected ? "connected" : "disconnected")));
   return {
@@ -141,6 +144,11 @@ export class ChainService {
   /** 出口の接続（段数 1 の経路の確立）を、順番待ちの後に行う。 */
   exitConnect(body: ConnectionPutBody): Promise<ConnectionStatus> {
     return this.queue.run(() => this.exit.connect(body));
+  }
+
+  /** 起動時の引き継ぎを、順番待ちの中で行う（監視の開始より前に呼ぶ）。 */
+  resume(): Promise<void> {
+    return this.queue.run(() => this.exit.resume());
   }
 
   /** 出口の切断（経路全体の切断）を、順番待ちの後に行う。 */

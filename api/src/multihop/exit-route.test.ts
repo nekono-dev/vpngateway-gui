@@ -61,6 +61,7 @@ function makeRoute() {
     slot,
     applyChain: async (input) => chainMock(input),
     checkStage: async () => ({ login: "loggedIn", restricted: false }),
+    queryStage: async () => (connected ? "connected" : "disconnected"),
     activeProvider: getActiveProvider,
   });
 }
@@ -118,18 +119,19 @@ describe("出口の段コンテナへの今の接続系の操作", () => {
   it("接続中の再接続がログイン確認で失敗したら、保存の経路は切断（通信は直接）に戻る", async () => {
     await makeRoute().connect({ connect: true, locationId: "jp-tokyo" });
     expect(loadRoute().route.intent).toBe("connected");
-    const notLoggedIn = new ExitRoute({ slot, applyChain: async (input) => chainMock(input), checkStage: async () => ({ login: "notLoggedIn", restricted: false }), activeProvider: getActiveProvider });
+    const notLoggedIn = new ExitRoute({ slot, applyChain: async (input) => chainMock(input), checkStage: async () => ({ login: "notLoggedIn", restricted: false }), queryStage: async () => "disconnected", activeProvider: getActiveProvider });
     await expect(notLoggedIn.connect({ connect: true, locationId: "jp-osaka" })).rejects.toThrow();
     expect(loadRoute().route).toEqual({ version: 1, intent: "disconnected" });
   });
 
-  it("遮断中の再接続が失敗したら、遮断を維持し、遮断の適用を送り直す", async () => {
+  it("遮断中の再接続が失敗したら、意図は遮断のまま保存し、段数 1 は段なしの off を送り直す（Kill Switch に従う）", async () => {
     saveRoute(singleExitRoute("blocked", { provider: "adguardvpn", deviceId: exitId, locationId: "jp-tokyo" }));
     chainMock.mockClear();
-    const notLoggedIn = new ExitRoute({ slot, applyChain: async (input) => chainMock(input), checkStage: async () => ({ login: "notLoggedIn", restricted: false }), activeProvider: getActiveProvider });
+    const notLoggedIn = new ExitRoute({ slot, applyChain: async (input) => chainMock(input), checkStage: async () => ({ login: "notLoggedIn", restricted: false }), queryStage: async () => "disconnected", activeProvider: getActiveProvider });
     await expect(notLoggedIn.connect({ connect: true, locationId: "jp-osaka" })).rejects.toThrow();
     expect(loadRoute().route).toMatchObject({ intent: "blocked", plan: { exit: { deviceId: exitId } } });
-    expect(chainMock.mock.calls.at(-1)?.[0]).toEqual({ stages: [], length: 1, traffic: "blocked" });
+    // 段数 1 の遮断の意図は段なしの off（通信の扱いは Kill Switch に従う）。
+    expect(chainMock.mock.calls.at(-1)?.[0]).toEqual({ stages: [], length: 1, traffic: "off" });
   });
 
   it("確立の途中で通信の遮断が残ったら、経路の意図を遮断として保存する", async () => {
@@ -201,6 +203,7 @@ describe("出口の操作の後に、Kill Switch の設定に従う通信を送�
       slot,
       applyChain: async (input) => chainMock(input),
       checkStage: async () => ({ login, restricted: false }),
+      queryStage: async () => "disconnected",
       activeProvider: getActiveProvider,
       observation,
       killSwitch: () => killSwitch,

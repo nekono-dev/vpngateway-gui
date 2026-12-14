@@ -230,3 +230,11 @@ describe("ChainService の出口の操作（順番待ち）", () => {
     expect(await service.exitDisconnect()).toEqual({ status: "disconnected" });
   });
 });
+
+describe("起動時の経路の引き継ぎ", () => {
+  it("引き継ぎは順番待ちの中で、出口の引き継ぎを 1 回呼ぶ", async () => {
+    const resume = vi.fn(async () => undefined);
+    await new ChainService(fakeExit({ resume })).resume();
+    expect(resume).toHaveBeenCalledTimes(1);
+  });
+});
