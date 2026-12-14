@@ -40,7 +40,7 @@ function buildApp() {
 }
 const { saveActiveProviderId, getActiveProvider } = await import("../providers/active-provider-store.js");
 const { saveConnectedLocation, reconcileLocation } = await import("../connection-state/connection-state-store.js");
-const { saveChainStatus } = await import("../multihop/chain-state-store.js");
+const { saveRoute } = await import("../multihop/route-store.js");
 const { routeQueue } = await import("../multihop/operation-queue.js");
 const { ProxyUnavailableError } = await import("../errors.js");
 const { deviceIdFor } = await import("../multihop/device-service.js");
@@ -78,7 +78,7 @@ describe("ベンダーの一覧と切替", () => {
     mocks.check.mockReset();
     mocks.check.mockResolvedValue(true);
     saveActiveProviderId("adguardvpn");
-    saveChainStatus({ state: "disconnected", hops: [] });
+    saveRoute({ version: 1, intent: "disconnected" });
   });
 
   it("GET /v1/providers: 有効化された順に、選択中・利用可否（ランナーの応答）を返す", async () => {
@@ -149,10 +149,26 @@ describe("ベンダーの一覧と切替", () => {
   });
 
   it("段数2以上の経路が接続中なら理由付き409で切替を拒否する", async () => {
-    saveChainStatus({ state: "connected", hops: [
-      { position: 1, locationId: "us-new-york", provider: "adguardvpn", selection: "manual", state: "connected", onFailure: "blockAll" },
-      { position: 2, locationId: "jp-tokyo", provider: "adguardvpn", selection: "manual", state: "connected", onFailure: "blockAll" },
-    ] });
+    const hop = (position: number, hopId: string, locationId: string) => ({
+      position, hopId, locationId, provider: "adguardvpn", deviceId: `device-${position}`, selection: "manual" as const, onFailure: "blockAll" as const,
+    });
+    saveRoute({
+      version: 1,
+      intent: "connected",
+      multiHop: true,
+      stageCount: 3,
+      spec: {
+        exit: { provider: "adguardvpn", locationId: "jp-tokyo" },
+        hops: [
+          { selection: "manual", hopId: "entry", provider: "adguardvpn", manualLocationId: "us-new-york", onFailure: "blockAll" },
+          { selection: "manual", hopId: "middle", provider: "adguardvpn", manualLocationId: "jp-osaka", onFailure: "blockAll" },
+        ],
+      },
+      plan: {
+        hops: [hop(1, "entry", "us-new-york"), hop(2, "middle", "jp-osaka")],
+        exit: hop(3, "exit", "jp-tokyo"),
+      },
+    });
 
     const response = await app.inject({ method: "PUT", url: "/v1/providers/active", payload: { providerId: "mockproton" } });
 

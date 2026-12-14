@@ -4,7 +4,35 @@ import { findProvider } from "../providers/provider-registry.js";
 import { resolveArgv } from "../profile/placeholder-resolver.js";
 import { parseConnectionOutput } from "../profile/response-parser.js";
 import { executeVendorCommand } from "../proxy-client/proxy-client.js";
-import type { ChainEvent, ChainEventPublisher, ChainHopStatus, ChainInquiryResult, ChainStatus } from "./chain-state-store.js";
+
+// 監視が使う経路の状態の型（3.8 で監視を作り直すまでの形）。API の応答の型（ChainStatus）とは別の内部の形。
+export type ChainState = "connected" | "disconnected" | "blocked" | "unknown" | "blockFailed";
+export type ChainHopStatus = {
+  position: number;
+  locationId: string;
+  provider: string;
+  deviceId?: string;
+  selection: "random" | "provider" | "manual";
+  state: "connected" | "disconnected" | "unknown";
+  onFailure: "dropHop" | "blockAll";
+  location?: string;
+  country?: string;
+};
+export type ChainStatus = { state: ChainState; hops: ReadonlyArray<ChainHopStatus>; exitMtu?: number };
+export type ChainEvent = {
+  chainId: string;
+  hopPosition: number;
+  hopState: "connected" | "disconnected" | "unknown";
+  action: "connected" | "blocked" | "continued";
+  reason?: string;
+  status: ChainStatus;
+};
+/** 接続状態の問い合わせ成功または失敗を受け取る型。 */
+export type ChainInquiryResult =
+  | { kind: "success"; hops: ReadonlyArray<Pick<ChainHopStatus, "position" | "state">> }
+  | { kind: "failure"; error: unknown };
+/** 経路状態の変更時に発行するイベント型。 */
+export type ChainEventPublisher = (event: ChainEvent) => void;
 
 interface MonitorDevice { deviceId: string; runnerSlot: string }
 interface MonitorOptions {

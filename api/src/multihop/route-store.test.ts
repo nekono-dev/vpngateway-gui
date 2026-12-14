@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { loadRoute, routeFile, saveRoute, type RouteRecord } from "./route-store.js";
+import { loadRoute, routeFile, saveRoute, singleExitRoute, type RouteRecord } from "./route-store.js";
 
 let dir: string;
 beforeEach(() => {
@@ -114,6 +114,26 @@ describe("route-store", () => {
     const loaded = loadRoute();
     expect(loaded.route).toEqual({ version: 1, intent: "disconnected" });
     expect(loaded.warning).toEqual(expect.any(String));
+  });
+
+  it("出口 1 段の接続・遮断の記録は、保存と読み込みで整合する（接続先の指定の有無で selection が変わる）", () => {
+    saveRoute(singleExitRoute("connected", { provider: "adguardvpn", deviceId: "0a1b2c3d4e5", locationId: "JP-tokyo", name: "Tokyo", country: "JP" }));
+    expect(loadRoute()).toEqual({
+      route: {
+        version: 1,
+        intent: "connected",
+        multiHop: false,
+        stageCount: 1,
+        spec: { exit: { provider: "adguardvpn", locationId: "JP-tokyo" }, hops: [] },
+        plan: {
+          hops: [],
+          exit: { position: 1, locationId: "JP-tokyo", name: "Tokyo", country: "JP", provider: "adguardvpn", hopId: "exit", deviceId: "0a1b2c3d4e5", selection: "manual", onFailure: "blockAll" },
+        },
+      },
+    });
+    saveRoute(singleExitRoute("blocked", { provider: "adguardvpn", deviceId: "0a1b2c3d4e5" }));
+    expect(loadRoute().route).toMatchObject({ intent: "blocked", spec: { exit: { provider: "adguardvpn" } }, plan: { exit: { selection: "random" } } });
+    expect(loadRoute().route.spec?.exit.locationId).toBeUndefined();
   });
 
   it("旧形式の chain-status.json は読まず、切断として扱う", () => {

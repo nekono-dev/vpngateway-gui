@@ -1,10 +1,12 @@
-// 責務: 経路の要求（接続・切断・状態・段変更の拒否）と、今の接続系の操作（出口の段コンテナに対する接続・切断・状態）を受け付ける。接続状態の持ち主であり、経路の操作と提供元の切替は 1 本の順番待ち（routeQueue）で直列に実行する。HTTP の形式は持たない。
+// 責務: 経路の要求（接続・切断・状態・段変更）と、今の接続系の操作（出口の段コンテナに対する接続・切断・状態）を受け付ける。状態は保存された経路（route.json）から返し、接続状態の唯一の持ち主として、経路の操作と提供元の切替を 1 本の順番待ち（routeQueue）で直列に実行する。HTTP の形式は持たない。
 
 import type { Provider } from "../providers/provider-registry.js";
 import type { ConnectionPutBody, ConnectionStatus } from "../schemas/connection.js";
-import { getChainStatus, type ChainStatus } from "./chain-state-store.js";
+import type { ChainHopStatus, ChainStatus } from "../schemas/connection-chain.js";
 import type { ChainSpec } from "./chain-spec.js";
 import { routeQueue, type OperationQueue } from "./operation-queue.js";
+import type { RouteFailureReason } from "./route-controller.js";
+import { loadRoute, type RouteRecord } from "./route-store.js";
 
 /** 経路 API が HTTP の応答へ写す失敗。statusCode と機械可読な error の種別を持つ。hopIndex は段の指定の並び（0 が入口）。 */
 export class ChainRequestError extends Error {
@@ -16,10 +18,31 @@ export class ChainRequestError extends Error {
 
 /** 出口の段コンテナに対する今の接続系の操作。実体は ExitRoute（試験では偽を入れる）。 */
 export interface ExitOperations {
+  /** 選択中の提供元の番号（ID）。 */
+  providerId(): string;
   status(): Promise<ConnectionStatus>;
   connect(body: ConnectionPutBody): Promise<ConnectionStatus>;
+  /** 出口の接続を、失敗の理由（固定の語）つきで返す。経路 API の接続はこちらを使う。 */
+  establish(body: ConnectionPutBody): Promise<ExitEstablishResult>;
   disconnect(provider?: Provider): Promise<ConnectionStatus>;
 }
+
+/** 出口の接続の結果。失敗は固定の理由（段の位置は出口の 1 つ）と、今の接続系と同じ種類の元の例外を持つ。 */
+export type ExitEstablishResult =
+  | { ok: true; status: ConnectionStatus }
+  | { ok: false; reason: RouteFailureReason; error: unknown };
+
+// 失敗の理由ごとの HTTP の状態と、利用者に返す固定の文言（ベンダーの出力は含めない）。
+const routeFailureStatus: Record<RouteFailureReason, { statusCode: number; message: string }> = {
+  "relogin-required": { statusCode: 422, message: "ログインが必要です" },
+  "login-unknown": { statusCode: 422, message: "ログインの状態を確認できませんでした" },
+  "plan-unavailable": { statusCode: 422, message: "プランでは選べない接続先です" },
+  "placement-failed": { statusCode: 502, message: "出口の段コンテナを準備できませんでした" },
+  "chain-apply-failed": { statusCode: 502, message: "通信の経路を適用できませんでした" },
+  "connect-failed": { statusCode: 422, message: "接続に失敗しました" },
+};
+
+type PlanHop = NonNullable<RouteRecord["plan"]>["exit"];
 
 function assertUniqueHopIds(spec: ChainSpec): void {
   if (new Set(spec.hops.map((hop) => hop.hopId)).size !== spec.hops.length) {
@@ -27,47 +50,85 @@ function assertUniqueHopIds(spec: ChainSpec): void {
   }
 }
 
-/** 保存された経路の状態を返す。保存が無ければ切断を返す。 */
-function storedStatus(): ChainStatus {
-  return getChainStatus() ?? { state: "disconnected", hops: [] };
+function toHopStatus(hop: PlanHop, connected: boolean): ChainHopStatus {
+  return {
+    position: hop.position,
+    hopId: hop.hopId,
+    deviceId: hop.deviceId,
+    provider: hop.provider,
+    selection: hop.selection,
+    onFailure: hop.onFailure,
+    ...(hop.locationId === undefined ? {} : { locationId: hop.locationId }),
+    ...(hop.country === undefined ? {} : { country: hop.country }),
+    state: connected ? "connected" : "disconnected",
+  };
+}
+
+/**
+ * 保存された経路を、API の状態（ChainStatus）へ写す。意図が接続のときだけ段を接続中とし、
+ * 通信の扱いは接続中が open、遮断の意図が blocked、切断は direct（Kill Switch の設定は 3.8 で扱う）。
+ * 段が接続中かどうかは保存せず、ここでは意図から決める（段ごとの実物の照合は監視の作業で行う）。
+ */
+export function toChainStatus(route: RouteRecord): ChainStatus {
+  const connected = route.intent === "connected";
+  const traffic = route.intent === "connected" ? "open" : route.intent === "blocked" ? "blocked" : "direct";
+  const hops = route.plan === undefined ? [] : [...route.plan.hops, route.plan.exit].map((hop) => toHopStatus(hop, connected));
+  return {
+    state: connected ? "connected" : "disconnected",
+    traffic,
+    hops,
+    ...(route.lastDrop === undefined ? {} : { lastDrop: route.lastDrop }),
+  };
 }
 
 export class ChainService {
-  /** exit が無ければ今の接続系の操作は 501（制御口が未接続）。queue は既定で経路と切替の共通の順番待ち。 */
-  constructor(private readonly exit?: ExitOperations, private readonly queue: OperationQueue = routeQueue) {}
+  /** queue は既定で経路と切替の共通の順番待ち。 */
+  constructor(private readonly exit: ExitOperations, private readonly queue: OperationQueue = routeQueue) {}
 
-  /** 経路の接続を要求する。段名を検査したうえで、制御口が未接続のため 501 を返し、何も始めない。 */
+  /**
+   * 経路の接続を要求する。入口のある指定は、出口の操作の前に未対応として 422 で拒否する（入口の接続は後の作業）。
+   * 入口の無い指定は、選択中の提供元の出口を、接続先の指定（無ければ自動接続）で接続する。保存される経路は接続の処理が書く。
+   */
   async connect(spec: ChainSpec): Promise<ChainStatus> {
     assertUniqueHopIds(spec);
-    throw new ChainRequestError(501, "chain_control_unavailable", "経路の接続を行う制御口がまだ接続されていません");
+    if (spec.hops.length > 0) throw new ChainRequestError(422, "unsupported_hops", "入口を含む経路は、まだ接続できません");
+    if (spec.exit.provider !== undefined && spec.exit.provider !== this.exit.providerId()) {
+      throw new ChainRequestError(422, "unsupported_exit_provider", "選択中の提供元と違う出口は、まだ接続できません");
+    }
+    const body = { connect: true, ...(spec.exit.locationId === undefined ? {} : { locationId: spec.exit.locationId }) };
+    const result = await this.queue.run(() => this.exit.establish(body));
+    if (!result.ok) {
+      const { statusCode, message } = routeFailureStatus[result.reason];
+      // 段の位置は出口の 1 つ（入口がないため hopIndex は 0）。
+      throw new ChainRequestError(statusCode, result.reason, message, 0);
+    }
+    return this.status();
   }
 
-  /** 接続中の経路の切断を要求する。接続済みの経路がなければ切断の状態を返す。ある場合は制御口が未接続のため 501 を返し、保存された状態は変えない。 */
+  /** 経路の切断を要求する。経路が切断の意図なら何もせず切断を返す。それ以外（接続中・遮断中）は出口の切断を行う。 */
   async disconnect(): Promise<ChainStatus> {
-    const current = storedStatus();
-    const idle = current.state === "disconnected" && current.hops.length === 0;
-    if (idle) return { state: "disconnected", hops: [] };
-    throw new ChainRequestError(501, "chain_control_unavailable", "経路の切断を行う制御口がまだ接続されていません");
+    if (loadRoute().route.intent !== "disconnected") await this.exitDisconnect();
+    return this.status();
   }
 
-  /** 経路の状態を保存された内容のまま返す。proxy には問い合わせない。 */
+  /** 経路の状態を、保存された経路から返す。proxy には問い合わせない。 */
   async status(): Promise<ChainStatus> {
-    return storedStatus();
+    return toChainStatus(loadRoute().route);
   }
 
   /** 出口の接続状態を、順番待ちの後に出口の段コンテナで取得する。 */
   exitStatus(): Promise<ConnectionStatus> {
-    return this.queue.run(() => this.requireExit().status());
+    return this.queue.run(() => this.exit.status());
   }
 
   /** 出口の接続（段数 1 の経路の確立）を、順番待ちの後に行う。 */
   exitConnect(body: ConnectionPutBody): Promise<ConnectionStatus> {
-    return this.queue.run(() => this.requireExit().connect(body));
+    return this.queue.run(() => this.exit.connect(body));
   }
 
   /** 出口の切断（経路全体の切断）を、順番待ちの後に行う。 */
   exitDisconnect(): Promise<ConnectionStatus> {
-    return this.queue.run(() => this.requireExit().disconnect());
+    return this.queue.run(() => this.exit.disconnect());
   }
 
   /**
@@ -75,12 +136,7 @@ export class ChainService {
    * 失敗は例外で投げ、呼び出し元は提供元の選択を変えない。
    */
   async disconnectOf(provider: Provider): Promise<void> {
-    await this.requireExit().disconnect(provider);
-  }
-
-  private requireExit(): ExitOperations {
-    if (this.exit === undefined) throw new ChainRequestError(501, "chain_control_unavailable", "経路の操作を行う制御口がまだ接続されていません");
-    return this.exit;
+    await this.exit.disconnect(provider);
   }
 
   /**
@@ -88,7 +144,7 @@ export class ChainService {
    * 手動選択の段の変更は、経路の再接続（POST）で行う。この口では受け付けない。
    */
   async changeHop(position: number, _selection: "random" | "provider" | "manual"): Promise<never> {
-    const hop = getChainStatus()?.hops.find((item) => item.position === position);
+    const hop = (await this.status()).hops.find((item) => item.position === position);
     if (!hop) throw new ChainRequestError(404, "hop_not_found", "段が見つかりません");
     if (hop.selection !== "manual") {
       throw new ChainRequestError(409, "hop_read_only", "ランダムまたはプロバイダ選択で決まった段の接続先は変更できません");

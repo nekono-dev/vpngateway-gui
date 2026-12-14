@@ -14,7 +14,8 @@ import type { ConnectionPutBody, ConnectionStatus } from "../schemas/connection.
 import type { ChainPlan, HopPlan } from "./chain-planner.js";
 import { deviceIdFor, macFor } from "./device-service.js";
 import { appendRouteAudit } from "./route-audit.js";
-import { loadRoute } from "./route-store.js";
+import type { ExitEstablishResult } from "./chain-service.js";
+import { loadRoute, saveRoute, singleExitRoute } from "./route-store.js";
 import { NotAttemptedError, RouteController, type RouteChainRequest, type RouteChainOutcome, type RouteFailureReason, type RoutePorts, type RouteStage, type RouteStageCheck } from "./route-controller.js";
 import type { SlotRequest } from "./slot-request.js";
 
@@ -128,9 +129,19 @@ function disconnectStages(provider: Provider): RouteStage[] {
   return [...route.plan.hops.map(toStage), toStage(route.plan.exit)];
 }
 
+// 通信が遮断のまま残ったことを、出口 1 段の経路の意図（遮断）として保存する。接続先の指定は残す。
+function saveBlocked(providerId: string, locationId: string | undefined): void {
+  saveRoute(singleExitRoute("blocked", { provider: providerId, deviceId: deviceIdFor({ provider: providerId, role: "exit" }), ...(locationId === undefined ? {} : { locationId }) }));
+}
+
 /** 今の接続系の操作を、出口の段コンテナに対して行う。 */
 export class ExitRoute {
   constructor(private readonly deps: ExitRouteDeps) {}
+
+  /** 選択中の提供元の番号（ID）。 */
+  providerId(): string {
+    return this.deps.activeProvider().id;
+  }
 
   /** 出口の段コンテナで接続状態を取得する。形式は今と同じ。 */
   async status(): Promise<ConnectionStatus> {
@@ -152,12 +163,30 @@ export class ExitRoute {
 
   /** 出口の 1 段の経路を確立する。失敗は今と同じ種類のエラーで投げる。 */
   async connect(body: ConnectionPutBody): Promise<ConnectionStatus> {
+    const result = await this.establish(body);
+    if (result.ok) return result.status;
+    throw result.error;
+  }
+
+  /**
+   * 出口の 1 段の経路を確立し、結果を理由つきで返す（例外は投げない）。
+   * 失敗のあとは、proxy が確定した状態に保存の経路を合わせる。遮断が残ったときと、以前が遮断だったときは遮断、それ以外は切断（通信は直接）。
+   */
+  async establish(body: ConnectionPutBody): Promise<ExitEstablishResult> {
     const provider = this.deps.activeProvider();
     const ports = new ExitPorts(provider, this.deps);
+    const wasBlocked = loadRoute().route.intent === "blocked";
     const result = await new RouteController(ports).establish(exitPlan(provider.id, body.locationId));
-    if (result.ok) return ports.status ?? { status: "connected" };
-    if (ports.failed) throw ports.error;
-    throw toError(result.failure.reason);
+    if (result.ok) return { ok: true, status: ports.status ?? { status: "connected" } };
+    if (result.blocked || wasBlocked) {
+      // 確立の最初の段なし off で遮断が外れているため、失敗のあとで遮断を送り直す（送れなくても遮断の意図は残す。監視が送り直す）。
+      if (!result.blocked) await this.deps.applyChain({ stages: [], length: 1, traffic: "blocked" }).catch(() => undefined);
+      saveBlocked(provider.id, body.locationId);
+    } else {
+      saveRoute({ version: 1, intent: "disconnected" });
+    }
+    const error = ports.failed ? ports.error : toError(result.failure.reason);
+    return { ok: false, reason: result.failure.reason, error };
   }
 
   /**
@@ -167,8 +196,14 @@ export class ExitRoute {
   async disconnect(provider: Provider = this.deps.activeProvider()): Promise<ConnectionStatus> {
     const ports = new ExitPorts(provider, this.deps);
     const teardown = await new RouteController(ports).disconnect(disconnectStages(provider));
+    if (teardown.blocked) {
+      const { route } = loadRoute();
+      saveBlocked(provider.id, route.plan?.exit.provider === provider.id ? route.plan.exit.locationId : undefined);
+    }
     if (ports.failed) throw ports.error;
     if (ports.chainFailed || !teardown.returnedToIdle || teardown.blocked) throw toError("chain-apply-failed");
+    // 遮断の意図も含め、切断に成功したら経路の意図を切断に戻す。
+    saveRoute({ version: 1, intent: "disconnected" });
     return ports.status ?? { status: "disconnected" };
   }
 }

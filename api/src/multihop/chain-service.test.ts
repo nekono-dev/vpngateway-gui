@@ -1,12 +1,12 @@
-// 責務: 経路サービスが状態の取得だけを行い、接続の要求は 501 を返し続けることを確かめる。proxy や段コンテナには一切触れない。
+// 責務: 経路サービスが、保存された経路（route.json）から状態を返し、接続・切断を出口の操作（偽）へ渡すことを確かめる。入口のある指定は副作用の前に 422 で拒否する。proxy や段コンテナには一切触れない。
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ChainRequestError, ChainService } from "./chain-service.js";
-import { getChainStatus, saveChainStatus, type ChainStatus } from "./chain-state-store.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ChainRequestError, ChainService, type ExitOperations } from "./chain-service.js";
 import type { ChainSpec } from "./chain-spec.js";
+import { routeFile, saveRoute, singleExitRoute } from "./route-store.js";
 
 const dirs: string[] = [];
 beforeEach(() => {
@@ -19,16 +19,10 @@ afterEach(() => {
   delete process.env.STATE_DIR;
 });
 
-const manualHop = { selection: "manual" as const, hopId: "hop1", provider: "provider-a", manualLocationId: "loc-hop", onFailure: "blockAll" as const };
-const manualSpec: ChainSpec = { exit: { locationId: "loc-exit" }, hops: [manualHop] };
-const connectedStatus: ChainStatus = {
-  state: "connected",
-  hops: [
-    { position: 1, locationId: "loc-hop", provider: "provider-a", selection: "manual", state: "connected", onFailure: "blockAll" },
-    { position: 2, locationId: "loc-exit", provider: "provider-a", selection: "manual", state: "connected", onFailure: "blockAll" },
-  ],
-  exitMtu: 1428,
-};
+const PROVIDER = "adguardvpn";
+const EXIT_DEVICE = "exit-device";
+const manualHop = { selection: "manual" as const, hopId: "hop1", provider: PROVIDER, manualLocationId: "jp-tokyo", onFailure: "blockAll" as const };
+const hopSpec: ChainSpec = { exit: { locationId: "jp-tokyo" }, hops: [manualHop] };
 
 async function captureError(promise: Promise<unknown>): Promise<ChainRequestError> {
   try {
@@ -40,66 +34,135 @@ async function captureError(promise: Promise<unknown>): Promise<ChainRequestErro
   throw new Error("expected a ChainRequestError");
 }
 
-describe("ChainService", () => {
-  it("接続要求は、段名に問題がなければ何も始めずに 501 を返す", async () => {
-    const service = new ChainService();
-    const error = await captureError(service.connect(manualSpec));
-    expect(error).toMatchObject({ statusCode: 501, error: "chain_control_unavailable" });
-    expect(getChainStatus()).toBeUndefined();
+type FakeExit = ExitOperations & { connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> };
+
+/** 出口の偽の操作。接続は経路の保存を行い（実物の接続処理が保存するのと同じ）、呼び出しを記録する。 */
+function fakeExit(overrides: Partial<ExitOperations> = {}): FakeExit {
+  const exit: FakeExit = {
+    providerId: () => PROVIDER,
+    status: async () => ({ status: "disconnected" as const }),
+    connect: vi.fn(async (body: { connect: boolean; locationId?: string }) => {
+      saveRoute(singleExitRoute("connected", { provider: PROVIDER, deviceId: EXIT_DEVICE, ...(body.locationId ? { locationId: body.locationId, name: "TOKYO" } : {}) }));
+      return { status: "connected" as const };
+    }),
+    disconnect: vi.fn(async () => {
+      saveRoute({ version: 1, intent: "disconnected" });
+      return { status: "disconnected" as const };
+    }),
+    establish: vi.fn(async (body: { connect: boolean; locationId?: string }) => ({ ok: true as const, status: await exit.connect(body) })),
+    ...overrides,
+  } as FakeExit;
+  return exit;
+}
+
+describe("ChainService の状態", () => {
+  it("経路が無いときの状態は、切断で、通信は直接（段なし）", async () => {
+    expect(await new ChainService(fakeExit()).status()).toEqual({ state: "disconnected", traffic: "direct", hops: [] });
   });
 
-  it("同じ段名が二度あると 400 を返す", async () => {
-    const service = new ChainService();
-    const error = await captureError(service.connect({ ...manualSpec, hops: [manualHop, manualHop] }));
+  it("保存された接続中の 1 段の経路を、位置 1 の出口の段として返す", async () => {
+    saveRoute(singleExitRoute("connected", { provider: PROVIDER, deviceId: EXIT_DEVICE, locationId: "jp-tokyo", name: "TOKYO", country: "jp" }));
+    expect(await new ChainService(fakeExit()).status()).toEqual({
+      state: "connected",
+      traffic: "open",
+      hops: [{
+        position: 1, hopId: "exit", deviceId: EXIT_DEVICE, provider: PROVIDER, selection: "manual", onFailure: "blockAll",
+        locationId: "jp-tokyo", country: "jp", state: "connected",
+      }],
+    });
+  });
+
+  it("遮断の意図の経路は、状態を切断、通信を遮断として返す", async () => {
+    saveRoute(singleExitRoute("blocked", { provider: PROVIDER, deviceId: EXIT_DEVICE }));
+    expect(await new ChainService(fakeExit()).status()).toMatchObject({ state: "disconnected", traffic: "blocked", hops: [{ position: 1, state: "disconnected" }] });
+  });
+});
+
+describe("ChainService の接続（POST）", () => {
+  it("入口のある指定は、出口の操作の前に 422 で拒否し、経路を保存しない", async () => {
+    const exit = fakeExit();
+    const error = await captureError(new ChainService(exit).connect(hopSpec));
+    expect(error).toMatchObject({ statusCode: 422, error: "unsupported_hops" });
+    expect(exit.connect).not.toHaveBeenCalled();
+    expect(existsSync(routeFile())).toBe(false);
+  });
+
+  it("選択中と違う提供元の出口は、出口の操作の前に 422 で拒否する", async () => {
+    const exit = fakeExit();
+    const error = await captureError(new ChainService(exit).connect({ exit: { provider: "other", locationId: "jp-tokyo" }, hops: [] }));
+    expect(error).toMatchObject({ statusCode: 422, error: "unsupported_exit_provider" });
+    expect(exit.connect).not.toHaveBeenCalled();
+  });
+
+  it("入口のない指定は、出口の接続を 1 回行い、保存された接続中の状態を返す", async () => {
+    const exit = fakeExit();
+    const status = await new ChainService(exit).connect({ exit: { locationId: "jp-tokyo" }, hops: [] });
+    expect(exit.connect).toHaveBeenCalledWith({ connect: true, locationId: "jp-tokyo" });
+    expect(status).toMatchObject({ state: "connected", traffic: "open", hops: [{ position: 1, hopId: "exit", locationId: "jp-tokyo" }] });
+  });
+
+  it("接続先の指定がなければ、自動接続（接続先なし）で出口の接続を行う", async () => {
+    const exit = fakeExit();
+    await new ChainService(exit).connect({ exit: {}, hops: [] });
+    expect(exit.connect).toHaveBeenCalledWith({ connect: true });
+  });
+
+  it("出口の接続が失敗したら、固定の理由と段の位置（hopIndex 0）つきで返す。配置の失敗は 502", async () => {
+    const login = fakeExit({ establish: vi.fn(async () => ({ ok: false as const, reason: "relogin-required" as const, error: new Error("raw vendor output") })) });
+    const loginError = await captureError(new ChainService(login).connect({ exit: { locationId: "jp-tokyo" }, hops: [] }));
+    expect(loginError).toMatchObject({ statusCode: 422, error: "relogin-required", hopIndex: 0 });
+    expect(loginError.message).not.toContain("raw vendor output");
+    const placement = fakeExit({ establish: vi.fn(async () => ({ ok: false as const, reason: "placement-failed" as const, error: new Error("x") })) });
+    expect(await captureError(new ChainService(placement).connect({ exit: {}, hops: [] }))).toMatchObject({ statusCode: 502, error: "placement-failed", hopIndex: 0 });
+  });
+
+  it("同じ段名が二度あると 400 を返し、出口の操作は行わない", async () => {
+    const exit = fakeExit();
+    const error = await captureError(new ChainService(exit).connect({ ...hopSpec, hops: [manualHop, manualHop] }));
     expect(error).toMatchObject({ statusCode: 400, error: "invalid_input" });
+    expect(exit.connect).not.toHaveBeenCalled();
+  });
+});
+
+describe("ChainService の切断（DELETE）", () => {
+  it("経路が切断なら、出口の操作は行わず切断を返す", async () => {
+    const exit = fakeExit();
+    expect(await new ChainService(exit).disconnect()).toEqual({ state: "disconnected", traffic: "direct", hops: [] });
+    expect(exit.disconnect).not.toHaveBeenCalled();
   });
 
-  it("経路が無いときの状態取得は切断を返す", async () => {
-    const service = new ChainService();
-    expect(await service.status()).toEqual({ state: "disconnected", hops: [] });
+  it("接続中なら出口の切断を 1 回行い、切断の状態を返す", async () => {
+    saveRoute(singleExitRoute("connected", { provider: PROVIDER, deviceId: EXIT_DEVICE, locationId: "jp-tokyo" }));
+    const exit = fakeExit();
+    const status = await new ChainService(exit).disconnect();
+    expect(exit.disconnect).toHaveBeenCalledOnce();
+    expect(status).toEqual({ state: "disconnected", traffic: "direct", hops: [] });
   });
 
-  it("状態の取得は、保存された状態をそのまま返す", async () => {
-    const service = new ChainService();
-    saveChainStatus(connectedStatus);
-    expect(await service.status()).toEqual(connectedStatus);
-    expect(getChainStatus()).toEqual(connectedStatus);
+  it("出口の切断が失敗したら、その失敗を返し、保存された経路は変えない", async () => {
+    saveRoute(singleExitRoute("connected", { provider: PROVIDER, deviceId: EXIT_DEVICE, locationId: "jp-tokyo" }));
+    const exit = fakeExit({ disconnect: vi.fn(async () => { throw new Error("boom"); }) });
+    await expect(new ChainService(exit).disconnect()).rejects.toThrow("boom");
+    expect(await new ChainService(fakeExit()).status()).toMatchObject({ state: "connected" });
   });
+});
 
-  it("接続済みの経路がないときの切断は、切断の状態を返す", async () => {
-    const service = new ChainService();
-    expect(await service.disconnect()).toEqual({ state: "disconnected", hops: [] });
-    saveChainStatus({ state: "disconnected", hops: [] });
-    expect(await service.disconnect()).toEqual({ state: "disconnected", hops: [] });
-  });
-
-  it("接続中の経路の切断は 501 を返し、保存された状態を変えない", async () => {
-    const service = new ChainService();
-    saveChainStatus(connectedStatus);
-    const error = await captureError(service.disconnect());
-    expect(error).toMatchObject({ statusCode: 501, error: "chain_control_unavailable" });
-    expect(getChainStatus()).toEqual(connectedStatus);
-  });
-
-  it("読み取り専用の段（ランダム・プロバイダ選択）の変更は理由つきで拒否する", async () => {
-    const service = new ChainService();
-    saveChainStatus({ state: "connected", hops: [{ position: 1, locationId: "loc-hop", provider: "provider-a", selection: "random", state: "connected", onFailure: "blockAll" }] });
-    const error = await captureError(service.changeHop(1, "manual"));
+describe("ChainService の段の変更（PATCH）", () => {
+  it("読み取り専用の段（ランダム選択）の変更は理由つきで拒否する", async () => {
+    saveRoute(singleExitRoute("connected", { provider: PROVIDER, deviceId: EXIT_DEVICE }));
+    const error = await captureError(new ChainService(fakeExit()).changeHop(1, "manual"));
     expect(error).toMatchObject({ statusCode: 409, error: "hop_read_only" });
     expect(error.message).toContain("変更できません");
   });
 
   it("手動選択の段の変更は、再接続が必要な理由を返す", async () => {
-    const service = new ChainService();
-    saveChainStatus({ state: "connected", hops: [{ position: 1, locationId: "loc-hop", provider: "provider-a", selection: "manual", state: "connected", onFailure: "blockAll" }] });
-    const error = await captureError(service.changeHop(1, "random"));
+    saveRoute(singleExitRoute("connected", { provider: PROVIDER, deviceId: EXIT_DEVICE, locationId: "jp-tokyo" }));
+    const error = await captureError(new ChainService(fakeExit()).changeHop(1, "random"));
     expect(error).toMatchObject({ statusCode: 409, error: "chain_reconnect_required" });
   });
 
   it("存在しない段の変更は 404 を返す", async () => {
-    const service = new ChainService();
-    saveChainStatus({ state: "connected", hops: [] });
-    const error = await captureError(service.changeHop(3, "manual"));
+    const error = await captureError(new ChainService(fakeExit()).changeHop(3, "manual"));
     expect(error).toMatchObject({ statusCode: 404, error: "hop_not_found" });
   });
 });
@@ -108,8 +171,7 @@ describe("ChainService の出口の操作（順番待ち）", () => {
   it("接続と切断が同時に来ても、前の操作が終わってから次を実行する", async () => {
     const events: string[] = [];
     let finishConnect: () => void = () => {};
-    const exit = {
-      status: async () => ({ status: "disconnected" as const }),
+    const exit = fakeExit({
       connect: () =>
         new Promise<{ status: "connected" }>((resolve) => {
           events.push("connect:start");
@@ -122,7 +184,7 @@ describe("ChainService の出口の操作（順番待ち）", () => {
         events.push("disconnect");
         return { status: "disconnected" as const };
       },
-    };
+    });
     const service = new ChainService(exit);
     const connecting = service.exitConnect({ connect: true, locationId: "jp-tokyo" });
     const disconnecting = service.exitDisconnect();
@@ -135,13 +197,11 @@ describe("ChainService の出口の操作（順番待ち）", () => {
   });
 
   it("前の操作が失敗しても、後の操作は実行される", async () => {
-    const exit = {
-      status: async () => ({ status: "disconnected" as const }),
+    const exit = fakeExit({
       connect: async () => {
         throw new Error("boom");
       },
-      disconnect: async () => ({ status: "disconnected" as const }),
-    };
+    });
     const service = new ChainService(exit);
     await expect(service.exitConnect({ connect: true, locationId: "jp-tokyo" })).rejects.toThrow("boom");
     expect(await service.exitDisconnect()).toEqual({ status: "disconnected" });

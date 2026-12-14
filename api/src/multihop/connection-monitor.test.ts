@@ -2,7 +2,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { ConnectionMonitor } from "./connection-monitor.js";
-import type { ChainStatus } from "./chain-state-store.js";
+import type { ChainStatus } from "./connection-monitor.js";
 
 const status: ChainStatus = {
   state: "connected",

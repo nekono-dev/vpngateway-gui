@@ -1,15 +1,19 @@
-// 責務: 経路 HTTP API の認証・TypeBox 検証・読み取り専用段の拒否・本番の既定接続（未接続の制御口）を確かめる。
+// 責務: 経路 HTTP API の認証・TypeBox 検証・読み取り専用段の拒否・本番の組み立て（段数 1 の操作と、入口のある指定の未対応での拒否）を確かめる。
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { buildApp } from "../app.js";
 import { withAuthenticatedInject } from "../auth/test-support.js";
-import type { ChainStatus } from "../multihop/chain-state-store.js";
+import type { ChainStatus } from "../schemas/connection-chain.js";
 import type { ChainRouteService } from "./connection-chain.js";
 
-const status: ChainStatus = { state: "connected", hops: [{ position: 1, locationId: "jp-tokyo", provider: "provider-a", selection: "random", state: "connected", onFailure: "blockAll" }] };
+const status: ChainStatus = {
+  state: "connected",
+  traffic: "open",
+  hops: [{ position: 1, hopId: "exit", deviceId: "dev-exit", provider: "provider-a", selection: "random", onFailure: "blockAll", state: "connected" }],
+};
 const chainSpec = { exit: { locationId: "jp-tokyo" }, hops: [{ selection: "random", hopId: "hop1", provider: "exit", onFailure: "blockAll" }] };
 const dirs: string[] = [];
 
@@ -27,7 +31,7 @@ describe("connection chain route", () => {
     const anonymous = await app.inject({ method: "GET", url: "/v1/connection/chain" });
     expect(anonymous.statusCode).toBe(401);
     const authenticated = withAuthenticatedInject(app);
-    const response = await authenticated.inject({ method: "POST", url: "/v1/connection/chain", payload: chainSpec });
+    const response = await authenticated.inject({ method: "POST", url: "/v1/connection/chain", payload: { exit: { locationId: "jp-tokyo" }, hops: [] } });
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual(status);
     expect(service.connect).toHaveBeenCalledOnce();
@@ -48,14 +52,44 @@ describe("connection chain route", () => {
     await app.close();
   });
 
-  it("本番の既定の接続では、状態の取得は未接続を返し、接続要求は 503 でなく制御口未接続の 501 を返す", async () => {
+  it("本番の組み立てでは、状態の取得は切断（通信は直接）を返す", async () => {
     const app = withAuthenticatedInject(buildApp({ logger: false }));
     const current = await app.inject({ method: "GET", url: "/v1/connection/chain" });
     expect(current.statusCode).toBe(200);
-    expect(current.json()).toEqual({ state: "disconnected", hops: [] });
+    expect(current.json()).toEqual({ state: "disconnected", traffic: "direct", hops: [] });
+    await app.close();
+  });
+
+  it("本番の組み立てでは、入口のある接続要求を 422 で拒否し、副作用（経路の保存）を残さない", async () => {
+    const app = withAuthenticatedInject(buildApp({ logger: false }));
     const connect = await app.inject({ method: "POST", url: "/v1/connection/chain", payload: chainSpec });
-    expect(connect.statusCode).toBe(501);
-    expect(connect.json()).toMatchObject({ error: "chain_control_unavailable" });
+    expect(connect.statusCode).toBe(422);
+    expect(connect.json()).toMatchObject({ error: "unsupported_hops" });
+    expect(existsSync(join(process.env.STATE_DIR ?? "", "multihop", "route.json"))).toBe(false);
+    await app.close();
+  });
+
+  it("本番の組み立てでは、接続していない経路の切断は副作用なしで切断を返す", async () => {
+    const app = withAuthenticatedInject(buildApp({ logger: false }));
+    const response = await app.inject({ method: "DELETE", url: "/v1/connection/chain" });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ state: "disconnected", traffic: "direct", hops: [] });
+    await app.close();
+  });
+
+  it("出口のログイン確認が失敗した接続要求は、固定の理由と hopIndex 0 つきの 422 を返す（command_failed にしない）", async () => {
+    const { ChainService } = await import("../multihop/chain-service.js");
+    const exit = {
+      providerId: () => "adguardvpn",
+      status: async () => ({ status: "disconnected" as const }),
+      connect: async () => { throw new Error("unused"); },
+      disconnect: async () => ({ status: "disconnected" as const }),
+      establish: async () => ({ ok: false as const, reason: "relogin-required" as const, error: new Error("raw") }),
+    };
+    const app = withAuthenticatedInject(buildApp({ logger: false, chainService: new ChainService(exit) }));
+    const response = await app.inject({ method: "POST", url: "/v1/connection/chain", payload: { exit: { locationId: "jp-tokyo" }, hops: [] } });
+    expect(response.statusCode).toBe(422);
+    expect(response.json()).toMatchObject({ error: "relogin-required", hopIndex: 0 });
     await app.close();
   });
 

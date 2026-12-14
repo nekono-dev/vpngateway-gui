@@ -1,4 +1,4 @@
-// 責務: 既存接続状態の読み書きを経路状態ストアへ委譲し、既存形式への互換変換を行う。
+// 責務: 既存接続状態の読み書きを経路の保存（route.json）へ委譲し、既存形式への互換変換を行う。
 // 実CLIの`status`は国コードではなく都市名しか出力しないため（例: "Connected to TOKYO in TUN mode"）、
 // APIが接続成功時に要求した接続先を保存し、`GET /v1/connection`で返す。
 // Web UIのリロード・別端末からの閲覧でも接続先を表示できるよう、クライアントではなくAPI側（データボリューム）に保存する。
@@ -8,8 +8,21 @@
 // （`{}`）で保存する。「接続中であったこと自体」が、起動時の接続復元（restore-connection.ts）が
 // 再接続すべきかを判定する唯一の手がかりになるため。
 
-import { getChainStatus, saveChainStatus, toConnectionStatus } from "../multihop/chain-state-store.js";
+import { deviceIdFor } from "../multihop/device-service.js";
+import { loadRoute, saveRoute, singleExitRoute, type RouteRecord } from "../multihop/route-store.js";
 import type { ConnectionStatus } from "../schemas/connection.js";
+
+type ExitPlan = NonNullable<RouteRecord["plan"]>["exit"];
+
+/** 接続中の出口の段を返す。deviceId を指定したときは、その番号の段だけ。接続中でなければ undefined。 */
+function storedExit(providerId: string, deviceId?: string): ExitPlan | undefined {
+  const { route } = loadRoute();
+  if (route.intent !== "connected" || route.plan === undefined) return undefined;
+  const exit = route.plan.exit;
+  if (exit.provider !== providerId) return undefined;
+  if (deviceId !== undefined && exit.deviceId !== deviceId) return undefined;
+  return exit;
+}
 
 export interface StoredConnection {
   // 接続時に要求した国コード。自動接続（接続先を指定しない）で保存した場合はundefined。
@@ -28,15 +41,9 @@ export interface StoredConnection {
  *      「直前のプロセス終了時点で接続中だった接続先」を読み出すために使う。
  */
 export function getStoredConnection(providerId: string): StoredConnection | undefined {
-  const status = getChainStatus();
-  if (!status) return undefined;
-  const legacy = toConnectionStatus(status, providerId);
-  if (!legacy || legacy.status !== "connected") return undefined;
-  return {
-    country: legacy.country,
-    location: legacy.location,
-    locationId: legacy.locationId,
-  };
+  const exit = storedExit(providerId);
+  if (!exit) return undefined;
+  return { country: exit.country, location: exit.name, locationId: exit.locationId };
 }
 
 /**
@@ -53,20 +60,13 @@ export function saveConnectedLocation(
   location: string | undefined,
   deviceId?: string,
 ): void {
-  saveChainStatus({
-    state: "connected",
-    hops: [{
-      position: 1,
-      locationId: requested.locationId ?? "",
-      provider: providerId,
-      selection: "manual",
-      state: "connected",
-      onFailure: "blockAll",
-      ...(deviceId === undefined ? {} : { deviceId }),
-      ...(requested.country ? { country: requested.country } : {}),
-      ...(location ? { location } : {}),
-    }],
-  });
+  saveRoute(singleExitRoute("connected", {
+    provider: providerId,
+    deviceId: deviceId ?? deviceIdFor({ provider: providerId, role: "exit" }),
+    ...(requested.locationId ? { locationId: requested.locationId } : {}),
+    ...(requested.country ? { country: requested.country } : {}),
+    ...(location ? { name: location } : {}),
+  }));
 }
 
 /**
@@ -75,9 +75,10 @@ export function saveConnectedLocation(
  * 副作用: ベンダー別の保存ファイルを削除する。無ければ何もしない。
  */
 export function clearConnectedLocation(providerId: string): void {
-  const status = getChainStatus();
-  if (!status?.hops.some((hop) => hop.provider === providerId)) return;
-  saveChainStatus({ state: "disconnected", hops: [] });
+  const { route } = loadRoute();
+  // 遮断の意図は消さない（接続状態の観測で遮断を解かないため。遮断を解くのは利用者の切断）。
+  if (route.intent !== "connected" || route.plan?.exit.provider !== providerId) return;
+  saveRoute({ version: 1, intent: "disconnected" });
 }
 
 /**
@@ -96,10 +97,9 @@ export function reconcileLocation(providerId: string, observed: ConnectionStatus
     clearConnectedLocation(providerId);
     return observed;
   }
-  const storedStatus = getChainStatus();
-  const legacy = storedStatus ? toConnectionStatus(storedStatus, providerId, deviceId) : undefined;
-  if (!legacy) return observed;
-  const stored = { country: legacy.country, location: legacy.location, locationId: legacy.locationId };
+  const exit = storedExit(providerId, deviceId);
+  if (!exit) return observed;
+  const stored = { country: exit.country, location: exit.name, locationId: exit.locationId };
   if (stored.location && observed.location && stored.location !== observed.location) {
     clearConnectedLocation(providerId);
     return observed;

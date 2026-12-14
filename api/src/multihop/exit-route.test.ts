@@ -22,7 +22,7 @@ vi.mock("../proxy-client/proxy-client.js", () => ({
 }));
 
 const { ExitRoute } = await import("./exit-route.js");
-const { routeFile, saveRoute } = await import("./route-store.js");
+const { loadRoute, routeFile, saveRoute, singleExitRoute } = await import("./route-store.js");
 const { getActiveProvider } = await import("../providers/active-provider-store.js");
 const { deviceIdFor, macFor } = await import("./device-service.js");
 const { ProxyUnavailableError } = await import("../errors.js");
@@ -100,6 +100,50 @@ describe("出口の段コンテナへの今の接続系の操作", () => {
     const connectCalls = execMock.mock.calls.filter(([input]) => input.resolvedArgv[0] === "connect");
     expect(connectCalls).toHaveLength(1);
     expect(connectCalls[0][2]).toBe(exitId);
+  });
+
+  it("接続の成功は接続中の 1 段の経路を route.json に保存し、切断で切断の意図に戻す", async () => {
+    await makeRoute().connect({ connect: true, locationId: "jp-tokyo" });
+    expect(loadRoute().route).toMatchObject({
+      intent: "connected",
+      stageCount: 1,
+      spec: { exit: { provider: "adguardvpn", locationId: "jp-tokyo" } },
+      plan: { exit: { deviceId: exitId, hopId: "exit", locationId: "jp-tokyo", country: "jp", name: "TOKYO" } },
+    });
+    await makeRoute().disconnect();
+    expect(loadRoute().route).toEqual({ version: 1, intent: "disconnected" });
+  });
+
+  it("接続中の再接続がログイン確認で失敗したら、保存の経路は切断（通信は直接）に戻る", async () => {
+    await makeRoute().connect({ connect: true, locationId: "jp-tokyo" });
+    expect(loadRoute().route.intent).toBe("connected");
+    const notLoggedIn = new ExitRoute({ slot, applyChain: async (input) => chainMock(input), checkStage: async () => ({ login: "notLoggedIn", restricted: false }), activeProvider: getActiveProvider });
+    await expect(notLoggedIn.connect({ connect: true, locationId: "jp-osaka" })).rejects.toThrow();
+    expect(loadRoute().route).toEqual({ version: 1, intent: "disconnected" });
+  });
+
+  it("遮断中の再接続が失敗したら、遮断を維持し、遮断の適用を送り直す", async () => {
+    saveRoute(singleExitRoute("blocked", { provider: "adguardvpn", deviceId: exitId, locationId: "jp-tokyo" }));
+    chainMock.mockClear();
+    const notLoggedIn = new ExitRoute({ slot, applyChain: async (input) => chainMock(input), checkStage: async () => ({ login: "notLoggedIn", restricted: false }), activeProvider: getActiveProvider });
+    await expect(notLoggedIn.connect({ connect: true, locationId: "jp-osaka" })).rejects.toThrow();
+    expect(loadRoute().route).toMatchObject({ intent: "blocked", plan: { exit: { deviceId: exitId } } });
+    expect(chainMock.mock.calls.at(-1)?.[0]).toEqual({ stages: [], length: 1, traffic: "blocked" });
+  });
+
+  it("確立の途中で通信の遮断が残ったら、経路の意図を遮断として保存する", async () => {
+    chainMock.mockReset();
+    chainMock
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce({ ok: false, blocked: false })
+      .mockResolvedValueOnce({ ok: false, blocked: true });
+    await expect(makeRoute().connect({ connect: true, locationId: "jp-tokyo" })).rejects.toThrow();
+    expect(loadRoute().route).toMatchObject({ intent: "blocked", plan: { exit: { deviceId: exitId, hopId: "exit" } } });
+    chainMock.mockReset();
+    chainMock.mockResolvedValue({ ok: true });
+    await makeRoute().disconnect();
+    expect(loadRoute().route).toEqual({ version: 1, intent: "disconnected" });
   });
 
   it("出口の段の配置が失敗したら 502 で、CLI の接続は実行しない", async () => {

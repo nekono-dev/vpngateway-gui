@@ -102,6 +102,36 @@ export function loadRoute(): LoadedRoute {
   }
 }
 
+export interface ExitRouteInput {
+  provider: string;
+  deviceId: string;
+  locationId?: string;
+  // 接続先の名前（CLI が報告した都市名）。
+  name?: string;
+  country?: string;
+}
+
+/** 出口 1 段だけの経路の記録を作る（接続中・遮断の意図）。接続先の指定が無ければ自動接続（selection は random）。 */
+export function singleExitRoute(intent: "connected" | "blocked", input: ExitRouteInput): RouteRecord {
+  const { provider, deviceId, locationId, name, country } = input;
+  const spec: NonNullable<RouteRecord["spec"]> = {
+    exit: { provider, ...(locationId === undefined ? {} : { locationId }) },
+    hops: [],
+  };
+  const exit: NonNullable<RouteRecord["plan"]>["exit"] = {
+    position: 1,
+    provider,
+    hopId: "exit",
+    deviceId,
+    selection: locationId === undefined ? "random" : "manual",
+    onFailure: "blockAll",
+    ...(locationId === undefined ? {} : { locationId }),
+    ...(name === undefined ? {} : { name }),
+    ...(country === undefined ? {} : { country }),
+  };
+  return { version: 1, intent, multiHop: false, stageCount: 1, spec, plan: { hops: [], exit } };
+}
+
 /** 経路を保存する。一時ファイルへ書いてから置き換えるため、途中で止まっても前の内容が残る。 */
 export function saveRoute(route: RouteRecord): void {
   const file = routeFile();

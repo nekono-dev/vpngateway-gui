@@ -10,9 +10,9 @@ import { parseConnectionOutput } from "../profile/response-parser.js";
 import { executeVendorCommand, checkRunnerHealth, requestConnectionCheck } from "../proxy-client/proxy-client.js";
 import { getActiveProvider, saveActiveProviderId } from "./active-provider-store.js";
 import { findProvider, type Provider } from "./provider-registry.js";
-import { getChainStatus } from "../multihop/chain-state-store.js";
 import { routeQueue } from "../multihop/operation-queue.js";
 import { deviceIdFor } from "../multihop/device-service.js";
+import { loadRoute } from "../multihop/route-store.js";
 
 // 切替の最中かどうか。セッション系の操作を拒否するために使う（接続系は順番待ちで扱う）。
 let switching = false;
@@ -73,8 +73,8 @@ export async function switchProvider(providerId: string, disconnectRoute: (provi
     throw new PlaceholderValidationError(`unknown or disabled provider: ${providerId}`);
   }
   return routeQueue.run(async () => {
-    const chainStatus = getChainStatus();
-    if (chainStatus && chainStatus.hops.length >= 2 && (chainStatus.state === "connected" || chainStatus.state === "blocked")) {
+    const { route } = loadRoute();
+    if (route.multiHop === true && (route.intent === "connected" || route.intent === "blocked")) {
       throw new ProviderSwitchingError("the provider cannot be switched while a multihop route is connected; disconnect the route first");
     }
     const current = getActiveProvider();
