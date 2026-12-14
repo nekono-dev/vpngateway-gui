@@ -26,6 +26,7 @@ const { loadRoute, routeFile, saveRoute, singleExitRoute } = await import("./rou
 const { getActiveProvider } = await import("../providers/active-provider-store.js");
 const { deviceIdFor, macFor } = await import("./device-service.js");
 const { ProxyUnavailableError } = await import("../errors.js");
+const { ChainObservation } = await import("./connection-monitor.js");
 
 const exitId = deviceIdFor({ provider: "adguardvpn", role: "exit" });
 const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: "" });
@@ -193,3 +194,68 @@ describe("出口の段コンテナへの今の接続系の操作", () => {
     await expect(route.disconnect()).rejects.toBeInstanceOf(ProxyUnavailableError);
   });
 });
+
+describe("出口の操作の後に、Kill Switch の設定に従う通信を送り、観測を更新する", () => {
+  function routeWith(killSwitch: boolean, observation = new ChainObservation(), login: "loggedIn" | "notLoggedIn" = "loggedIn") {
+    return new ExitRoute({
+      slot,
+      applyChain: async (input) => chainMock(input),
+      checkStage: async () => ({ login, restricted: false }),
+      activeProvider: getActiveProvider,
+      observation,
+      killSwitch: () => killSwitch,
+    });
+  }
+
+  it("接続の成功は、観測の通信を open にする", async () => {
+    const observation = new ChainObservation();
+    await routeWith(true, observation).connect({ connect: true, locationId: "jp-tokyo" });
+    expect(observation.traffic).toBe("open");
+  });
+
+  it("切断は段なしの off を送り、観測の通信は Kill Switch が入なら遮断にする", async () => {
+    const observation = new ChainObservation();
+    const route = routeWith(true, observation);
+    await route.connect({ connect: true, locationId: "jp-tokyo" });
+    chainMock.mockClear();
+    await route.disconnect();
+    expect(chainMock.mock.calls.at(-1)?.[0]).toEqual({ stages: [], length: 1, traffic: "off" });
+    expect(observation.traffic).toBe("blocked");
+    expect(loadRoute().route).toEqual({ version: 1, intent: "disconnected" });
+  });
+
+  it("切断は Kill Switch が切なら通過（off）を送り、観測の通信を直接にする", async () => {
+    const observation = new ChainObservation();
+    const route = routeWith(false, observation);
+    await route.connect({ connect: true, locationId: "jp-tokyo" });
+    chainMock.mockClear();
+    await route.disconnect();
+    expect(chainMock.mock.calls.at(-1)?.[0]).toEqual({ stages: [], length: 1, traffic: "off" });
+    expect(observation.traffic).toBe("direct");
+  });
+
+  it("接続が失敗して切断の意図になったら、Kill Switch に従う内容を送る（入は遮断）", async () => {
+    const observation = new ChainObservation();
+    await routeWith(true, observation).connect({ connect: true, locationId: "jp-tokyo" });
+    chainMock.mockClear();
+    await expect(routeWith(true, observation, "notLoggedIn").connect({ connect: true, locationId: "jp-osaka" })).rejects.toThrow();
+    expect(loadRoute().route.intent).toBe("disconnected");
+    expect(chainMock.mock.calls.at(-1)?.[0]).toEqual({ stages: [], length: 1, traffic: "off" });
+    expect(observation.traffic).toBe("blocked");
+  });
+
+  it("状態の取得が先に切断を観測したら、出口を待機へ戻し、計画を残したまま切断の意図にする", async () => {
+    const observation = new ChainObservation();
+    const route = routeWith(true, observation);
+    await route.connect({ connect: true, locationId: "jp-tokyo" });
+    placements = [];
+    connected = false;
+    const status = await route.status();
+    expect(status.status).toBe("disconnected");
+    expect(loadRoute().route).toMatchObject({ intent: "disconnected", plan: { exit: { deviceId: exitId, hopId: "exit" } } });
+    expect(placements.some((input) => input.deviceId === exitId && input.placement === undefined)).toBe(true);
+    expect(observation.hops.get(1)).toBe("disconnected");
+    expect(observation.traffic).toBe("blocked");
+  });
+});
+

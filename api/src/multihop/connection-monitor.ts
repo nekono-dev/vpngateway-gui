@@ -1,110 +1,166 @@
-// 責務: 段ごとの runner 状態を照合し、問い合わせ結果と状態変化イベントを返す。
+// 責務: 経路の段の状態を 10 秒ごとに確かめ、今の意図から決まる内容を proxy に送り直す。切断を検知したら、出口の切断の処理（待機へ戻す・意図の保存）に渡す。通信を止めるかは全体の Kill Switch の設定に従う（proxy が決める）。自動では再接続しない。観測の結果（段の状態・通信の扱い）は ChainObservation に残し、経路の状態の応答に使う。
 
-import { findProvider } from "../providers/provider-registry.js";
-import { resolveArgv } from "../profile/placeholder-resolver.js";
-import { parseConnectionOutput } from "../profile/response-parser.js";
-import { executeVendorCommand } from "../proxy-client/proxy-client.js";
+import type { ChainStatus } from "../schemas/connection-chain.js";
+import type { RouteChainOutcome, RouteChainRequest, RouteStage } from "./route-controller.js";
+import type { RouteRecord } from "./route-store.js";
 
-// 監視が使う経路の状態の型（3.8 で監視を作り直すまでの形）。API の応答の型（ChainStatus）とは別の内部の形。
-export type ChainState = "connected" | "disconnected" | "blocked" | "unknown" | "blockFailed";
-export type ChainHopStatus = {
-  position: number;
-  locationId: string;
-  provider: string;
-  deviceId?: string;
-  selection: "random" | "provider" | "manual";
-  state: "connected" | "disconnected" | "unknown";
-  onFailure: "dropHop" | "blockAll";
-  location?: string;
-  country?: string;
-};
-export type ChainStatus = { state: ChainState; hops: ReadonlyArray<ChainHopStatus>; exitMtu?: number };
-export type ChainEvent = {
-  chainId: string;
-  hopPosition: number;
-  hopState: "connected" | "disconnected" | "unknown";
-  action: "connected" | "blocked" | "continued";
-  reason?: string;
-  status: ChainStatus;
-};
-/** 接続状態の問い合わせ成功または失敗を受け取る型。 */
-export type ChainInquiryResult =
-  | { kind: "success"; hops: ReadonlyArray<Pick<ChainHopStatus, "position" | "state">> }
-  | { kind: "failure"; error: unknown };
-/** 経路状態の変更時に発行するイベント型。 */
-export type ChainEventPublisher = (event: ChainEvent) => void;
+/** 経路の通信の扱い（API の表記）。 */
+export type ChainTraffic = ChainStatus["traffic"];
 
-interface MonitorDevice { deviceId: string; runnerSlot: string }
-interface MonitorOptions {
-  getDevice: (deviceId: string) => Promise<MonitorDevice | undefined>;
-  queryStatus?: (provider: string, runnerSlot: string) => Promise<"connected" | "disconnected">;
-  publish?: ChainEventPublisher;
-  onHopStateChange?: (position: number, state: "disconnected" | "unknown") => Promise<unknown> | unknown;
-  now?: () => number;
+const DEFAULT_INTERVAL_MS = 10_000;
+// コマンドの失敗や時間切れは、この回数だけ続けたら切断とする（「接続していない」は 1 回で切断）。
+const FAILURES_TO_DISCONNECT = 2;
+
+/** 監視が観測した経路の状態。段の状態（確認できたものだけ）と、最後に proxy が受け入れた通信の扱い。 */
+export class ChainObservation {
+  traffic: ChainTraffic | undefined = undefined;
+  readonly hops = new Map<number, "connected" | "disconnected">();
+}
+
+/** 監視と経路操作が共有する観測の既定の入れ物（本番は 1 つだけ使う）。 */
+export const chainObservation = new ChainObservation();
+
+/** 経路の段（計画の段を入口から出口の順に）。 */
+function planStages(route: RouteRecord): RouteStage[] {
+  if (route.plan === undefined) return [];
+  return [...route.plan.hops, route.plan.exit].map((hop) => ({ position: hop.position, deviceId: hop.deviceId, provider: hop.provider, hopId: hop.hopId }));
+}
+
+/** 段の位置（計画のすべての段）。切断の観測を全段に付けるために使う。 */
+export function planPositions(route: RouteRecord): number[] {
+  return planStages(route).map((stage) => stage.position);
+}
+
+/**
+ * 今の意図から、proxy へ送る内容を決める。
+ * 接続中は全段を段数つきで open。遮断の意図は段なしの blocked。切断は段なしの off（設計の表どおり。通信を止めるかは proxy が全体の Kill Switch の設定で決める）。
+ */
+export function routeContent(route: RouteRecord): RouteChainRequest {
+  if (route.intent === "connected" && route.plan !== undefined) {
+    const stages = planStages(route);
+    return { stages: stages.map((stage) => ({ deviceId: stage.deviceId, provider: stage.provider })), length: route.stageCount ?? stages.length, traffic: "open" };
+  }
+  if (route.intent === "blocked") return { stages: [], length: 1, traffic: "blocked" };
+  return { stages: [], length: 1, traffic: "off" };
+}
+
+// 送った内容を API の通信の扱いへ写す。off は全体の Kill Switch が入なら遮断、切なら直接（VPN を通さない）。
+function apiTraffic(mode: RouteChainRequest["traffic"], killSwitch: boolean): ChainTraffic {
+  if (mode === "open") return "open";
+  if (mode === "blocked") return "blocked";
+  return killSwitch ? "blocked" : "direct";
+}
+
+/**
+ * 今の意図と Kill Switch から決まる内容を proxy に送る。成功したら通信の観測を更新する。
+ * 送れなければ false を返し、観測は変えない（次の判定で再び送る）。例外は投げない。
+ */
+export async function sendRouteContent(
+  route: RouteRecord,
+  killSwitch: boolean,
+  apply: (request: RouteChainRequest) => Promise<RouteChainOutcome>,
+  observation: ChainObservation,
+): Promise<boolean> {
+  const request = routeContent(route);
+  let outcome: RouteChainOutcome;
+  try {
+    outcome = await apply(request);
+  } catch {
+    return false;
+  }
+  if (!outcome.ok) return false;
+  observation.traffic = apiTraffic(request.traffic, killSwitch);
+  return true;
+}
+
+/** 監視が外の世界へ使う口。試験では偽を入れる。 */
+export interface MonitorPorts {
+  loadRoute(): RouteRecord;
+  killSwitch(): boolean;
+  /** 段の接続を確かめる。「接続していない」は disconnected、確かめられない（失敗・時間切れ）は例外で知らせる。 */
+  queryStage(stage: RouteStage): Promise<"connected" | "disconnected">;
+  applyChain(request: RouteChainRequest): Promise<RouteChainOutcome>;
+  /** 出口の切断を検知したときの処理（出口を待機へ戻し、意図を保存する）。経路の操作と同じ順番待ちの中で呼ばれる。 */
+  handleDisconnected(): Promise<void>;
+  /** 経路の操作と直列にするための口（本番は routeQueue）。 */
+  run<T>(task: () => Promise<T>): Promise<T>;
+}
+
+export interface MonitorOptions {
+  observation?: ChainObservation;
+  intervalMs?: number;
 }
 
 export class ConnectionMonitor {
-  private readonly events: ChainEvent[] = [];
+  private readonly observation: ChainObservation;
+  private readonly intervalMs: number;
+  // 段ごとの連続した失敗の数（位置をキーにする）。
+  private readonly failures = new Map<number, number>();
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private running = false;
 
-  constructor(private readonly options: MonitorOptions) {}
-
-  async inquire(status: ChainStatus, deviceIds: ReadonlyMap<number, string>): Promise<ChainInquiryResult> {
-    const results = await Promise.all(status.hops.map(async (hop) => {
-      const deviceId = deviceIds.get(hop.position);
-      const result = await this.readHop(hop, deviceId);
-      return { hop, state: result };
-    }));
-    for (const { hop, state } of results) {
-      if (state === "unknown") {
-        await this.options.onHopStateChange?.(hop.position, "unknown");
-        const event: ChainEvent = {
-          chainId: String(this.options.now?.() ?? Date.now()), hopPosition: hop.position, hopState: "unknown",
-          action: "blocked", reason: "段の状態を問い合わせできませんでした", status: { ...status, state: "unknown" },
-        };
-        if (!this.options.onHopStateChange) {
-          this.events.push(event);
-          this.options.publish?.(event);
-        }
-        continue;
-      }
-      if (state === hop.state) continue;
-      if (state === "disconnected") {
-        await this.options.onHopStateChange?.(hop.position, state);
-        if (this.options.onHopStateChange) continue;
-      }
-      const updatedHops: ChainHopStatus[] = status.hops.map((item) => item.position === hop.position ? { ...item, state } : item);
-      const chainStatus: ChainStatus = { ...status, state: state === "disconnected" ? "disconnected" : status.state, hops: updatedHops };
-      const event: ChainEvent = {
-        chainId: String(this.options.now?.() ?? Date.now()), hopPosition: hop.position, hopState: state,
-        action: "blocked", status: chainStatus,
-      };
-      this.events.push(event);
-      this.options.publish?.(event);
-    }
-    return { kind: "success", hops: results.map(({ hop, state }) => ({ position: hop.position, state })) };
+  constructor(private readonly ports: MonitorPorts, options: MonitorOptions = {}) {
+    this.observation = options.observation ?? new ChainObservation();
+    this.intervalMs = options.intervalMs ?? DEFAULT_INTERVAL_MS;
   }
 
-  getEvents(): ReadonlyArray<ChainEvent> { return [...this.events]; }
+  /** 間隔ごとの判定を始める。二重に呼んでも一つだけ動く。 */
+  start(): void {
+    if (this.running) return;
+    this.running = true;
+    this.schedule();
+  }
 
-  private async readHop(hop: ChainHopStatus, deviceId: string | undefined): Promise<"connected" | "disconnected" | "unknown"> {
-    if (!deviceId) return "unknown";
+  /** 判定を止め、待っているタイマーを消す。 */
+  stop(): void {
+    this.running = false;
+    if (this.timer !== undefined) clearTimeout(this.timer);
+    this.timer = undefined;
+  }
+
+  /** 1 回の判定と送り直し。経路の操作と直列に行う。 */
+  tick(): Promise<void> {
+    return this.ports.run(() => this.check());
+  }
+
+  // 前の判定が終わってから次を予約する（判定が重ならない）。
+  private schedule(): void {
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      void this.tick().catch(() => undefined).finally(() => {
+        if (this.running) this.schedule();
+      });
+    }, this.intervalMs);
+  }
+
+  private async check(): Promise<void> {
+    const route = this.ports.loadRoute();
+    if (route.intent === "connected" && route.plan !== undefined) {
+      const states = await Promise.all(planStages(route).map((stage) => this.inquire(stage)));
+      if (states.includes("disconnected")) {
+        // 切断の処理は出口の側が行う（待機へ戻し、意図と内容を保存して送る）。次の判定から切断として送り直す。
+        await this.ports.handleDisconnected();
+        this.failures.clear();
+        return;
+      }
+    }
+    if (route.intent !== "connected") this.failures.clear();
+    await sendRouteContent(route, this.ports.killSwitch(), (request) => this.ports.applyChain(request), this.observation);
+  }
+
+  // 段を 1 回確かめる。1 回目の失敗は未確認として状態を変えず、続けて失敗したら切断として扱う。
+  private async inquire(stage: RouteStage): Promise<"connected" | "disconnected" | "unknown"> {
     try {
-      const device = await this.options.getDevice(deviceId);
-      if (!device) return "unknown";
-      if (this.options.queryStatus) return await this.options.queryStatus(hop.provider, device.runnerSlot);
-      const provider = findProvider(hop.provider);
-      if (!provider) return "unknown";
-      const action = provider.profile.actions.status;
-      const result = await executeVendorCommand(provider.id, {
-        vendor: provider.profile.vendor,
-        binary: provider.profile.binary,
-        resolvedArgv: resolveArgv(provider.profile, "status", {}),
-        timeoutMs: action.timeoutMs,
-      }, device.runnerSlot);
-      if ((result.exitCode ?? -1) !== 0) return "unknown";
-      return parseConnectionOutput(provider.profile.outputFormat, result.stdout, provider.profile.output).status;
+      const state = await this.ports.queryStage(stage);
+      this.failures.delete(stage.position);
+      this.observation.hops.set(stage.position, state);
+      return state;
     } catch {
-      return "unknown";
+      const count = (this.failures.get(stage.position) ?? 0) + 1;
+      this.failures.set(stage.position, count);
+      if (count < FAILURES_TO_DISCONNECT) return "unknown";
+      this.observation.hops.set(stage.position, "disconnected");
+      return "disconnected";
     }
   }
 }

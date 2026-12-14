@@ -86,17 +86,15 @@ export function clearConnectedLocation(providerId: string): void {
  * 入力: providerId(対象のベンダーID), observed(`status`コマンド出力から得た接続状態)。
  * 出力: 接続中かつ保存済みの接続先と整合すれば`country`（と、保存されていれば`locationId`）を付与した状態。
  *       それ以外は付与なし。
- * 副作用（整合性維持）: 切断を観測した場合、または接続先の都市名が保存時と異なる（別経路で再接続された）
- *   場合は、古い接続先を返し続けないよう保存内容を消去する。都市名がどちらかで不明な場合は判定できないため
+ * 副作用（整合性維持）: 接続先の都市名が保存時と異なる（別経路で再接続された）場合は、古い接続先を返し続けないよう
+ *   保存内容を消去する（切断の観測では消さない）。都市名がどちらかで不明な場合は判定できないため
  *   保存内容を信頼する。
  * 例: reconcileLocation("vendora", { status: "connected", location: "TOKYO" })
  *     // => { status: "connected", location: "TOKYO", country: "jp", locationId: "jp-tokyo" }
  */
 export function reconcileLocation(providerId: string, observed: ConnectionStatus, deviceId?: string): ConnectionStatus {
-  if (observed.status !== "connected") {
-    clearConnectedLocation(providerId);
-    return observed;
-  }
+  // 切断の観測では保存内容（経路の計画）を消さない。切断した段の位置を状態に返すため、切断の処理は出口の切断の処理（監視・状態取得と共通）が行う。
+  if (observed.status !== "connected") return observed;
   const exit = storedExit(providerId, deviceId);
   if (!exit) return observed;
   const stored = { country: exit.country, location: exit.name, locationId: exit.locationId };

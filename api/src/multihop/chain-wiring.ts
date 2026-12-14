@@ -1,15 +1,21 @@
-// 責務: 本番の経路サービスを組み立てる。出口の段コンテナへの配置（常駐処理）、経路の適用（proxy）、ログイン確認は本番の口を使い、試験では一部の口を差し替えられる。
+// 責務: 本番の経路サービスと監視を組み立てる。出口の段コンテナへの配置（常駐処理）、経路の適用（proxy）、ログイン確認、段の状態の問い合わせは本番の口を使い、試験では一部の口を差し替えられる。
 
 import { getActiveProvider } from "../providers/active-provider-store.js";
-import type { Provider } from "../providers/provider-registry.js";
+import { findProvider, type Provider } from "../providers/provider-registry.js";
 import { stripAnsi } from "../lib/strip-ansi.js";
+import { isCommandSuccess } from "../profile/command-success.js";
 import { resolveArgv } from "../profile/placeholder-resolver.js";
+import { parseConnectionOutput } from "../profile/response-parser.js";
 import { applyChain, executeVendorCommand } from "../proxy-client/proxy-client.js";
+import { getSettings } from "../settings/settings-store.js";
 import { ChainService } from "./chain-service.js";
+import { ChainObservation, chainObservation, ConnectionMonitor } from "./connection-monitor.js";
 import { ExitRoute, type ExitRouteDeps } from "./exit-route.js";
 import { productionSlotRequest } from "./device-service.js";
 import { checkLoginOutput } from "./login-check.js";
+import { routeQueue } from "./operation-queue.js";
 import type { RouteStage, RouteStageCheck } from "./route-controller.js";
+import { loadRoute } from "./route-store.js";
 
 /** 出口の段コンテナで、ログインとプランを確かめる。account が無いベンダーは確かめられないため、ログイン済みとして扱う（今と同じ）。 */
 async function checkExitLogin(provider: Provider, stage: RouteStage): Promise<RouteStageCheck> {
@@ -27,19 +33,56 @@ async function checkExitLogin(provider: Provider, stage: RouteStage): Promise<Ro
   return { login: checkLoginOutput(profile, result.exitCode ?? -1, output), restricted: false };
 }
 
-/** 経路サービスを作る。overrides で口を差し替えられる（試験用）。 */
-export function createChainService(overrides: Partial<ExitRouteDeps> = {}): ChainService {
-  const deps: ExitRouteDeps = {
+/** 段の接続を、段の番号で status を実行して確かめる。「接続していない」は disconnected、確かめられない（失敗・解析できない）は例外。 */
+async function queryStageStatus(stage: RouteStage): Promise<"connected" | "disconnected"> {
+  const provider = findProvider(stage.provider);
+  if (provider === undefined) throw new Error("unknown provider");
+  const { profile } = provider;
+  const result = await executeVendorCommand(provider.id, {
+    vendor: profile.vendor,
+    binary: profile.binary,
+    resolvedArgv: resolveArgv(profile, "status", {}),
+    timeoutMs: profile.actions.status.timeoutMs,
+  }, stage.deviceId);
+  if (!isCommandSuccess(profile.actions.status, result)) throw new Error("status command failed");
+  return parseConnectionOutput(profile.outputFormat, result.stdout, profile.output).status;
+}
+
+/** 出口の段コンテナに対する経路の口の既定。overrides で差し替えられる（試験用）。観測と Kill Switch は、指定が無ければ新しい入れ物と全体の設定。 */
+function exitDeps(overrides: Partial<ExitRouteDeps>): ExitRouteDeps {
+  const observation = overrides.observation ?? new ChainObservation();
+  const killSwitch = overrides.killSwitch ?? (() => getSettings().killSwitch);
+  return {
     slot: productionSlotRequest(),
     applyChain: (input) => applyChain(input),
     checkStage: checkExitLogin,
     activeProvider: getActiveProvider,
     ...overrides,
+    observation,
+    killSwitch,
   };
-  return new ChainService(new ExitRoute(deps));
 }
 
-/** 本番の経路サービスを作る。 */
+/** 経路サービスを作る。overrides で口を差し替えられる（試験用）。 */
+export function createChainService(overrides: Partial<ExitRouteDeps> = {}): ChainService {
+  const deps = exitDeps(overrides);
+  return new ChainService(new ExitRoute(deps), { observation: deps.observation, killSwitch: deps.killSwitch });
+}
+
+/** 本番の経路サービスを作る。観測は監視と共有する。 */
 export function createProductionChainService(): ChainService {
-  return createChainService();
+  return createChainService({ observation: chainObservation });
+}
+
+/** 本番の監視を作る。出口の切断の処理は経路サービスと同じ口を使う。開始は起動の順番（API の再起動後の引き継ぎ）の中で行う。 */
+export function createProductionChainMonitor(): ConnectionMonitor {
+  const exit = new ExitRoute(exitDeps({ observation: chainObservation }));
+  return new ConnectionMonitor({
+    loadRoute: () => loadRoute().route,
+    killSwitch: () => getSettings().killSwitch,
+    queryStage: queryStageStatus,
+    applyChain: (request) => applyChain(request),
+    handleDisconnected: () => exit.handleDisconnected(),
+    run: (task) => routeQueue.run(task),
+  }, { observation: chainObservation });
 }

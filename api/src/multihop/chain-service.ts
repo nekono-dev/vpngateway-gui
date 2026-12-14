@@ -7,6 +7,15 @@ import type { ChainSpec } from "./chain-spec.js";
 import { routeQueue, type OperationQueue } from "./operation-queue.js";
 import type { RouteFailureReason } from "./route-controller.js";
 import { loadRoute, type RouteRecord } from "./route-store.js";
+import { ChainObservation } from "./connection-monitor.js";
+import { getSettings } from "../settings/settings-store.js";
+
+/** 経路サービスの任意の設定。順番待ち・観測・Kill Switch の設定は、本番では共有の入れ物を使い、試験では個別に差し替える。 */
+export interface ChainServiceOptions {
+  queue?: OperationQueue;
+  observation?: ChainObservation;
+  killSwitch?: () => boolean;
+}
 
 /** 経路 API が HTTP の応答へ写す失敗。statusCode と機械可読な error の種別を持つ。hopIndex は段の指定の並び（0 が入口）。 */
 export class ChainRequestError extends Error {
@@ -50,7 +59,7 @@ function assertUniqueHopIds(spec: ChainSpec): void {
   }
 }
 
-function toHopStatus(hop: PlanHop, connected: boolean): ChainHopStatus {
+function toHopStatus(hop: PlanHop, state: "connected" | "disconnected"): ChainHopStatus {
   return {
     position: hop.position,
     hopId: hop.hopId,
@@ -60,19 +69,19 @@ function toHopStatus(hop: PlanHop, connected: boolean): ChainHopStatus {
     onFailure: hop.onFailure,
     ...(hop.locationId === undefined ? {} : { locationId: hop.locationId }),
     ...(hop.country === undefined ? {} : { country: hop.country }),
-    state: connected ? "connected" : "disconnected",
+    state,
   };
 }
 
 /**
- * 保存された経路を、API の状態（ChainStatus）へ写す。意図が接続のときだけ段を接続中とし、
- * 通信の扱いは接続中が open、遮断の意図が blocked、切断は direct（Kill Switch の設定は 3.8 で扱う）。
- * 段が接続中かどうかは保存せず、ここでは意図から決める（段ごとの実物の照合は監視の作業で行う）。
+ * 保存された経路と監視の観測値を、API の状態（ChainStatus）へ写す。
+ * 段の状態と通信の扱いは、監視（または経路の操作）が観測した値を優先し、無いときは保存の意図から決める（接続中は接続・open、遮断は blocked、切断は Kill Switch に従い blocked か direct）。
  */
-export function toChainStatus(route: RouteRecord): ChainStatus {
+export function toChainStatus(route: RouteRecord, observation: ChainObservation, killSwitch: boolean): ChainStatus {
   const connected = route.intent === "connected";
-  const traffic = route.intent === "connected" ? "open" : route.intent === "blocked" ? "blocked" : "direct";
-  const hops = route.plan === undefined ? [] : [...route.plan.hops, route.plan.exit].map((hop) => toHopStatus(hop, connected));
+  const intentTraffic = connected ? "open" : route.intent === "blocked" || killSwitch ? "blocked" : "direct";
+  const traffic = observation.traffic ?? intentTraffic;
+  const hops = route.plan === undefined ? [] : [...route.plan.hops, route.plan.exit].map((hop) => toHopStatus(hop, observation.hops.get(hop.position) ?? (connected ? "connected" : "disconnected")));
   return {
     state: connected ? "connected" : "disconnected",
     traffic,
@@ -82,8 +91,16 @@ export function toChainStatus(route: RouteRecord): ChainStatus {
 }
 
 export class ChainService {
-  /** queue は既定で経路と切替の共通の順番待ち。 */
-  constructor(private readonly exit: ExitOperations, private readonly queue: OperationQueue = routeQueue) {}
+  private readonly queue: OperationQueue;
+  private readonly observation: ChainObservation;
+  private readonly killSwitch: () => boolean;
+
+  /** 既定は経路と切替の共通の順番待ち、観測は新しい入れ物、Kill Switch は全体の設定。 */
+  constructor(private readonly exit: ExitOperations, options: ChainServiceOptions = {}) {
+    this.queue = options.queue ?? routeQueue;
+    this.observation = options.observation ?? new ChainObservation();
+    this.killSwitch = options.killSwitch ?? (() => getSettings().killSwitch);
+  }
 
   /**
    * 経路の接続を要求する。入口のある指定は、出口の操作の前に未対応として 422 で拒否する（入口の接続は後の作業）。
@@ -113,7 +130,7 @@ export class ChainService {
 
   /** 経路の状態を、保存された経路から返す。proxy には問い合わせない。 */
   async status(): Promise<ChainStatus> {
-    return toChainStatus(loadRoute().route);
+    return toChainStatus(loadRoute().route, this.observation, this.killSwitch());
   }
 
   /** 出口の接続状態を、順番待ちの後に出口の段コンテナで取得する。 */

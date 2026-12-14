@@ -52,11 +52,11 @@ describe("connection chain route", () => {
     await app.close();
   });
 
-  it("本番の組み立てでは、状態の取得は切断（通信は直接）を返す", async () => {
+  it("本番の組み立てでは、状態の取得は切断を返し、通信は全体の Kill Switch に従う（既定の設定は入のため遮断）", async () => {
     const app = withAuthenticatedInject(buildApp({ logger: false }));
     const current = await app.inject({ method: "GET", url: "/v1/connection/chain" });
     expect(current.statusCode).toBe(200);
-    expect(current.json()).toEqual({ state: "disconnected", traffic: "direct", hops: [] });
+    expect(current.json()).toEqual({ state: "disconnected", traffic: "blocked", hops: [] });
     await app.close();
   });
 
@@ -73,7 +73,7 @@ describe("connection chain route", () => {
     const app = withAuthenticatedInject(buildApp({ logger: false }));
     const response = await app.inject({ method: "DELETE", url: "/v1/connection/chain" });
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual({ state: "disconnected", traffic: "direct", hops: [] });
+    expect(response.json()).toEqual({ state: "disconnected", traffic: "blocked", hops: [] });
     await app.close();
   });
 

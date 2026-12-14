@@ -58,11 +58,10 @@ describe("connection-state-store", () => {
     });
   });
 
-  it("切断を観測したら保存内容を消し、以降の接続中観測にも古い国を付与しない", () => {
+  it("切断を観測しても保存内容（計画）は消さず、切断の状態をそのまま返す（切断の処理は監視と状態取得の出口の処理が行う）", () => {
     saveConnectedLocation(P, JP, "TOKYO");
     expect(reconcileLocation(P, { status: "disconnected" })).toEqual({ status: "disconnected" });
-    expect(getStoredConnection(P)).toBeUndefined();
-    expect(reconcileLocation(P, { status: "connected", location: "TOKYO" }).country).toBeUndefined();
+    expect(getStoredConnection(P)).toEqual({ country: "jp", location: "TOKYO", locationId: "jp-tokyo" });
   });
 
   it("接続先の都市名が保存時と異なる（別経路で再接続された）場合は国を付与せず保存内容を消す", () => {

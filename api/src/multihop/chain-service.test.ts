@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChainRequestError, ChainService, type ExitOperations } from "./chain-service.js";
+import { ChainObservation } from "./connection-monitor.js";
 import type { ChainSpec } from "./chain-spec.js";
 import { routeFile, saveRoute, singleExitRoute } from "./route-store.js";
 
@@ -57,7 +58,7 @@ function fakeExit(overrides: Partial<ExitOperations> = {}): FakeExit {
 
 describe("ChainService の状態", () => {
   it("経路が無いときの状態は、切断で、通信は直接（段なし）", async () => {
-    expect(await new ChainService(fakeExit()).status()).toEqual({ state: "disconnected", traffic: "direct", hops: [] });
+    expect(await new ChainService(fakeExit(), { killSwitch: () => false }).status()).toEqual({ state: "disconnected", traffic: "direct", hops: [] });
   });
 
   it("保存された接続中の 1 段の経路を、位置 1 の出口の段として返す", async () => {
@@ -127,14 +128,14 @@ describe("ChainService の接続（POST）", () => {
 describe("ChainService の切断（DELETE）", () => {
   it("経路が切断なら、出口の操作は行わず切断を返す", async () => {
     const exit = fakeExit();
-    expect(await new ChainService(exit).disconnect()).toEqual({ state: "disconnected", traffic: "direct", hops: [] });
+    expect(await new ChainService(exit, { killSwitch: () => false }).disconnect()).toEqual({ state: "disconnected", traffic: "direct", hops: [] });
     expect(exit.disconnect).not.toHaveBeenCalled();
   });
 
   it("接続中なら出口の切断を 1 回行い、切断の状態を返す", async () => {
     saveRoute(singleExitRoute("connected", { provider: PROVIDER, deviceId: EXIT_DEVICE, locationId: "jp-tokyo" }));
     const exit = fakeExit();
-    const status = await new ChainService(exit).disconnect();
+    const status = await new ChainService(exit, { killSwitch: () => false }).disconnect();
     expect(exit.disconnect).toHaveBeenCalledOnce();
     expect(status).toEqual({ state: "disconnected", traffic: "direct", hops: [] });
   });
@@ -144,6 +145,28 @@ describe("ChainService の切断（DELETE）", () => {
     const exit = fakeExit({ disconnect: vi.fn(async () => { throw new Error("boom"); }) });
     await expect(new ChainService(exit).disconnect()).rejects.toThrow("boom");
     expect(await new ChainService(fakeExit()).status()).toMatchObject({ state: "connected" });
+  });
+});
+
+describe("ChainService の観測値（監視の結果）", () => {
+  it("経路が無く Kill Switch が入なら、切断の通信は遮断（blocked）になる", async () => {
+    expect(await new ChainService(fakeExit(), { killSwitch: () => true }).status()).toMatchObject({ state: "disconnected", traffic: "blocked" });
+  });
+
+  it("保存は接続中でも、監視が観測した段の切断と遮断を状態に返す", async () => {
+    saveRoute(singleExitRoute("connected", { provider: PROVIDER, deviceId: EXIT_DEVICE }));
+    const observation = new ChainObservation();
+    observation.traffic = "blocked";
+    observation.hops.set(1, "disconnected");
+    expect(await new ChainService(fakeExit(), { observation }).status()).toMatchObject({ state: "connected", traffic: "blocked", hops: [{ position: 1, state: "disconnected" }] });
+  });
+
+  it("観測が無いときは保存の意図から決め、観測の通信があればそれを優先する", async () => {
+    saveRoute(singleExitRoute("connected", { provider: PROVIDER, deviceId: EXIT_DEVICE }));
+    const observation = new ChainObservation();
+    expect(await new ChainService(fakeExit(), { observation }).status()).toMatchObject({ traffic: "open", hops: [{ state: "connected" }] });
+    observation.traffic = "direct";
+    expect(await new ChainService(fakeExit(), { observation }).status()).toMatchObject({ traffic: "direct" });
   });
 });
 

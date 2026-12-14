@@ -15,6 +15,8 @@ import type { ChainPlan, HopPlan } from "./chain-planner.js";
 import { deviceIdFor, macFor } from "./device-service.js";
 import { appendRouteAudit } from "./route-audit.js";
 import type { ExitEstablishResult } from "./chain-service.js";
+import { ChainObservation, planPositions, sendRouteContent } from "./connection-monitor.js";
+import { getSettings } from "../settings/settings-store.js";
 import { loadRoute, saveRoute, singleExitRoute } from "./route-store.js";
 import { NotAttemptedError, RouteController, type RouteChainRequest, type RouteChainOutcome, type RouteFailureReason, type RoutePorts, type RouteStage, type RouteStageCheck } from "./route-controller.js";
 import type { SlotRequest } from "./slot-request.js";
@@ -25,6 +27,10 @@ export interface ExitRouteDeps {
   applyChain: (input: ChainApplyInput) => Promise<ChainApplyOutcome>;
   checkStage: (provider: Provider, stage: RouteStage) => Promise<RouteStageCheck>;
   activeProvider: () => Provider;
+  // 観測の入れ物（通信の扱いと段の状態）。既定は新しい入れ物。本番は監視と共有する。
+  observation?: ChainObservation;
+  // 全体の Kill Switch の設定。既定は設定の保存を読む。
+  killSwitch?: () => boolean;
 }
 
 /** 1 回の操作の中で使う、RouteController の口。接続と切断の結果（最後の状態）と、最初の失敗を覚える。 */
@@ -136,7 +142,20 @@ function saveBlocked(providerId: string, locationId: string | undefined): void {
 
 /** 今の接続系の操作を、出口の段コンテナに対して行う。 */
 export class ExitRoute {
-  constructor(private readonly deps: ExitRouteDeps) {}
+  private readonly observation: ChainObservation;
+  private readonly killSwitch: () => boolean;
+
+  constructor(private readonly deps: ExitRouteDeps) {
+    this.observation = deps.observation ?? new ChainObservation();
+    this.killSwitch = deps.killSwitch ?? (() => getSettings().killSwitch);
+  }
+
+  // 保存の意図と Kill Switch の設定から決まる内容を proxy に送り、観測を更新する。送れなくても例外にしない（監視が次の判定で送り直す）。
+  private async settle(): Promise<void> {
+    const { route } = loadRoute();
+    await sendRouteContent(route, this.killSwitch(), (request) => this.deps.applyChain(request), this.observation);
+    if (route.intent !== "connected") this.observation.hops.clear();
+  }
 
   /** 選択中の提供元の番号（ID）。 */
   providerId(): string {
@@ -158,7 +177,27 @@ export class ExitRoute {
     if (!isCommandSuccess(profile.actions.status, result)) {
       throw new CommandExecutionError("status command failed", result.exitCode ?? -1, pickFailureOutput(result.stderr, result.stdout));
     }
-    return reconcileLocation(provider.id, parseConnectionOutput(profile.outputFormat, result.stdout, profile.output), deviceId);
+    const observed = reconcileLocation(provider.id, parseConnectionOutput(profile.outputFormat, result.stdout, profile.output), deviceId);
+    // 状態の取得が先に切断を見つけた場合も、監視と同じ切断の処理を行う（順番待ちの中で呼ばれる）。
+    if (observed.status === "disconnected") await this.handleDisconnected();
+    return observed;
+  }
+
+  /**
+   * 出口の切断を検知したときの処理（監視と状態の取得が、順番待ちの中で同じものを使う）。
+   * 保存の意図が接続中の場合だけ行い、計画の段を切断して出口を待機へ戻し、意図を切断にして内容を送る（後始末で遮断が残れば遮断）。
+   * 計画は残す（切断した段の位置を状態に返すため）。自動では再接続しない。
+   */
+  async handleDisconnected(): Promise<void> {
+    const { route } = loadRoute();
+    if (route.intent !== "connected" || route.plan === undefined) return;
+    const provider = this.deps.activeProvider();
+    const teardown = await new RouteController(new ExitPorts(provider, this.deps)).disconnect(disconnectStages(provider));
+    // 切断の後始末の中で意図の記録が消えうるため、最初に読んだ計画を戻して意図だけを書き換える。
+    saveRoute({ ...route, intent: teardown.blocked ? "blocked" : "disconnected" });
+    await this.settle();
+    // 段の観測は、送った後に切断として記録する（settle は切断の意図の段の観測を消すため、順番を守る）。
+    for (const position of planPositions(route)) this.observation.hops.set(position, "disconnected");
   }
 
   /** 出口の 1 段の経路を確立する。失敗は今と同じ種類のエラーで投げる。 */
@@ -177,14 +216,18 @@ export class ExitRoute {
     const ports = new ExitPorts(provider, this.deps);
     const wasBlocked = loadRoute().route.intent === "blocked";
     const result = await new RouteController(ports).establish(exitPlan(provider.id, body.locationId));
-    if (result.ok) return { ok: true, status: ports.status ?? { status: "connected" } };
+    if (result.ok) {
+      this.observation.traffic = "open";
+      this.observation.hops.clear();
+      return { ok: true, status: ports.status ?? { status: "connected" } };
+    }
     if (result.blocked || wasBlocked) {
-      // 確立の最初の段なし off で遮断が外れているため、失敗のあとで遮断を送り直す（送れなくても遮断の意図は残す。監視が送り直す）。
-      if (!result.blocked) await this.deps.applyChain({ stages: [], length: 1, traffic: "blocked" }).catch(() => undefined);
       saveBlocked(provider.id, body.locationId);
     } else {
       saveRoute({ version: 1, intent: "disconnected" });
     }
+    // 確立の最初の段なし off で遮断が外れていることがあるため、保存の意図に従う内容を送り直す（Kill Switch が入なら遮断）。
+    await this.settle();
     const error = ports.failed ? ports.error : toError(result.failure.reason);
     return { ok: false, reason: result.failure.reason, error };
   }
@@ -204,6 +247,7 @@ export class ExitRoute {
     if (ports.chainFailed || !teardown.returnedToIdle || teardown.blocked) throw toError("chain-apply-failed");
     // 遮断の意図も含め、切断に成功したら経路の意図を切断に戻す。
     saveRoute({ version: 1, intent: "disconnected" });
+    await this.settle();
     return ports.status ?? { status: "disconnected" };
   }
 }

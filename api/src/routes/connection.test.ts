@@ -76,7 +76,9 @@ describe("/v1/connection の接続先", () => {
     for (const [country, cities] of Object.entries({ jp: ["Tokyo"], cn: ["Shanghai (Virtual)"], us: ["Las Vegas"] })) {
       writeFileSync(join(dir, "providers", "adguardvpn", "cities", `${country}.json`), JSON.stringify({ country, cities }));
     }
-    await app.inject({ method: "GET", url: "/v1/connection" }); // 切断観測で保存内容を初期化
+    // 保存された経路（route.json）を消して初期化する。切断の観測は計画を残すため、GET では消えない。
+    rmSync(join(dir, "multihop", "route.json"), { force: true });
+    await app.inject({ method: "GET", url: "/v1/connection" });
   });
 
   it("接続後、PUTの応答とその後のGET（リロード後の取得相当）が要求した接続先ID・国を返す", async () => {
