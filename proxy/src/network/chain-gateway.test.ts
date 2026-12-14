@@ -2,7 +2,7 @@
 // 外部コマンド（ip・nft）と段コンテナの応答（UDS の先）だけを偽にする。期待する網の割り振りは設計（段数ごとの網のつなぎ方）から手で書く。
 
 import { describe, expect, it } from "vitest";
-import { CHAIN_TIMEOUTS, createChainGateway, exitBridgeNameFor, parseChainApplyRequest, type ChainApplyResult } from "./chain-gateway.js";
+import { CHAIN_TIMEOUTS, createChainGateway, exitBridgeNameFor, parseChainApplyRequest, type ChainApplyResult, type ChainRouteSnapshot } from "./chain-gateway.js";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -354,7 +354,7 @@ interface Faults {
 }
 
 interface Harness {
-  gateway: { apply(value: unknown): Promise<ChainApplyResult> };
+  gateway: { apply(value: unknown): Promise<ChainApplyResult>; currentRoute(): ChainRouteSnapshot | undefined };
   controller: GatewayController;
   events: string[];
   // 操作の名前（印・guard・nft の結果の列。テストの順序の検査に使う。テストが空にすることがある）。
@@ -602,6 +602,7 @@ function harness(specs: StageSpec[], options: HarnessOptions = {}): Harness {
         results.push({ result, at: trace.length });
         return result;
       },
+      currentRoute: () => gateway.currentRoute(),
     },
     controller,
     events,
@@ -841,6 +842,26 @@ describe("ChainGateway（PUT /net/chain）", () => {
     expect(h.host.table).toEqual(["default via 10.213.0.3 dev vgw-l1", "unreachable default metric 1000"]);
     expect(h.host.ruleList().map((rule) => rule.priority)).toEqual([200, 201, 202, 203]);
     expect(h.scripts.at(-1)).toContain('iifname "enp1s0" oifname "vgw-l1" accept');
+  });
+
+  it("currentRoute は、適用に成功した経路（段数・通信の扱い・出口の網・ホスト側アドレス）を返し、失敗のあとは undefined（未確認）にする", async () => {
+    const h = harness(TWO_STAGES);
+    expect(h.gateway.currentRoute()).toBeUndefined();
+
+    await h.gateway.apply(openRequest());
+    expect(h.gateway.currentRoute()).toEqual({ length: 2, traffic: "open", bridgeIface: "vgw-l1", hostSideAddress: "10.213.0.1" });
+
+    // 段なしの open は事前条件違反（stage_missing）で失敗させる。
+    expect((await h.gateway.apply({ stages: [], length: 1, traffic: "open" })).status).toBe(409);
+    expect(h.gateway.currentRoute()).toBeUndefined();
+
+    // 段数 1（出口だけ）の接続中は、出口の網（vgw-out）のホスト側アドレスを記録する（動作検証はこの住所を送信元にする）。
+    const single: StageSpec[] = [
+      { deviceId: DEV_C, provider: "vendorc", eth0: { address: "10.212.0.7", prefixLength: 16 }, eth1: null, tunnel: "wg2", defaultRoute: { via: "10.212.0.1", dev: "eth0" } },
+    ];
+    const one = harness(single);
+    await one.gateway.apply(openRequest(single));
+    expect(one.gateway.currentRoute()).toEqual({ length: 1, traffic: "open", bridgeIface: "vgw-out", hostSideAddress: "10.212.0.1" });
   });
 
   it("段が 1 つ（出口だけ）の open は外の網の bridge を使い、既定の経路を変えない", async () => {

@@ -1,6 +1,6 @@
 // 責務: parseInterfaceIpv4Cidr・toNetworkCidr（純粋パース）・getLanSubnetCidr（`ip`コマンド実行）の単体テスト。
 // getLanSubnetCidrは実`ip`バイナリに依存せず、IP_BIN環境変数でスタブスクリプトに差し替えて検証する
-// （tunnel-interface.test.tsと同様の方針）。
+// （ホストの経路の照会の試験と同様の方針）。
 
 import { describe, expect, it, vi } from "vitest";
 import { writeFileSync, mkdtempSync, chmodSync } from "node:fs";

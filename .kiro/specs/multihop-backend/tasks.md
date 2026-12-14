@@ -238,7 +238,7 @@
   - _Boundary: ChainService_
   - _Requirements: 9.1, 9.2, 9.3, 9.4, 9.5_
 
-- [ ] 3.10 出口の動作検証を、段数 1 の経路に合わせる
+- [x] 3.10 出口の動作検証を、段数 1 の経路に合わせる
   - ホストのトンネル名を指定して出口を確かめる今の点検を、出口の網のホスト側アドレスを送信元にする形に変える。点検の「VPN に接続中か」の判定も経路の状態から取る
   - 使わなくなるホスト側のトンネル判定を削除する
   - 流用: `gateway-checks.ts`、`egress-probe.ts`、`verification/runtime.ts` と各試験
@@ -466,3 +466,5 @@
 - 3.8 の受け入れ済みの限界: ① 監視は `main.ts` で `start()` していない（`createProductionChainMonitor()` は提供）。起動直後は常駐処理の準備前で、段の問い合わせが 2 回失敗すると保存された接続中の経路を遮断・切断に書き換えてしまうため、起動の順番は 3.9 で決める。② 既に切れた段への CLI の切断が実機で失敗しうる（失敗は許容して待機へ戻す。5.x で確認）。③ 3.7 の限界①（遮断の意図の再接続で、確立の最初の段なし off が遮断を一度外す）は未解消。④ 多段の `dropHop` の張り直しは 6.x。⑤ 送り直しの失敗（proxy への送信の失敗）はログ・監査に残さない。⑥ `chain-monitor-wiring.test.ts` は実装と同時に書いた。⑦ レビューは 1 往復で打ち切り（ユーザー許可の範囲）。実機は 5.x。
 - 3.9: 起動時は `prepareExits`（出口の準備）→ `ChainService.resume()` → 監視 `start()` の順（`main.ts`、各段階の失敗は警告して次へ進み監視は必ず開始）。`ExitRoute.resume()` は routeQueue 内で保存の意図に従う: 接続中＝各段を確かめ、全段接続なら接続コマンドを出さず内容（open）を送って監視を引き継ぐ／未接続の段があれば `RouteController.establish` で保存の接続先で張り直し、失敗したら意図を blocked（計画は残す）／遮断・切断＝接続せず内容を送る。遮断の意図の送り直しは、段数 1（計画に入口なし）は段なし `off`（全体の Kill Switch に従い、`traffic` は入なら blocked・切なら direct）、多段だけ段なし `blocked`（設計の表と要件 4.7・9.4）。`restore-connection.ts`（と試験）は削除。
 - 3.9 の受け入れ済みの限界: ① 確かめがエラーになった段は未確認として張り直さず監視の判定（連続 2 回で切断）に任せる。② `prepareExits` が常駐処理の無応答で提供元ごとに最大約 180 秒待つため、引き継ぎと監視の開始が遅れる（未測定）。③ 保存された計画のベンダーが今の有効なベンダーと違う場合の確認はしていない。④ 起動順の試験は無い（`main.ts` の並びはコードのみ。実機は 5.x）。⑤ 3.7 の限界①②（遮断の意図の再接続で確立の最初の段なし off が遮断を一度外す／後始末の失敗後の遮断の確かめは proxy の実状態を区別できない）は未解消で、段数 1 の遮断の意図が off になったため Kill Switch が切の利用者では通信が直接になりうる（設計の表どおり）。⑥ `connection-state-store.ts` と `apply-connection.ts` に `restore-connection.ts` への古いコメントが残る。⑦ レビューは省略（ユーザー許可の範囲）。
+- 3.10: `ChainGateway.currentRoute()`（適用開始で破棄、成功で記録、失敗で未確認）を点検の「接続中か」の根拠にした。tunnel-egress は出口の網のホスト側アドレスを送信元（curl `--interface <IP>`）にし、未接続・適用中・失敗後は「未確認」。bypass-routing は出口に未接続のとき「未確認」（印付きの確認のみ済）。`tunnel-interface.ts` を削除し、`getRouteInterface` は `verification/route-interface.ts` へ移した。
+- 3.10 の受け入れ済みの限界: ① `server.ts` に ChainGateway / DnsRelay.setRoute を結線していない（本番の点検は結線まで常に「未確認」。実機試験 4.x・5.x と合わせて結線）。② `updateVpnInterface`・`vpnIface`・GET /status の `vpnInterface` は契約維持のため残した。③ check-catalog の項目名（「VPNトンネル経由で」等）は task 7 で直す。④ curl の送信元束縛と `ip route get ... from` の結果は実機未確認。

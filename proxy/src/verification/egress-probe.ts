@@ -1,5 +1,5 @@
 // 責務: 設定の動作検証のL2で、IP確認サービス（応答本文がIPv4アドレスのみのサービス）から出口IPを取得する。
-// 経路（VPNトンネルのインターフェースへの束縛、明示的プロキシ経由）を指定して`curl`を実行する
+// 経路（出口の網のホスト側アドレスを送信元にする、明示的プロキシ経由）を指定して`curl`を実行する
 
 import { spawn } from "node:child_process";
 
@@ -8,8 +8,8 @@ const MAX_TIME_SECONDS = 8;
 const MAX_BODY_LENGTH = 1024;
 const IPV4_PATTERN = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
-// 取得の経路。interface: 指定インターフェースへ束縛する / proxy: 明示的プロキシ（`socks5h://`・`http://`）を経由する。
-export type EgressRoute = { interface: string } | { proxy: string };
+// 取得の経路。sourceAddress: その送信元アドレスから出す（curl の --interface にIPを渡すと送信元を束縛する） / proxy: 明示的プロキシ（`socks5h://`・`http://`）を経由する。
+export type EgressRoute = { sourceAddress: string } | { proxy: string };
 
 export type EgressResult = { ok: true; ip: string } | { ok: false; error: string };
 
@@ -32,7 +32,7 @@ export function parseEgressBody(body: string): string | undefined {
  * 出力: curlへの引数。IPv4に限定し、タイムアウトを付ける。
  */
 export function buildCurlArgs(url: string, route: EgressRoute): string[] {
-  const via = "interface" in route ? ["--interface", route.interface] : ["--proxy", route.proxy];
+  const via = "sourceAddress" in route ? ["--interface", route.sourceAddress] : ["--proxy", route.proxy];
   return ["-sS", "-4", "--max-time", String(MAX_TIME_SECONDS), ...via, "--", url];
 }
 

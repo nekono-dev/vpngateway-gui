@@ -92,6 +92,8 @@ interface RequestCtx {
   opened: boolean;
   // この要求で、遮断の入口（印の保存と guard の BLOCK の確認）を通ったか。開く側の nft の前提（P2）に使う。
   blockConfirmed: boolean;
+  // 出口の網のホスト側アドレス（段がある適用で読んだもの）。成功したときの経路の記録に使う。
+  hostSideAddress?: string;
 }
 
 // 「blocked の適用が確認できた」という証拠。LAN の経路を書き換える関数は、この証拠を受け取ってから動く。
@@ -399,9 +401,21 @@ export interface ChainGatewayDependencies {
   cleanupGraceMs?: number;
 }
 
+// 最後に適用に成功した経路の内容。設定の動作検証が「出口に接続中か」と送信元の住所を得るために読む。
+export interface ChainRouteSnapshot {
+  length: number;
+  traffic: ChainTraffic;
+  // 出口の網（ホスト側の bridge）の名前。
+  bridgeIface: string;
+  // 出口の網のホスト側アドレス（段がある適用だけ。この住所を送信元にした通信は出口の段を通る）。
+  hostSideAddress?: string;
+}
+
 export interface ChainGateway {
   // 本文（未検査の値）を受け取り、経路の内容に実物を合わせる。検査は内部で行う。例外は投げない。
   apply(value: unknown): Promise<ChainApplyResult>;
+  // 最後に適用に成功した経路。適用の途中・失敗のあとは undefined（未確認）。
+  currentRoute(): ChainRouteSnapshot | undefined;
 }
 
 /**
@@ -424,6 +438,8 @@ export function createChainGateway(deps: ChainGatewayDependencies): ChainGateway
   let lastExit: string | undefined;
   // 出口のトンネルに最後に設定した MTU（open の変更のときに測って設定し、同じ内容の open では再利用する）。
   let lastMtu: number | undefined;
+  // 最後に適用に成功した経路（currentRoute で読む）。適用の開始で捨て、成功したときだけ記録する。
+  let lastRoute: ChainRouteSnapshot | undefined;
   let tail: Promise<void> = Promise.resolve();
   let pending = 0;
 
@@ -751,6 +767,7 @@ export function createChainGateway(deps: ChainGatewayDependencies): ChainGateway
       bridgeAddress = await readBridgeAddress(ctx, bridge, budget);
       if (bridgeAddress === undefined) throw step("bridge_address_missing");
     }
+    ctx.hostSideAddress = bridgeAddress;
     const planned = planStages(req, statuses, bridgeAddress);
 
     if (req.traffic === "open") {
@@ -835,9 +852,12 @@ export function createChainGateway(deps: ChainGatewayDependencies): ChainGateway
 
   // 1 件の処理は、例外を含めて必ず結果を返す（次の要求の待ちを止めないため）。要求全体の期限を、この処理の開始から数える。
   const execute = async (req: ChainApplyRequest): Promise<ChainApplyResult> => {
+    lastRoute = undefined;
     const ctx: RequestCtx = { deadlineAt: Date.now() + requestTimeoutMs, ipUnconfirmed: false, nftUnsettled: false, opened: false, blockConfirmed: false };
     try {
-      return await run(req, ctx, deadlineBudget(ctx.deadlineAt));
+      const result = await run(req, ctx, deadlineBudget(ctx.deadlineAt));
+      lastRoute = { length: req.length, traffic: req.traffic, bridgeIface: exitBridgeNameFor(req.length), hostSideAddress: ctx.hostSideAddress };
+      return result;
     } catch (error) {
       const expired = ctx.deadlineAt <= Date.now();
       let reason: string;
@@ -849,6 +869,9 @@ export function createChainGateway(deps: ChainGatewayDependencies): ChainGateway
   };
 
   return {
+    currentRoute(): ChainRouteSnapshot | undefined {
+      return lastRoute === undefined ? undefined : { ...lastRoute };
+    },
     apply(value: unknown): Promise<ChainApplyResult> {
       // 待ちの上限は、本文の検査より前に判定する（満杯のときに、大きな本文を検査させないため）。
       if (pending >= QUEUE_MAX_PENDING) return Promise.resolve({ status: 429, body: { error: "chain_busy" } });
