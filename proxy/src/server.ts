@@ -24,6 +24,7 @@ import { installGatewayStopHandlers } from "./network/gateway-stop-guard.js";
 import { getLanIpv4Address, getLanSubnetCidr } from "./network/lan-subnet.js";
 import { PolicyRouting } from "./network/policy-routing.js";
 import { DnsRelayController } from "./dns-relay/dns-relay-controller.js";
+import { createProductionChainGateway, holdDnsRouteIfMarked } from "./network/chain-wiring.js";
 import { SettingsRequestQueue } from "./settings-request-queue.js";
 import { createGatewayRequestHandler } from "./gateway-channel/gateway-routes.js";
 import { handleConnectionCheck } from "./gateway-channel/connection-check.js";
@@ -69,8 +70,9 @@ const gatewayGuard = new GatewayGuard(LAN_IFACE ?? "", undefined, {
   blockedMarker,
 });
 // 起動時に印があれば、API の設定を待たずに遮断する（設定の反映より先の操作として直列化される）。
+// 制御ソケットを公開する（下の listenOnGatewaySocket）より前に、確認が終わるまで待つ。
 // 失敗しても起動は止めない（LAN_IFACE 未設定などは監査ログに残す）。
-gatewayGuard.holdBlockedIfMarked().catch((error: unknown) => logAuditEvent({
+await gatewayGuard.holdBlockedIfMarked().catch((error: unknown) => logAuditEvent({
   event: "gateway_guard_hold_failed",
   message: error instanceof Error ? error.message : String(error),
 }));
@@ -80,6 +82,14 @@ const gatewayController = new GatewayController(LAN_IFACE, WAN_IFACE, undefined,
   explicitProxyUid: process.getuid?.(),
   onEvent: (event) => logAuditEvent(event),
   onReconcileResult: ({ ok, error }) => gatewayGuard.handleGatewayReconcileResult(ok, error),
+});
+// 経路の内容を段とホストに合わせる ChainGateway（PUT /net/chain）。LAN の設定が無い環境では作らず、そのルートは残りへ回す。
+const chainGateway = createProductionChainGateway({
+  lanIface: LAN_IFACE,
+  lanSubnet: lanCidr,
+  blockedMarker,
+  guard: gatewayGuard,
+  hostExit: gatewayController,
 });
 const dnsRelayController = new DnsRelayController({
   port: DNS_RELAY_PORT,
@@ -104,10 +114,15 @@ const explicitProxyController = new ExplicitProxyController({
   onEvent: (event) => logAuditEvent(event),
 });
 
+// 起動時に遮断中の印が残っていれば、DNS 中継も遮断にする（API が経路を送り直すまで）。
+// 制御ソケットを公開する（下の listenOnGatewaySocket）より前に、確認が終わるまで待つ。
+await holdDnsRouteIfMarked(blockedMarker, dnsRelayController);
+
 const verificationRuntime = createVerificationRuntime({
   gatewayController,
   dnsRelayController,
   explicitProxyController,
+  chainGateway,
   dnsRelayPort: DNS_RELAY_PORT,
   dnsRelayListenAddresses,
   lanAddress,
@@ -177,6 +192,7 @@ const handleGatewayRequest = createGatewayRequestHandler({
   gatewayGuard,
   dnsRelayController,
   explicitProxyController,
+  chainGateway,
   settingsRequestQueue,
   lanAddress,
   lanCidr,

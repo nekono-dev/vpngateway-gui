@@ -5,19 +5,27 @@ import type { ServerResponse } from "node:http";
 import { describe, expect, it, vi } from "vitest";
 import { createGatewayRequestHandler } from "./gateway-routes.js";
 
-function handlerWith(apply: (value: unknown) => Promise<unknown>) {
+// setRoute: DNS 中継の経路の設定の偽（既定は何もしない）。currentRoute: ChainGateway の最後の経路の偽。
+function handlerWith(
+  apply: (value: unknown) => Promise<unknown>,
+  options: { setRoute?: (route: unknown) => void; currentRoute?: () => unknown } = {},
+) {
   const fallback = vi.fn();
   const handler = createGatewayRequestHandler(
     {
       gatewayController: { applySettings: async () => ({ succeeded: true, applied: true }), getStatus: () => ({}) } as never,
       gatewayGuard: { applySettings: async () => true, getStatus: () => ({}) } as never,
-      dnsRelayController: { applySettings: async () => undefined, getStatus: () => ({ state: "stopped" }) } as never,
+      dnsRelayController: {
+        applySettings: async () => undefined,
+        getStatus: () => ({ state: "stopped" }),
+        setRoute: options.setRoute ?? vi.fn(),
+      } as never,
       explicitProxyController: { applySettings: vi.fn(), getStatus: () => ({ state: "stopped" }) } as never,
       settingsRequestQueue: { run: async (fn: () => Promise<unknown>) => fn() } as never,
       lanAddress: undefined,
       lanCidr: undefined,
       dnsRelayPort: 53,
-      chainGateway: { apply } as never,
+      chainGateway: { apply, currentRoute: options.currentRoute ?? (() => undefined) } as never,
     },
     fallback,
   );
@@ -82,5 +90,84 @@ describe("PUT /net/chain のルート", () => {
 
     expect(fallback).toHaveBeenCalled();
     expect(apply).not.toHaveBeenCalled();
+  });
+});
+
+describe("PUT /net/chain の後の DNS 中継の経路", () => {
+  it("open で成功したら、出口の網のホスト側アドレスを送信元にして DNS 中継を open にする", async () => {
+    const setRoute = vi.fn();
+    const { handler } = handlerWith(
+      async () => ({ status: 200, body: { stages: [], traffic: "open" } }),
+      {
+        setRoute,
+        currentRoute: () => ({ length: 1, traffic: "open", bridgeIface: "vgw-l1", hostSideAddress: "10.212.1.1" }),
+      },
+    );
+
+    const state = await put(handler, JSON.stringify({ stages: [], length: 1, traffic: "open" }));
+
+    expect(state.status).toBe(200);
+    expect(setRoute.mock.calls).toEqual([[{ traffic: "blocked" }], [{ traffic: "open", sourceAddress: "10.212.1.1" }]]);
+  });
+
+  it("適用の前に DNS 中継を blocked にし、適用の後に結果の経路へ合わせる（適用中に直前の経路や実回線へ出さない）", async () => {
+    const log: string[] = [];
+    const setRoute = vi.fn((route: unknown) => {
+      log.push(`setRoute:${(route as { traffic: string }).traffic}`);
+    });
+    const { handler } = handlerWith(
+      async () => {
+        log.push("apply");
+        return { status: 200, body: { stages: [], traffic: "blocked" } };
+      },
+      { setRoute },
+    );
+
+    await put(handler, JSON.stringify({ stages: [], length: 1, traffic: "blocked" }));
+
+    expect(log).toEqual(["setRoute:blocked", "apply", "setRoute:blocked"]);
+  });
+
+  it("適用が失敗しても、DNS 中継は適用の前の blocked のまま（直前の経路へ戻さない）", async () => {
+    const setRoute = vi.fn();
+    const { handler } = handlerWith(
+      async () => ({ status: 409, body: { error: "chain_apply_failed", reason: "x", blocked: false } }),
+      { setRoute },
+    );
+
+    await put(handler, JSON.stringify({ stages: [], length: 1, traffic: "open" }));
+
+    expect(setRoute.mock.calls).toEqual([[{ traffic: "blocked" }], [{ traffic: "blocked" }]]);
+  });
+
+  it("blocked で成功したら、DNS 中継を blocked にする", async () => {
+    const setRoute = vi.fn();
+    const { handler } = handlerWith(async () => ({ status: 200, body: { stages: [], traffic: "blocked" } }), { setRoute });
+
+    await put(handler, JSON.stringify({ stages: [], length: 1, traffic: "blocked" }));
+
+    expect(setRoute).toHaveBeenCalledWith({ traffic: "blocked" });
+  });
+
+  it("off で成功したら、DNS 中継を off（設定に従う）にする", async () => {
+    const setRoute = vi.fn();
+    const { handler } = handlerWith(async () => ({ status: 200, body: { stages: [], traffic: "off" } }), { setRoute });
+
+    await put(handler, JSON.stringify({ stages: [], length: 1, traffic: "off" }));
+
+    expect(setRoute).toHaveBeenCalledWith({ traffic: "off" });
+  });
+
+  it("適用に失敗したら（未確認は遮断）、DNS 中継を blocked にする", async () => {
+    const setRoute = vi.fn();
+    const { handler } = handlerWith(
+      async () => ({ status: 409, body: { error: "chain_apply_failed", reason: "x", blocked: true } }),
+      { setRoute },
+    );
+
+    const state = await put(handler, JSON.stringify({ stages: [], length: 1, traffic: "open" }));
+
+    expect(state.status).toBe(409);
+    expect(setRoute).toHaveBeenCalledWith({ traffic: "blocked" });
   });
 });

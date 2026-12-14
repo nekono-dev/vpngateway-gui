@@ -8,13 +8,14 @@ import type { ExplicitProxyController } from "../explicit-proxy/explicit-proxy-c
 import type { GatewayController } from "../network/gateway-controller.js";
 import type { GatewayGuard } from "../network/gateway-guard.js";
 import type { ChainApplyResult, ChainGateway } from "../network/chain-gateway.js";
+import type { DnsRoute } from "../dns-relay/relay.js";
 import { parseSettingsRequest, toDnsRelaySettings, toGatewayDnsSettings } from "../settings-request.js";
 import type { SettingsRequestQueue } from "../settings-request-queue.js";
 
 export interface GatewayRequestHandlerDependencies {
   gatewayController: Pick<GatewayController, "applySettings" | "getStatus">;
   gatewayGuard: Pick<GatewayGuard, "applySettings" | "getStatus">;
-  dnsRelayController: Pick<DnsRelayController, "applySettings" | "getStatus">;
+  dnsRelayController: Pick<DnsRelayController, "applySettings" | "getStatus" | "setRoute">;
   explicitProxyController: Pick<ExplicitProxyController, "applySettings" | "getStatus">;
   settingsRequestQueue: Pick<SettingsRequestQueue, "run">;
   lanAddress: string | undefined;
@@ -22,10 +23,18 @@ export interface GatewayRequestHandlerDependencies {
   dnsRelayPort: number;
   logAuditEvent?: (event: Record<string, unknown>) => void;
   // 経路の内容に実物を合わせる（PUT /net/chain）。省略時はこのルートを持たない（残りのルートへ回す）。
-  chainGateway?: Pick<ChainGateway, "apply">;
+  chainGateway?: Pick<ChainGateway, "apply" | "currentRoute">;
 }
 
 type FallbackHandler = (req: IncomingMessage, res: ServerResponse) => void;
+
+// PUT /net/chain の結果から、DNS 中継の経路を決める。適用に成功したら、その通信の扱いに合わせる（open は出口の網のホスト側アドレスを送信元にする）。
+// 失敗したら、経路は未確認なので遮断にする（fail-closed）。
+function dnsRouteAfterChain(result: ChainApplyResult, chainGateway: Pick<ChainGateway, "currentRoute">): DnsRoute {
+  if (result.status !== 200) return { traffic: "blocked" };
+  if (result.body.traffic === "open") return { traffic: "open", sourceAddress: chainGateway.currentRoute()?.hostSideAddress };
+  return { traffic: result.body.traffic };
+}
 
 /** 設定・status の本番ルートと残りの既存ルートを束ねたHTTP handlerを生成する。 */
 export function createGatewayRequestHandler(
@@ -92,7 +101,12 @@ export function createGatewayRequestHandler(
   }
 
   // 経路の内容を実物へ合わせる。本文の検査と処理は ChainGateway が行い、ここは読み取りと応答だけを担う。
-  async function handleChain(req: IncomingMessage, res: ServerResponse, chainGateway: Pick<ChainGateway, "apply">): Promise<void> {
+  // 適用の前に DNS 中継を遮断にし、適用の結果に合わせて経路を戻してから応答する（応答を受け取った時点で経路が決まっているように）。
+  async function handleChain(
+    req: IncomingMessage,
+    res: ServerResponse,
+    chainGateway: Pick<ChainGateway, "apply" | "currentRoute">,
+  ): Promise<void> {
     let parsed: unknown;
     try {
       parsed = JSON.parse(await readRequestBody(req));
@@ -101,7 +115,10 @@ export function createGatewayRequestHandler(
       sendJson(res, 400, { error: "invalid_json" });
       return;
     }
+    // 適用の前に DNS 中継を遮断にする（適用中に、直前の経路や実回線へ問い合わせが出ないように）。
+    dependencies.dnsRelayController.setRoute({ traffic: "blocked" });
     const result: ChainApplyResult = await chainGateway.apply(parsed);
+    dependencies.dnsRelayController.setRoute(dnsRouteAfterChain(result, chainGateway));
     sendJson(res, result.status, result.body);
   }
 
