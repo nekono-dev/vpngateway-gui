@@ -27,6 +27,7 @@ const { getActiveProvider } = await import("../providers/active-provider-store.j
 const { deviceIdFor, macFor } = await import("./device-service.js");
 const { ProxyUnavailableError } = await import("../errors.js");
 const { ChainObservation } = await import("./connection-monitor.js");
+const { readAuditLog } = await import("../audit-log/audit-log-store.js");
 
 const exitId = deviceIdFor({ provider: "adguardvpn", role: "exit" });
 const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: "" });
@@ -102,6 +103,20 @@ describe("出口の段コンテナへの今の接続系の操作", () => {
     const connectCalls = execMock.mock.calls.filter(([input]) => input.resolvedArgv[0] === "connect");
     expect(connectCalls).toHaveLength(1);
     expect(connectCalls[0][2]).toBe(exitId);
+  });
+
+  it("経路の適用が proxy に拒否されたら、proxy の理由（reason）を監査ログに残す（API に理由が出ないと原因を追えないため）", async () => {
+    chainMock.mockResolvedValue({ ok: false, blocked: false, reason: "nft_apply_failed" });
+    await expect(makeRoute().connect({ connect: true, locationId: "jp-tokyo" })).rejects.toThrow();
+    const entries = readAuditLog(500).filter((entry) => entry.action === "route-chain-apply-failed");
+    expect(entries.length).toBeGreaterThan(0);
+    expect(entries[entries.length - 1]).toMatchObject({ input: { reason: "nft_apply_failed", blocked: false } });
+  });
+
+  it("接続先の指定が要る提供元で指定の無い接続は、経路に触らずに拒否する（接続中の経路を落とさない）", async () => {
+    await expect(makeRoute().connect({ connect: true })).rejects.toThrow("locationId is required when connect=true");
+    expect(chainMock).not.toHaveBeenCalled();
+    expect(execMock.mock.calls.some(([input]) => input.resolvedArgv[0] === "connect")).toBe(false);
   });
 
   it("接続の成功は接続中の 1 段の経路を route.json に保存し、切断で切断の意図に戻す", async () => {

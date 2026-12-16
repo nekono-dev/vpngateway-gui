@@ -237,7 +237,8 @@ export interface ChainApplyInput {
 }
 
 // 経路の適用の結果。成功なら通信の最大サイズ（open のときだけ）。失敗なら、遮断を確認できたか。
-export type ChainApplyOutcome = { ok: true; mtu?: number } | { ok: false; blocked: boolean };
+// 失敗の理由（reason）は proxy が返した語（例: nft_apply_failed）。監査ログに残すため、返せるときだけ付ける。
+export type ChainApplyOutcome = { ok: true; mtu?: number } | { ok: false; blocked: boolean; reason?: string };
 
 const ChainApplyOkSchema = Type.Object({
   stages: Type.Array(Type.Object({ deviceId: Type.String(), tunnelInterface: Type.Union([Type.String(), Type.Null()]) })),
@@ -270,7 +271,8 @@ export async function applyChain(input: ChainApplyInput): Promise<ChainApplyOutc
     }
     const failure: unknown = await response.body.json().catch(() => undefined);
     const blocked = typeof failure === "object" && failure !== null && (failure as { blocked?: unknown }).blocked === true;
-    return { ok: false, blocked };
+    const reason = typeof failure === "object" && failure !== null ? (failure as { reason?: unknown }).reason : undefined;
+    return typeof reason === "string" ? { ok: false, blocked, reason } : { ok: false, blocked };
   } catch (error) {
     throw toProxyClientError(error);
   }

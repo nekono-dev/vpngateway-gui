@@ -37,7 +37,8 @@ describe("applyChain", () => {
 
     const result = await applyChain({ stages: [], length: 1, traffic: "off" });
 
-    expect(result).toEqual({ ok: false, blocked: true });
+    // 失敗の理由（proxy の reason）は、監査ログに残すために値として返す
+    expect(result).toEqual({ ok: false, blocked: true, reason: "nft" });
   });
 
   it("応答の形が合わなければ例外にする", async () => {

@@ -13,6 +13,7 @@ import { executeVendorCommand, type ChainApplyInput, type ChainApplyOutcome } fr
 import type { ConnectionPutBody, ConnectionStatus } from "../schemas/connection.js";
 import type { ChainPlan, HopPlan } from "./chain-planner.js";
 import { deviceIdFor, macFor } from "./device-service.js";
+import { appendAuditLog } from "../audit-log/audit-log-store.js";
 import { appendRouteAudit } from "./route-audit.js";
 import type { ExitEstablishResult } from "./chain-service.js";
 import { ChainObservation, planPositions, planStages, sendRouteContent } from "./connection-monitor.js";
@@ -64,7 +65,15 @@ class ExitPorts implements RoutePorts {
   async applyChain(request: RouteChainRequest): Promise<RouteChainOutcome> {
     try {
       const outcome = await this.deps.applyChain(request);
-      if (!outcome.ok) this.chainFailed = true;
+      if (!outcome.ok) {
+        this.chainFailed = true;
+        // 失敗の理由は proxy の応答にだけある。監査ログに残し、後から原因を追えるようにする（通信の扱いと段数も残す）
+        appendAuditLog({
+          action: "route-chain-apply-failed",
+          input: { reason: outcome.reason ?? "unknown", blocked: outcome.blocked, traffic: request.traffic, length: request.length },
+          error: "failed",
+        });
+      }
       return outcome;
     } catch (error) {
       this.chainFailed = true;
@@ -235,6 +244,10 @@ export class ExitRoute {
 
   /** 出口の 1 段の経路を確立する。失敗は今と同じ種類のエラーで投げる。 */
   async connect(body: ConnectionPutBody): Promise<ConnectionStatus> {
+    // 接続先の指定が要る提供元で指定が無い要求は、経路に触る前に拒否する（確立は先に遮断・切断を送るため、後から拒否すると接続中の経路を落とす）
+    if (body.locationId === undefined && this.deps.activeProvider().profile.actions.connectAuto === undefined) {
+      throw new PlaceholderValidationError("locationId is required when connect=true");
+    }
     const result = await this.establish(body);
     if (result.ok) return result.status;
     throw result.error;
