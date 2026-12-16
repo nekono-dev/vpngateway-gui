@@ -19,9 +19,9 @@ describe("parseLinkList（ip -j -d link show の解析）", () => {
       { ifname: "x y" },
     ]);
     expect(parseLinkList(output)).toEqual([
-      { name: "lo", kind: null },
-      { name: "eth0", kind: null },
-      { name: "wg0", kind: "wireguard" },
+      { name: "lo", kind: null, up: false },
+      { name: "eth0", kind: null, up: false },
+      { name: "wg0", kind: "wireguard", up: false },
     ]);
   });
 
@@ -47,6 +47,22 @@ describe("tunnelNames（トンネルの検出は種類で判定する）", () =>
 
   it("網の名前と同じ名前のリンクは、種類が合ってもトンネルとしない", () => {
     expect(tunnelNames([{ name: "eth0", kind: "tun" }])).toEqual([]);
+  });
+
+  it("上がっていない（UP でない）トンネルは、段の状態のトンネルに数えない（落ちたトンネルを接続中と見ないため）", () => {
+    expect(tunnelNames([{ name: "tun0", kind: "tun", up: false }])).toEqual([]);
+    expect(tunnelNames([{ name: "tun0", kind: "tun", up: true }])).toEqual(["tun0"]);
+  });
+
+  it("解析は flags に UP があるかを up として読む", () => {
+    const output = json([
+      { ifname: "tun0", flags: ["POINTOPOINT", "MULTICAST", "NOARP", "UP", "LOWER_UP"], linkinfo: { info_kind: "tun" } },
+      { ifname: "tun1", flags: ["POINTOPOINT", "NOARP"], linkinfo: { info_kind: "tun" } },
+    ]);
+    expect(parseLinkList(output)).toEqual([
+      { name: "tun0", kind: "tun", up: true },
+      { name: "tun1", kind: "tun", up: false },
+    ]);
   });
 });
 

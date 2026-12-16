@@ -289,7 +289,7 @@
   - _Depends: 1.3, 4.2, 4.4_
   - _Requirements: 1.3, 5.3, 6.1, 6.2, 6.3, 8.2, 10.1, 10.3_
 
-- [ ] 4.6 ［実機］段数 1 の切断、再作成、再起動を確かめる
+- [x] 4.6 ［実機］段数 1 の切断、再作成、再起動を確かめる
   - 出口のトンネル停止（Kill Switch 入は遮断、切は通過）、出口コンテナの停止と再起動で漏れないこと、コンテナの作り直し後もログインが残ること、未ログインで接続が始まらないことを確かめる
   - API の再起動、proxy の再起動、ホストの再起動の後の引き継ぎと復元を確かめる（ホストの再起動は、同じサーバで動く他の作業に影響するため、実施の前に利用者へ知らせる）
   - 完了条件: 各操作の後の LAN の通信、状態、ログインが期待どおりで、記録されている
@@ -483,3 +483,5 @@
 - 5.2 の受け入れ済みの限界: ① ホストの LAN→出口の網の送信元の書き換えは `chain-rules.ts` ではなく `ruleset.ts`（`iifname LAN oifname 出口の網 masquerade`）が本番で担う。検査では同内容を手書き。② 実 VPN のトンネル（MTU・再接続）は未確認で 5.3。③ DNS 中継と dropHop は範囲外。④ 検査は root と名前空間が必要で、npm スクリプトには組み込まない。
 - 4.5: 検証サーバの LXD 隔離コンテナ `multihop-e2e`（ホスト本体には他セッションの稼働物があるため）で実機確認。`e2e/hosted/lib/multihop-1hop-check.sh`（pre・post・disconnect）の全項目が期待どおり: ログイン済み、国・都市の一覧（61 件、jp-tokyo の ping 12 ms）、都市指定接続、経路 API（段数 1、connected、open）、LAN 役の出口の国が JP、DNS 中継の問い合わせが出口のトンネル（tun0）を通り段の eth0 から直接出ない、10 MB の取得、既定経路の不変、動作検証が全項目合格、切断後は LAN 役から外へ通らない。直した不具合: 接続中に接続先なしの自動接続を送ると、提供元の拒否（400）の前に経路が切れていた（`ExitRoute.connect` に前置きの拒否＋試験）。proxy が拒否した理由を API の監査ログ `route-chain-apply-failed` に残すようにした。常駐処理は依頼の置き場が消えても作り直す（`slot-worker.sh`）。
 - 4.5 の受け入れ済みの限界: ① 隔離コンテナでの確認でホスト本体ではない。② 接続中の付け替えで `route chain-apply-failed`（502）が約 4 件起きたが、約 40 回の再試行では再現せず原因未確定（`tunnel_missing`／`nft_*` の候補。次に起きたら監査の reason で確定）。③ DNS 中継の公開 DoH は、クライアント ID を付けた URL（`<base>/<clientId>`）を受け付けない（301/404）。既定の上流は空のまま、平文の代替（`dnsFallbackServers`）か自宅 DoH を使う。設計の見直しは行わない。④ AdGuard VPN の出口は ICMP echo を返さないため、通信サイズの測定は毎回 1280 に縮退する（警告 `path_mtu_fallback` と約 1 秒の ping が毎回出る）。10 MB の取得は通る。⑤ AdGuard VPN は自動接続（`connectAuto`）に非対応で 400。⑥ 動作検証の client-egress は端末の代わりに LAN 役の観測を送った。
+- 4.6: 実機（隔離コンテナ `multihop-e2e`）で、段のトンネルだけが落ちても CLI が接続中と報告し続けるため監視が切断を検知できない欠陥（要件 4.7・5.2）を見つけて直した。`chain-wiring.ts` の `queryStageStatus` は、CLI が接続中でも proxy の段の `stage/status` の `tunnelIface` が無ければ切断（未接続 1 回の仕様のまま）。proxy の `stage-endpoints.ts` は UP でないリンクを数えない（ベンダー名は使わない）。`docker-compose.yml` が proxy へ `WAN_IFACE` を渡す（無いと直接通過の転送が外へ出ない）。実機: トンネル停止で Kill Switch 入は 1 秒で disconnected/blocked（LAN 役は遮断のまま）、切は traffic=direct（LAN 役の IP がホストと同じ、出口の IP ではない）、自動再接続なし。段コンテナの停止→blocked・LAN 役は遮断、削除して接続し直すと出口の IP に戻りログインが残る。API・proxy の再起動の後も connected/open・出口の IP・ログイン維持。確認スクリプト `e2e/hosted/lib/multihop-1hop-restart-check.sh`。
+- 4.6 の受け入れ済みの限界: ① ホスト本体の再起動は未実施（他セッションの稼働物があるため。コンテナ全体の再起動 `lxc restart` で代替）。② コンテナ再起動後は、proxy が LAN の IF より先に起動すると遮断のまま自動回復しない（proxy の再起動で回復。本番は NIC が起動時に存在する）。③ 未ログイン時の接続拒否は 4.5 の `pre`（422）で確認済み、ログアウト後の確認は利用者の再ログインを避けるため未実施。④ runner イメージは proxy のコードを含むため、更新時は再ビルドが要る。⑤ `.env.example` に `WAN_IFACE` の説明が無い。⑥ 再起動の途中の時間帯の標本は取っていない。

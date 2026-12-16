@@ -113,6 +113,8 @@ export interface FakeLinkSpec {
   name: string;
   // 種類（tun・wireguard など）。通常のリンクは省略する。
   kind?: string;
+  // 上がっているか（省略時は上がっている。false は flags に UP を付けない＝落ちたトンネル）。
+  up?: boolean;
 }
 
 export interface FakeContainerSpec {
@@ -231,7 +233,7 @@ export class FakeStageContainer {
       );
     }
     if (rest.includes("link")) {
-      return JSON.stringify(this.links.map((link) => ({ ifname: link.name, ...(link.kind ? { linkinfo: { info_kind: link.kind } } : {}) })));
+      return JSON.stringify(this.links.map((link) => ({ ifname: link.name, flags: link.up === false ? ["POINTOPOINT", "NOARP"] : ["POINTOPOINT", "NOARP", "UP", "LOWER_UP"], ...(link.kind ? { linkinfo: { info_kind: link.kind } } : {}) })));
     }
     throw new Error(`unexpected ip arguments: ${rest.join(" ")}`);
   }

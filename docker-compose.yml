@@ -62,6 +62,8 @@ services:
       GATEWAY_TLS_ENABLED: ${GATEWAY_TLS_ENABLED:-false}
       DNS_RELAY_PORT: ${DNS_RELAY_PORT:-53}
       LAN_IFACE: ${LAN_IFACE:-}
+      # 実回線側の IF（未指定なら LAN_IFACE と同じ。LAN 役のように LAN が別の網のときは実回線を指定する）
+      WAN_IFACE: ${WAN_IFACE:-}
 
 networks:
   app-net: {}

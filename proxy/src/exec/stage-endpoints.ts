@@ -25,6 +25,8 @@ export interface StageAddress {
 export interface StageLink {
   name: string;
   kind: string | null;
+  // リンクが上がっているか（flags に UP がある）。落ちたトンネルは段の状態のトンネルに数えない。
+  up?: boolean;
 }
 
 export interface StageState {
@@ -72,7 +74,9 @@ export function parseLinkList(output: string): StageLink[] {
     const name = record.ifname;
     if (typeof name !== "string" || !isStageInterfaceName(name)) continue;
     const kind = asRecord(record.linkinfo).info_kind;
-    links.push({ name, kind: typeof kind === "string" ? kind : null });
+    const flags: unknown = record.flags;
+    const up = Array.isArray(flags) && flags.includes("UP");
+    links.push({ name, kind: typeof kind === "string" ? kind : null, up });
   }
   return links;
 }
@@ -87,6 +91,8 @@ export function tunnelNames(links: StageLink[]): string[] {
   const names = new Set<string>();
   for (const link of links) {
     if (link.name === "lo" || link.name === OUTER_IFACE || link.name === INNER_IFACE) continue;
+    // 上がっていないトンネル（UP でない）は、経路に使えないため数えない（落ちたトンネルを接続中と見ないため）
+    if (link.up === false) continue;
     if (link.kind !== null && TUNNEL_KINDS.has(link.kind)) names.add(link.name);
   }
   return [...names];

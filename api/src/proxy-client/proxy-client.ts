@@ -373,6 +373,31 @@ export async function checkRunnerHealth(providerId: string, runnerSlot?: string)
 }
 
 /**
+ * 目的: 段のトンネルの実状態を、段ランナーの GET /stage/status で確かめる（CLI の報告とは別に、実際のトンネルの有無を見る）。
+ * 入力: providerId（提供元）、runnerSlot（段の番号。英小文字・数字・ハイフンのみ）。
+ * 出力: トンネルの名前（tunnelIface）。トンネルが無ければ null。
+ * 失敗時の方針: 通信失敗・想定外の応答・段の番号の形の不正は例外（呼び出し側が確かめられなかったこととして数える）。
+ */
+export async function requestStageTunnel(providerId: string, runnerSlot: string): Promise<string | null> {
+  if (!/^[a-z0-9-]+$/.test(runnerSlot)) throw new Error("runner slot の形式が不正です");
+  const response = await requestGateway({
+    path: `/runners/${providerId}/${runnerSlot}/stage/status`,
+    method: "GET",
+    bodyTimeout: 5000,
+    headersTimeout: 5000,
+  });
+  if (response.statusCode !== 200) {
+    await response.body.text().catch(() => undefined);
+    throw new Error(`unexpected status from proxy: ${response.statusCode}`);
+  }
+  const body: unknown = await response.body.json();
+  const tunnel = typeof body === "object" && body !== null ? (body as { tunnelIface?: unknown }).tunnelIface : undefined;
+  if (tunnel === null) return null;
+  if (typeof tunnel === "string") return tunnel;
+  throw new Error("unexpected stage status shape");
+}
+
+/**
  * 目的: ネットワークコンテナへ、接続状態の即時再確認（トンネル検出→ゲートウェイルールの再構成）を依頼する
  *      （`/net/connection-checks`）。接続・切断・ログアウトの実行後と、ベンダー切替後に呼ぶ。
  * 入力: なし。

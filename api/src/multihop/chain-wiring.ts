@@ -6,7 +6,7 @@ import { stripAnsi } from "../lib/strip-ansi.js";
 import { isCommandSuccess } from "../profile/command-success.js";
 import { resolveArgv } from "../profile/placeholder-resolver.js";
 import { parseConnectionOutput } from "../profile/response-parser.js";
-import { applyChain, executeVendorCommand } from "../proxy-client/proxy-client.js";
+import { applyChain, executeVendorCommand, requestStageTunnel } from "../proxy-client/proxy-client.js";
 import { getSettings } from "../settings/settings-store.js";
 import { ChainService } from "./chain-service.js";
 import { ChainObservation, chainObservation, ConnectionMonitor } from "./connection-monitor.js";
@@ -33,8 +33,11 @@ async function checkExitLogin(provider: Provider, stage: RouteStage): Promise<Ro
   return { login: checkLoginOutput(profile, result.exitCode ?? -1, output), restricted: false };
 }
 
-/** 段の接続を、段の番号で status を実行して確かめる。「接続していない」は disconnected、確かめられない（失敗・解析できない）は例外。 */
-async function queryStageStatus(stage: RouteStage): Promise<"connected" | "disconnected"> {
+/**
+ * 段の接続を、段の番号で status を実行して確かめる。「接続していない」は disconnected、確かめられない（失敗・解析できない）は例外。
+ * CLI が接続中でも、段のトンネルの実状態（stage/status の tunnelIface）が無ければ未接続とする（CLI は落ちたトンネルを報告しないことがあるため）。
+ */
+export async function queryStageStatus(stage: RouteStage): Promise<"connected" | "disconnected"> {
   const provider = findProvider(stage.provider);
   if (provider === undefined) throw new Error("unknown provider");
   const { profile } = provider;
@@ -45,7 +48,11 @@ async function queryStageStatus(stage: RouteStage): Promise<"connected" | "disco
     timeoutMs: profile.actions.status.timeoutMs,
   }, stage.deviceId);
   if (!isCommandSuccess(profile.actions.status, result)) throw new Error("status command failed");
-  return parseConnectionOutput(profile.outputFormat, result.stdout, profile.output).status;
+  const cliStatus = parseConnectionOutput(profile.outputFormat, result.stdout, profile.output).status;
+  if (cliStatus === "disconnected") return "disconnected";
+  // CLI が接続中と言っても、段のトンネルが実際に無ければ未接続（ベンダー名は使わず、提供元の番号と段の番号で問い合わせる）
+  const tunnel = await requestStageTunnel(provider.id, stage.deviceId);
+  return tunnel === null ? "disconnected" : "connected";
 }
 
 /** 出口の段コンテナに対する経路の口の既定。overrides で差し替えられる（試験用）。観測と Kill Switch は、指定が無ければ新しい入れ物と全体の設定。 */
