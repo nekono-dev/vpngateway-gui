@@ -945,5 +945,15 @@ submit place-cachebad "$(place_request place-cachebad "$BADCACHE_A" cachebad exi
 expect_error place-cachebad 'runtime declaration is invalid'
 [ "$(count_log '')" -eq "$before_cachebad" ] || fail "a relative cacheDir reached docker"
 
+# 35. 保存領域の作り直しで依頼の置き場が消えても、稼働中の worker が作り直す（起動時だけの準備では戻らないため）
+rm -rf "$temporary/requests" "$temporary/responses"
+attempt=0
+until [ -d "$temporary/requests" ] && [ -d "$temporary/responses" ]; do
+  attempt=$((attempt + 1))
+  [ "$attempt" -le 100 ] || fail "requests and responses were not recreated while the worker runs"
+  /bin/sleep 0.05
+done
+[ -d "/proc/$worker_pid" ] || fail "the worker stopped after the directories were removed"
+
 stop_worker
 printf '%s\n' 'host-preparation slot-worker cases passed'

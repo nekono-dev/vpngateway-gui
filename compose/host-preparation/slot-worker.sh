@@ -473,6 +473,12 @@ ensure_dirs() {
   fi
 }
 
+# 稼働中の復旧: 保存領域を作り直すと依頼の置き場が消えるため、作り直してから API が書ける所有者に戻す（ロックの中で呼ぶ）。
+repair_dirs() {
+  ensure_dirs || return 1
+  prepare_request_dir
+}
+
 # 常駐処理の準備の本体（ロックの中で呼ぶ）。LAN_IFACE を検査し、ディレクトリ・固定の規則・依頼の置き場を整える。失敗したら 1 を返す。
 prepare_host() {
   reason=
@@ -526,6 +532,10 @@ case "${1-}" in
 esac
 
 while :; do
+  # 依頼の置き場が無ければ（保存領域の作り直しなど）、稼働中に作り直す。ある間は何もしない。
+  if [ ! -d "$requests" ] || [ ! -d "$responses" ]; then
+    with_lock repair_dirs || printf '%s\n' 'slot worker: 依頼の置き場を作り直せません' >&2
+  fi
   for request in "$requests"/*; do
     [ -e "$request" ] || [ -L "$request" ] || continue
     case "$request" in *.json) process_request "$request" ;; esac

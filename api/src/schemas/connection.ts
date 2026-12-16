@@ -18,8 +18,13 @@ export type ConnectionStatus = Static<typeof ConnectionStatusSchema>;
 
 export const ConnectionPutBodySchema = Type.Object({
   connect: Type.Boolean(),
-  // 接続先のID（`GET /v1/connection/locations`の`id`）。`connect=true`のとき必須。接続中に別のIDで呼ぶと接続先を変更する。
-  locationId: Type.Optional(Type.String({ pattern: LOCATION_ID_PATTERN })),
+  // 接続先のID。省略して`connect=true`にすると、提供元が接続先を自動で選ぶ（自動接続）。接続中に別のIDで呼ぶと接続先を変更する。
+  locationId: Type.Optional(
+    Type.String({
+      pattern: LOCATION_ID_PATTERN,
+      description: "接続先のID（GET /v1/connection/locations の id）。省略して connect=true にすると、提供元が接続先を自動で選ぶ（自動接続）。接続中に別の ID で呼ぶと接続先を変更する。",
+    }),
+  ),
 });
 export type ConnectionPutBody = Static<typeof ConnectionPutBodySchema>;
 
