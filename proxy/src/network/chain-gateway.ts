@@ -641,10 +641,9 @@ export function createChainGateway(deps: ChainGatewayDependencies): ChainGateway
     statuses.map((status, index) => {
       const position = index + 1;
       const isExit = position === statuses.length;
-      // トンネルの転送: open では全段に必要。off では、外側のトンネルが既に立っている非出口の段だけ（内側の段の制御通信を外側のトンネルへ通す）。
-      // 出口は off ではトンネルを渡さない（LAN からの転送口を開けない）。blocked では、どの段も渡さない。
-      const tunnelIface =
-        req.traffic === "open" || (req.traffic === "off" && !isExit) ? status.tunnelIface : null;
+      // トンネルの転送: 非出口の段は open・off・blocked のすべてで、up のトンネルを段間の転送に渡す（張り直し中も、保った外側の段の先の段が VPN に届くように）。
+      // 出口は off と blocked ではトンネルを渡さない（LAN からの転送口とホスト側の転送を開けない）。open だけ全段に渡す。
+      const tunnelIface = req.traffic === "open" || !isExit ? status.tunnelIface : null;
       if (req.traffic === "open" && tunnelIface === null) throw step("tunnel_missing");
       const previousVia = position >= 2 ? (statuses[index - 1]?.eth1Address ?? null) : null;
       let rules: StageRules;

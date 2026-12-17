@@ -80,10 +80,10 @@ describe("ChainService の状態", () => {
 });
 
 describe("ChainService の接続（POST）", () => {
-  it("入口のある指定は、出口の操作の前に 422 で拒否し、経路を保存しない", async () => {
+  it("入口のある指定は、計画が無ければ（既定は拒否）出口の操作の前に 422 で返し、経路を保存しない", async () => {
     const exit = fakeExit();
     const error = await captureError(new ChainService(exit).connect(hopSpec));
-    expect(error).toMatchObject({ statusCode: 422, error: "unsupported_hops" });
+    expect(error).toMatchObject({ statusCode: 422, error: "plan-unavailable", position: 1 });
     expect(exit.connect).not.toHaveBeenCalled();
     expect(existsSync(routeFile())).toBe(false);
   });
@@ -108,13 +108,13 @@ describe("ChainService の接続（POST）", () => {
     expect(exit.connect).toHaveBeenCalledWith({ connect: true });
   });
 
-  it("出口の接続が失敗したら、固定の理由と段の位置（hopIndex 0）つきで返す。配置の失敗は 502", async () => {
-    const login = fakeExit({ establish: vi.fn(async () => ({ ok: false as const, reason: "relogin-required" as const, error: new Error("raw vendor output") })) });
+  it("出口の接続が失敗したら、固定の理由と段の位置（出口は 1）つきで返す。配置の失敗は 502 の device-unavailable", async () => {
+    const login = fakeExit({ establish: vi.fn(async () => ({ ok: false as const, reason: "relogin-required" as const, position: 1, error: new Error("raw vendor output") })) });
     const loginError = await captureError(new ChainService(login).connect({ exit: { locationId: "jp-tokyo" }, hops: [] }));
-    expect(loginError).toMatchObject({ statusCode: 422, error: "relogin-required", hopIndex: 0 });
+    expect(loginError).toMatchObject({ statusCode: 422, error: "relogin-required", position: 1 });
     expect(loginError.message).not.toContain("raw vendor output");
-    const placement = fakeExit({ establish: vi.fn(async () => ({ ok: false as const, reason: "placement-failed" as const, error: new Error("x") })) });
-    expect(await captureError(new ChainService(placement).connect({ exit: {}, hops: [] }))).toMatchObject({ statusCode: 502, error: "placement-failed", hopIndex: 0 });
+    const placement = fakeExit({ establish: vi.fn(async () => ({ ok: false as const, reason: "placement-failed" as const, position: 1, error: new Error("x") })) });
+    expect(await captureError(new ChainService(placement).connect({ exit: {}, hops: [] }))).toMatchObject({ statusCode: 502, error: "device-unavailable", position: 1 });
   });
 
   it("同じ段名が二度あると 400 を返し、出口の操作は行わない", async () => {
@@ -143,7 +143,7 @@ describe("ChainService の切断（DELETE）", () => {
   it("出口の切断が失敗したら、その失敗を返し、保存された経路は変えない", async () => {
     saveRoute(singleExitRoute("connected", { provider: PROVIDER, deviceId: EXIT_DEVICE, locationId: "jp-tokyo" }));
     const exit = fakeExit({ disconnect: vi.fn(async () => { throw new Error("boom"); }) });
-    await expect(new ChainService(exit).disconnect()).rejects.toThrow("boom");
+    await expect(new ChainService(exit).disconnect()).rejects.toMatchObject({ statusCode: 502, error: "disconnect-failed" });
     expect(await new ChainService(fakeExit()).status()).toMatchObject({ state: "connected" });
   });
 });
@@ -171,22 +171,22 @@ describe("ChainService の観測値（監視の結果）", () => {
 });
 
 describe("ChainService の段の変更（PATCH）", () => {
-  it("読み取り専用の段（ランダム選択）の変更は理由つきで拒否する", async () => {
+  it("ランダム・プロバイダ選択の段に接続先を指定した変更は、hop-read-only で拒否する", async () => {
     saveRoute(singleExitRoute("connected", { provider: PROVIDER, deviceId: EXIT_DEVICE }));
-    const error = await captureError(new ChainService(fakeExit()).changeHop(1, "manual"));
-    expect(error).toMatchObject({ statusCode: 409, error: "hop_read_only" });
-    expect(error.message).toContain("変更できません");
+    const error = await captureError(new ChainService(fakeExit()).changeHop(1, { selection: "random", provider: "exit", onFailure: "blockAll", manualLocationId: "jp-tokyo" }));
+    expect(error).toMatchObject({ statusCode: 409, error: "hop-read-only", position: 1 });
+    expect(error.message).toContain("接続先を指定できません");
   });
 
-  it("手動選択の段の変更は、再接続が必要な理由を返す", async () => {
+  it("接続中の多段でない経路（段数 1）の段の変更は、接続中の経路がないとして拒否する", async () => {
     saveRoute(singleExitRoute("connected", { provider: PROVIDER, deviceId: EXIT_DEVICE, locationId: "jp-tokyo" }));
-    const error = await captureError(new ChainService(fakeExit()).changeHop(1, "random"));
-    expect(error).toMatchObject({ statusCode: 409, error: "chain_reconnect_required" });
+    const error = await captureError(new ChainService(fakeExit()).changeHop(1, { selection: "manual", provider: PROVIDER, onFailure: "blockAll", manualLocationId: "jp-osaka" }));
+    expect(error).toMatchObject({ statusCode: 409, error: "route-not-connected" });
   });
 
-  it("存在しない段の変更は 404 を返す", async () => {
-    const error = await captureError(new ChainService(fakeExit()).changeHop(3, "manual"));
-    expect(error).toMatchObject({ statusCode: 404, error: "hop_not_found" });
+  it("経路が無いときの段の変更は、接続中の経路がないとして 409 を返す", async () => {
+    const error = await captureError(new ChainService(fakeExit()).changeHop(3, { selection: "manual", provider: PROVIDER, onFailure: "blockAll", manualLocationId: "jp-osaka" }));
+    expect(error).toMatchObject({ statusCode: 409, error: "route-not-connected" });
   });
 });
 

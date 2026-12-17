@@ -14,6 +14,8 @@ const FAILURES_TO_DISCONNECT = 2;
 /** 監視が観測した経路の状態。段の状態（確認できたものだけ）と、最後に proxy が受け入れた通信の扱い。 */
 export class ChainObservation {
   traffic: ChainTraffic | undefined = undefined;
+  // 最後に通信を開いたときの通信の最大サイズ（開いていないときは undefined）。
+  mtu: number | undefined = undefined;
   readonly hops = new Map<number, "connected" | "disconnected">();
 }
 
@@ -72,6 +74,8 @@ export async function sendRouteContent(
   }
   if (!outcome.ok) return false;
   observation.traffic = apiTraffic(request.traffic, killSwitch);
+  // 通信サイズは、通信を開いたときの値だけを残す（閉じたら消す）。
+  observation.mtu = request.traffic === "open" ? outcome.mtu : undefined;
   return true;
 }
 

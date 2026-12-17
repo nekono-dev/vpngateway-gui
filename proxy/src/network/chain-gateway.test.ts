@@ -1116,10 +1116,13 @@ describe("ChainGateway（PUT /net/chain）", () => {
 
     expect(result.status).toBe(200);
     const changed = h.events.slice(eventsBefore);
-    const firstStagePost = changed.indexOf(`stage:${DEV_A}:rules`);
+    // 位置 1（出口でない段）は up のトンネルの転送を保つため規則は変わらず、出口（DEV_B）の規則だけを外す。
+    const firstStagePost = changed.indexOf(`stage:${DEV_B}:rules`);
     expect(changed.indexOf("nft:blocked")).toBe(0);
     expect(changed.findIndex((event) => event.startsWith("ip -4 rule del"))).toBeLessThan(firstStagePost);
-    expect(h.stages[0]!.applied.at(-1)!.nftScript).not.toContain('oifname "wg0"');
+    // 段間のトンネル転送は、位置 1（出口でない段）の up のトンネルだけ許可する。出口（位置 n）はトンネルもホスト側の転送も開かない。
+    expect(h.stages[0]!.applied.at(-1)!.nftScript).toContain('oifname "wg0"');
+    expect(h.stages[0]!.applied.at(-1)!.nftScript).not.toContain("ip saddr");
     expect(h.stages[1]!.applied.at(-1)!.nftScript).not.toContain('oifname "wg1"');
   });
 
@@ -2248,11 +2251,13 @@ describe("段の転送の規則（off でも、立っている外側のトンネ
     expect(h.stages[1]!.applied[0]!.nftScript).not.toContain("ip saddr 10.213.0.1");
   });
 
-  it("blocked: どの段もトンネルの転送を許さない（遮断は今までどおり閉じる）", async () => {
+  it("blocked: 出口でない段だけ up のトンネルの転送を許し、出口はトンネルもホスト側の転送も開けない（LAN の遮断は今までどおり）", async () => {
     const h = harness(TWO_STAGES);
     await h.gateway.apply(blockedRequest());
 
-    expect(h.stages[0]!.applied[0]!.nftScript).not.toContain('oifname "wg0"');
+    expect(h.stages[0]!.applied[0]!.nftScript).toContain('oifname "wg0"');
+    expect(h.stages[0]!.applied[0]!.nftScript).not.toContain("ip saddr");
     expect(h.stages[1]!.applied[0]!.nftScript).not.toContain('oifname "wg1"');
+    expect(h.stages[1]!.applied[0]!.nftScript).not.toContain("ip saddr");
   });
 });

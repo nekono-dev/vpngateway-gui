@@ -75,13 +75,13 @@ export function buildApp(options: { webHttpsEnabled?: boolean; logger?: FastifyS
 
   //に基づくエラー種別→HTTPステータスのマッピング。
   app.setErrorHandler((error, request, reply) => {
-    // 経路 API の失敗は、段の位置（hopIndex）があれば併せて返す。
-    const chainError = error as Error & { statusCode?: number; error?: string; hopIndex?: number };
+    // 経路 API の失敗は、段の位置（position）があれば併せて返す。
+    const chainError = error as Error & { statusCode?: number; error?: string; position?: number };
     if (chainError.statusCode !== undefined && chainError.error !== undefined) {
       reply.code(chainError.statusCode).send({
         error: chainError.error,
         message: chainError.message,
-        ...(chainError.hopIndex === undefined ? {} : { hopIndex: chainError.hopIndex }),
+        ...(chainError.position === undefined ? {} : { position: chainError.position }),
       });
       return;
     }

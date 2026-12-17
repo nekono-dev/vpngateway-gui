@@ -375,7 +375,7 @@
   - _Boundary: RouteController, ConnectionMonitor_
   - _Requirements: 4.1, 4.2, 4.3, 4.4, 4.5, 4.6, 5.2_
 
-- [ ] 6.7 経路の API と今の画面の操作を、多段に対応させる
+- [x] 6.7 経路の API と今の画面の操作を、多段に対応させる
   - POST で入口のある指定を受け付け、入口 1 段の指定の置き換え（PATCH）を張り直しにする。状態は段ごとの位置・接続先・国・状態、通信の扱い、直近の切断、通信サイズを返す
   - PATCH でランダムかプロバイダ選択なのに接続先を指定した要求は、`hop-read-only` で拒否する
   - 入口のある経路が接続中か、切断されて遮断中の間は、提供元の切り替えを拒否する（決定 21）。`/v1/connection` の接続と切断は設計の対応表どおりにする
@@ -503,3 +503,5 @@
 - 6.5 の受け入れ済みの限界: ① 遮断中の今の画面からの接続は、入口が待機にある前提で「選んだ接続先を保つ」と解釈（接続中の入口を保つ形は 6.7・実機 8.3 で確認）。② 監査の遮断位置は、つながっている最も内側の段。③ from の範囲は検査しない。④ proxy の実物・実機は未確認（8.3）。
 - 6.6: `RouteController.handleDrop(route, detected, at)` が保存し直す経路の内容を返す（保存と送り直しは呼び出し側＝6.7）。出口・遮断指定の入口の切断は、最初の切断処理の前に段なし blocked を送り、全段を待機に戻して遮断。外して継続の入口は指定と計画から外し、reroute（blocked から開始）で同じ接続先を張り直し、成立しなければ遮断。入口を外して 1 段でも多段の要求（multiHop フラグ）として扱い、reroute にもフラグを渡す。切れた位置と動作を lastDrop と監査（continue / block）に出す。監視は切れた段の位置を渡す。route-store の整合検査と toChainStatus・routeContent の多段判定を multiHop フラグ基準に変更。
 - 6.6 の受け入れ済みの限界（レビュー 3 往復の上限）: ① 最初の段なし blocked が失敗（blocked: false）しても切断へ進み、監査は block/ok と残る（teardown 内で再度遮断を送る）。② 切断処理後も監視が旧計画の段ごとの観測を保持し、1 段へ張り直した直後や待機へ戻した直後は次の監視（10 秒）まで古い観測が出る。③ 段数 1 の出口の切断は lastDrop を保存しない。④ 同時に複数段が切れたときの lastDrop は最小位置の 1 件。⑤ 本番の結線（ExitRoute から handleDrop、保存、settle）は 6.7、監視からの結合は 6.8。
+- 6.7: 経路 API を多段に対応し、本番の配線（planChain・hopCandidates・RouteController の確立／張り直し／切断の検知・監視の位置・multiHop フラグ）を接続した。応答の位置は `position`（入口 1・出口 n）、理由語は device-unavailable / apply-failed ほか（not-prepared・adjacent-same-location・candidate-fetch-failed・route-not-connected・hop-not-found・route-changed・disconnect-failed を追加）。PATCH は変える段だけ決め直して位置 from から張り直す。多段の保存は経路サービスが書き、接続処理は persist:false。多段の遮断は、再確立・切断の失敗・起動時の引き継ぎのいずれでも off に落とさない。【訂正】6.4 の「出口（外側）から接続」は誤りで、設計どおり接続は位置の昇順（外側＝位置 1 から出口 n へ）、切断は降順。あわせて proxy の blocked（段の一覧つき）で、出口でない up の段の段間転送を許可（LAN 側は開かない）。
+- 6.7 の受け入れ済みの限界（レビュー 3 往復の上限）: ① 本番のプラン制限（restricted 固定 false）は 3.3 から残る。② 多段の保存と実物の都市名の照合は行わない（切断の検知は監視が行う）。③ 候補取得に失敗した段のログイン確認は実機未確認。④ 実機スクリプト・e2e モックが昇順の接続と整合するかは 8.x で確認。⑤ proxy の blocked の段間転送は規則の文字列の単体試験のみ（実カーネルは 8.x）。⑥ 段数 1 の切断・単段 PUT の応答は従来のまま。

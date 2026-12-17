@@ -29,6 +29,7 @@ import { toLocationId } from "../locations/location-id.js";
  * 目的: 接続先の指定有無に応じてコマンドを解決し、実行し、結果を永続化する。
  * 入力: provider(対象のベンダー), body(`connect`=trueなら接続/変更、falseなら切断。`locationId`任意)、
  *      deviceId(対象の段コンテナの番号。省略時は出口の既存ランナー。段の接続・切断・一覧取得はこの番号のコンテナで行う)。
+ *      options.persist(偽なら接続状態・最後の接続先を保存も消去もしない。多段の経路は経路の保存を経路サービスが書くため偽にする。省略時は真)。
  * 出力: 実行後の接続状態（接続なら`country`・`locationId`を含む）。
  * 失敗時の方針: 呼び出し元（ルートハンドラ）と同じ例外をそのまま投げる（PlaceholderValidationError・
  *              OperationUnsupportedError・CommandExecutionError・OperationRestrictedError等）。
@@ -36,7 +37,7 @@ import { toLocationId } from "../locations/location-id.js";
  * 副作用: そのベンダーのランナー上でCLIを1回実行し、監査ログに記録し、ネットワークコンテナへ再確認を依頼する
  *        （失敗しても無視）。成功時は接続先・「最後に接続した接続先」を永続化し（切断・失敗時は接続先を消去）する。
  */
-export async function applyConnectionChange(provider: Provider, body: ConnectionPutBody, deviceId?: string): Promise<ConnectionStatus> {
+export async function applyConnectionChange(provider: Provider, body: ConnectionPutBody, deviceId?: string, options?: { persist?: boolean }): Promise<ConnectionStatus> {
   const { profile } = provider;
   // 対象の段コンテナ（番号）が指定されていれば、そのコンテナのランナーで実行する。
   const runOn = (input: ExecInput) => executeVendorCommand(provider.id, input, deviceId);
@@ -159,16 +160,18 @@ export async function applyConnectionChange(provider: Provider, body: Connection
   }
   if (fallbackFavoriteId) removeFavoriteLocation(provider.id, fallbackFavoriteId);
   const status = parseConnectionOutput(profile.outputFormat, result.stdout, profile.output);
+  // 多段の経路の段は、経路の保存（route.json）を経路サービスが書くため、ここでは保存しない（persist が偽）。
+  const persist = options?.persist !== false;
   if (status.status === "connected") {
     // 接続先を指定した接続に加え、自動接続（target無し。接続先を選べないプラン等）でも空の内容で保存する
     // （Phase 16: 「接続中であったこと自体」が起動時の接続復元の手がかりになるため）。
-    saveConnectedLocation(provider.id, target ? { locationId: target.id, country: target.country } : {}, status.location, deviceId);
+    if (persist) saveConnectedLocation(provider.id, target ? { locationId: target.id, country: target.country } : {}, status.location, deviceId);
     if (target) {
-      saveLastLocationId(provider.id, target.id);
+      if (persist) saveLastLocationId(provider.id, target.id);
       return { ...status, country: target.country, locationId: target.id };
     }
     return status;
   }
-  clearConnectedLocation(provider.id);
+  if (persist) clearConnectedLocation(provider.id);
   return status;
 }

@@ -22,7 +22,7 @@ export interface HopPlan {
 
 export interface ChainPlan {
   // 入口から出口の順。出口は含まない。段数 1 のときは空。
-  hops: ReadonlyArray<HopPlan>;
+  hops: HopPlan[];
   exit: HopPlan;
 }
 
@@ -44,6 +44,8 @@ export interface PlanInput {
   supports: (provider: string) => boolean;
   // 段位置・hopId・提供元から段専用デバイスを解決する。未登録なら undefined。
   deviceFor: (hop: { hopId: string; position: number; provider: string }) => string | undefined;
+  // 変えない段の既存の計画（spec.hops と同じ並び。変えない段だけ入れ、変える段は undefined）。ある段は選び直さずこの接続先を使い、使用済みとして後ろの自動の段の候補から除く（選び方の変更で他の段を保つため）。
+  pinned?: ReadonlyArray<HopPlan | undefined>;
 }
 
 function toChainError(error: HopSelectionError, hopIndex: number): ChainError {
@@ -57,8 +59,13 @@ export function planChain(spec: ChainSpec, input: PlanInput): Result<ChainPlan, 
 
   // 手動の段と出口の接続先は、最初から使用済みとして扱う（自動の段の候補から除く）。出口は接続先を省略すると未定なので使用済みに入れない。
   // 隣り合う組（出口を含む）が同じ接続先なら、内側の段の位置で拒否する。自動の段は使用済みを除くので、この検査の対象は手動どうし・手動と出口だけになる。
+  const pins = input.pinned ?? [];
   const fixed: Array<string | undefined> = [
-    ...spec.hops.map((hop) => (hop.selection === "manual" ? destinationKey(hop.provider === "exit" ? exitProvider : hop.provider, hop.manualLocationId) : undefined)),
+    ...spec.hops.map((hop, hopIndex) => {
+      const pin = pins[hopIndex];
+      if (pin !== undefined && pin.locationId !== undefined) return destinationKey(pin.provider, pin.locationId);
+      return hop.selection === "manual" ? destinationKey(hop.provider === "exit" ? exitProvider : hop.provider, hop.manualLocationId) : undefined;
+    }),
     spec.exit.locationId === undefined ? undefined : destinationKey(exitProvider, spec.exit.locationId),
   ];
   for (let index = 1; index < fixed.length; index += 1) {
@@ -80,13 +87,17 @@ export function planChain(spec: ChainSpec, input: PlanInput): Result<ChainPlan, 
       return err({ kind: "plan-unavailable", hopIndex, reason: "device" });
     }
 
-    const selected = resolveHop(hop, {
-      exitProvider,
-      candidates: input.candidates[hopIndex] ?? [],
-      rng: input.rng,
-      ruleFor: input.ruleFor,
-      used,
-    });
+    // 変えない段は、既存の接続先をそのまま使う（選び直さない）。
+    const pinned = pins[hopIndex];
+    const selected = pinned !== undefined && pinned.locationId !== undefined
+      ? ok({ locationId: pinned.locationId, provider: pinned.provider, values: {}, name: pinned.name, country: pinned.country })
+      : resolveHop(hop, {
+        exitProvider,
+        candidates: input.candidates[hopIndex] ?? [],
+        rng: input.rng,
+        ruleFor: input.ruleFor,
+        used,
+      });
     if (!selected.ok) return err(toChainError(selected.error, hopIndex));
 
     // 手動選択の候補は段の提供元と違うことがあるので、選ばれた候補の提供元も同じ検査を受ける。

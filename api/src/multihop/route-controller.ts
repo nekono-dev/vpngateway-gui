@@ -1,4 +1,4 @@
-// 責務: 経路（段数 n）を確立し、位置 from から出口までを張り直し、切断する。確立は、段なしの要求による前の経路の解除、待機中の確認・配置、外側（出口）から順の確認・全段一覧での適用と接続、通信の許可の順に行う。張り直しは同じ手順で、位置 from より入口側の段の接続を保ったまま、from から出口までを行う。張り直し中は、前か後が多段なら遮断（段の一覧つき blocked）を送る。接続の失敗は、段を再起動して経路を送り直し 1 回だけやり直す。失敗と切断は、接続した段を内側（入口側）から切断して proxy を段なしに戻し、全段を待機に戻す同じ後始末を使う。段の切断を受けた処理（handleDrop）は、出口や遮断指定の入口なら全段を待機に戻して遮断し、段を外して継続の入口なら、その段を外して位置 p から張り直す（張り直せなければ遮断）。実物の操作は注入された口（常駐処理・proxy・接続処理）だけを通す。
+// 責務: 経路（段数 n）を確立し、位置 from から出口までを張り直し、切断する。確立は、段なしの要求による前の経路の解除、待機中の確認・配置、外側（位置 1）から出口（位置 n）への順の確認・全段一覧での適用と接続、通信の許可の順に行う。張り直しは同じ手順で、位置 from より入口側の段の接続を保ったまま、from から出口までを行う。張り直し中は、前か後が多段なら遮断（段の一覧つき blocked）を送る。接続の失敗は、段を再起動して経路を送り直し 1 回だけやり直す。失敗と切断は、接続した段を内側（出口側、位置の大きい順）から切断して proxy を段なしに戻し、全段を待機に戻す同じ後始末を使う。段の切断を受けた処理（handleDrop）は、出口や遮断指定の入口なら全段を待機に戻して遮断し、段を外して継続の入口なら、その段を外して位置 p から張り直す（張り直せなければ遮断）。実物の操作は注入された口（常駐処理・proxy・接続処理）だけを通す。
 
 import type { ChainPlan, HopPlan } from "./chain-planner.js";
 import type { RouteRecord } from "./route-store.js";
@@ -126,8 +126,9 @@ export class RouteController {
   constructor(private readonly ports: RoutePorts) {}
 
   /** 計画の経路を確立する。失敗したら後始末をして段の位置と理由を返す。通信は確立の途中まで off。 */
-  async establish(plan: ChainPlan): Promise<RouteResult> {
-    return this.run(plan, 1, { during: "off", previouslyConnected: false, previousRedo: [], restart: [] });
+  async establish(plan: ChainPlan, multiHop = false): Promise<RouteResult> {
+    // 多段の要求は、確立の途中も遮断から始める（全段がそろうまで通信を開かない）。段数 1 は従来どおり off。
+    return this.run(plan, 1, { during: multiHop ? "blocked" : "off", previouslyConnected: false, previousRedo: [], restart: [] });
   }
 
   /**
@@ -204,7 +205,8 @@ export class RouteController {
     const all = identify(stages);
     const kept = stages.slice(0, from - 1);
     const redo = stages.slice(from - 1);
-    const outerFirst = [...redo].reverse();
+    // 確認と接続は、位置の昇順（外側の 1 から出口の n へ）。段の既定の経路は位置 p が p−1 のトンネルへ向くため、外側から順に立てる。
+    const outerFirst = [...redo];
     const { during } = mode;
     // 新経路から外れた旧い段（同じ端末が新経路にある場合は含めない）。待機に戻す対象。
     const nextDevices = new Set(stages.map((stage) => stage.deviceId));
@@ -230,7 +232,8 @@ export class RouteController {
     // 1. 今つながっている旧い段（位置 from 以降）は、内側（入口側）から切断する。切断に失敗した段は、待機に置くときに再起動する。
     const restart = new Set<string>(mode.restart);
     if (mode.previouslyConnected) {
-      for (const stage of mode.previousRedo) {
+      // 切断は内側（位置の大きい側、出口から）から行う。
+      for (const stage of [...mode.previousRedo].sort((a, b) => b.position - a.position)) {
         const disconnected = await attempt(() => this.ports.disconnect(stage));
         this.ports.audit({ action: "disconnect", position: stage.position, deviceId: stage.deviceId, result: disconnected ? "ok" : "failed" });
         if (!disconnected) restart.add(stage.deviceId);
@@ -288,18 +291,19 @@ export class RouteController {
    * 経路を切断する。段の一覧を渡せば、この操作の中で確立していなくても、その段を切断して待機に戻す（プロセスの再起動後の切断に使う）。
    * 渡さなければ、この操作で確立した経路を切断する。確立していなければ何もせず、待機の状態を返す。
    */
-  async disconnect(stages?: RouteStage[]): Promise<RouteTeardownResult> {
+  async disconnect(stages?: RouteStage[], finalTraffic: "off" | "blocked" = "off"): Promise<RouteTeardownResult> {
     const target = stages ?? this.active;
     this.active = undefined;
     if (target === undefined) return { returnedToIdle: true, blocked: false };
-    return this.teardown(target, target, "off");
+    return this.teardown(target, target, finalTraffic);
   }
 
   // 後始末: つながっている段（targets）を内側（入口側）から切断し、proxy を段なしに戻して通信を finalTraffic にし、全段（stages）を待機に戻す。切断に失敗した段は再起動して待機に戻す。
   // 遮断を確認できたかは、段なしの適用の結果で決める。遮断の記録は、切断の対象のうち最も内側の段の位置。
   // restart は、切断を検知した段の端末の番号（切断に失敗した段と同じく、待機に置くときに再起動する）。
   private async teardown(stages: RouteStage[], targets: RouteStage[], finalTraffic: "off" | "blocked", restart: string[] = []): Promise<RouteTeardownResult> {
-    const inner = [...targets].sort((a, b) => a.position - b.position);
+    // 内側（位置の大きい側、出口から）から切断する。遮断の記録は、最も内側の段の位置。
+    const inner = [...targets].sort((a, b) => b.position - a.position);
     const disconnectFailed = new Set<string>(restart);
     for (const stage of inner) {
       const disconnected = await attempt(() => this.ports.disconnect(stage));
