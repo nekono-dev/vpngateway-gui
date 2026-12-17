@@ -1,4 +1,4 @@
-// 責務: 経路の段の状態を 10 秒ごとに確かめ、今の意図から決まる内容を proxy に送り直す。切断を検知したら、出口の切断の処理（待機へ戻す・意図の保存）に渡す。通信を止めるかは全体の Kill Switch の設定に従う（proxy が決める）。自動では再接続しない。観測の結果（段の状態・通信の扱い）は ChainObservation に残し、経路の状態の応答に使う。
+// 責務: 経路の段の状態を 10 秒ごとに確かめ、今の意図から決まる内容を proxy に送り直す。切断を検知したら、切れた段の位置を切断の処理（遮断か段を外して継続か）に渡す。通信を止めるかは全体の Kill Switch の設定に従う（proxy が決める）。自動では再接続しない。観測の結果（段の状態・通信の扱い）は ChainObservation に残し、経路の状態の応答に使う。
 
 import type { ChainStatus } from "../schemas/connection-chain.js";
 import type { RouteChainOutcome, RouteChainRequest, RouteStage } from "./route-controller.js";
@@ -40,7 +40,8 @@ export function routeContent(route: RouteRecord): RouteChainRequest {
     const stages = planStages(route);
     return { stages: stages.map((stage) => ({ deviceId: stage.deviceId, provider: stage.provider })), length: route.stageCount ?? stages.length, traffic: "open" };
   }
-  const multiHop = (route.plan?.hops.length ?? 0) > 0;
+  // 多段かどうかは、段を外した後も残る多段の要求のフラグで決める（段数 1 になった多段の要求も遮断は段なしの blocked）。
+  const multiHop = route.multiHop === true;
   if (route.intent === "blocked" && multiHop) return { stages: [], length: 1, traffic: "blocked" };
   return { stages: [], length: 1, traffic: "off" };
 }
@@ -81,8 +82,8 @@ export interface MonitorPorts {
   /** 段の接続を確かめる。「接続していない」は disconnected、確かめられない（失敗・時間切れ）は例外で知らせる。 */
   queryStage(stage: RouteStage): Promise<"connected" | "disconnected">;
   applyChain(request: RouteChainRequest): Promise<RouteChainOutcome>;
-  /** 出口の切断を検知したときの処理（出口を待機へ戻し、意図を保存する）。経路の操作と同じ順番待ちの中で呼ばれる。 */
-  handleDisconnected(): Promise<void>;
+  /** 切断を検知したときの処理。引数は切れた段の位置（入口から 1 始まり）。遮断か段を外して継続かは、呼び出し先（RouteController.handleDrop）が決める。経路の操作と同じ順番待ちの中で呼ばれる。 */
+  handleDisconnected(positions: number[]): Promise<void>;
   /** 経路の操作と直列にするための口（本番は routeQueue）。 */
   run<T>(task: () => Promise<T>): Promise<T>;
 }
@@ -137,10 +138,12 @@ export class ConnectionMonitor {
   private async check(): Promise<void> {
     const route = this.ports.loadRoute();
     if (route.intent === "connected" && route.plan !== undefined) {
-      const states = await Promise.all(planStages(route).map((stage) => this.inquire(stage)));
-      if (states.includes("disconnected")) {
-        // 切断の処理は出口の側が行う（待機へ戻し、意図と内容を保存して送る）。次の判定から切断として送り直す。
-        await this.ports.handleDisconnected();
+      const stages = planStages(route);
+      const states = await Promise.all(stages.map((stage) => this.inquire(stage)));
+      const lost = stages.filter((_, index) => states[index] === "disconnected").map((stage) => stage.position);
+      if (lost.length > 0) {
+        // 切断の処理（遮断か段を外して継続か）は呼び出し先が行う。次の判定から、保存された内容を送り直す。
+        await this.ports.handleDisconnected(lost);
         this.failures.clear();
         return;
       }

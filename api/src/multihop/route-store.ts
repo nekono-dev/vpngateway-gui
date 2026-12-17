@@ -76,7 +76,8 @@ function inconsistency(route: RouteRecord): string | undefined {
   if (route.intent !== "disconnected" && (route.spec === undefined || route.plan === undefined)) return "接続・遮断の経路に指定か計画が無い";
   if (route.spec === undefined) return route.plan === undefined ? undefined : "指定が無いのに計画がある";
   if (route.stageCount !== route.spec.hops.length + 1) return "段数が指定と合わない";
-  if (route.multiHop !== (route.stageCount >= 2)) return "多段の要求と段数が合わない";
+  // 入口を外して段数 1 になった多段の要求は、多段のまま（multiHop が真で段数 1）保存する。段数 2 以上の要求は multiHop が真でなければならない。
+  if (route.multiHop !== (route.stageCount >= 2) && !(route.multiHop === true && route.stageCount === 1)) return "多段の要求と段数が合わない";
   if (route.plan === undefined) return undefined;
   if (route.plan.hops.length !== route.spec.hops.length) return "計画の段数が指定と合わない";
   const hopsMatch = route.plan.hops.every((hop, index) => hop.position === index + 1 && hop.hopId === route.spec?.hops[index].hopId);

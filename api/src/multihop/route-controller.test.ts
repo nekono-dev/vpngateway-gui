@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 import type { ChainPlan, HopPlan } from "./chain-planner.js";
 import { RouteController, rerouteStart, type RouteChainOutcome, type RouteChainRequest, type RoutePorts, type RouteStage, type RouteStageCheck } from "./route-controller.js";
 import type { SlotRequestResult } from "./slot-request.js";
+import type { HopFailurePolicy } from "./chain-spec.js";
+import type { RouteRecord } from "./route-store.js";
 
 // 偽の端末の番号（11 桁の 16 進）。位置ごとに別の番号にする。
 const deviceIds = ["aaaaaaaaaa1", "aaaaaaaaaa2", "aaaaaaaaaa3", "aaaaaaaaaa4"];
@@ -563,3 +565,113 @@ describe("RouteController.reroute（位置 from から出口まで張り直す�
 function range(from: number, to: number): number[] {
   return Array.from({ length: Math.max(to - from + 1, 0) }, (_, index) => from + index);
 }
+
+// ---- 段の切断の処理（handleDrop）の試験 ----
+const AT = "2026-12-17T00:00:00.000Z";
+
+// 段数 n の保存の経路。policies は入口ごとの切断時の動作（出口は常に blockAll）。段数 2 以上は多段の要求。
+function routeOf(stageCount: number, policies: HopFailurePolicy[] = Array.from({ length: stageCount - 1 }, () => "dropHop" as const)): RouteRecord {
+  const plan = planWithStages(stageCount);
+  const hops = plan.hops.map((hop, index) => ({ ...hop, onFailure: policies[index] }));
+  const spec = {
+    exit: { provider: "vendora" },
+    hops: hops.map((hop) => ({ selection: "manual" as const, hopId: hop.hopId, provider: hop.provider, manualLocationId: hop.locationId ?? "", onFailure: hop.onFailure })),
+  };
+  return { version: 1, intent: "connected", multiHop: stageCount >= 2, stageCount, spec, plan: { hops, exit: plan.exit } };
+}
+
+describe("RouteController.handleDrop（段の切断を受けて、遮断か段を外して継続かを実行する）", () => {
+  it("出口の切断は全段を待機に戻して遮断し、切断の意図と直近の切断（位置と動作）を返す", async () => {
+    const rig = fakeRig();
+    const route = await new RouteController(rig.ports).handleDrop(routeOf(3), [3], AT);
+    expect(route.intent).toBe("blocked");
+    expect(route.lastDrop).toEqual({ position: 3, hopId: "exit", action: "blocked", at: AT });
+    expect(rig.requests.at(-1)).toEqual({ stages: [], length: 1, traffic: "blocked" });
+    // 遮断を最初に送り（全段の切断の前に通信を止める）、内側（入口側）から切断して、遮断を送ってから全段を待機に戻す。切れた出口は再起動してから待機に置く。
+    expect(rig.calls).toEqual(["chain 0 blocked", "disconnect 1", "disconnect 2", "disconnect 3", "chain 0 blocked", "place 1 idle", "place 2 idle", "place 3 idle restart"]);
+    expect(rig.audit).toContainEqual({ action: "block", position: 3, deviceId: "aaaaaaaaaa3", result: "ok" });
+  });
+
+  it("出口の切断は、全段の切断処理に入る前に遮断を送る（遮断の適用が最初の切断より前）", async () => {
+    const rig = fakeRig();
+    await new RouteController(rig.ports).handleDrop(routeOf(3), [3], AT);
+    const firstBlocked = rig.calls.indexOf("chain 0 blocked");
+    expect(firstBlocked).toBeGreaterThanOrEqual(0);
+    expect(firstBlocked).toBeLessThan(rig.calls.indexOf("disconnect 1"));
+  });
+
+  it("中段の切断も、張り直しの前に遮断から始める（切断・張り直しより前に blocked を送る）", async () => {
+    const rig = fakeRig();
+    await new RouteController(rig.ports).handleDrop(routeOf(3, ["dropHop", "dropHop"]), [2], AT);
+    expect(rig.calls[0]).toBe("chain 0 blocked");
+    expect(rig.calls.indexOf("chain 0 blocked")).toBeLessThan(rig.calls.indexOf("disconnect 2"));
+  });
+
+  it("中段の切断（切れた段を外す）は、残りを位置 p から同じ接続先で張り直し、通信を開ける", async () => {
+    const rig = fakeRig();
+    const route = await new RouteController(rig.ports).handleDrop(routeOf(3, ["dropHop", "dropHop"]), [2], AT);
+    expect(route.intent).toBe("connected");
+    expect(route.multiHop).toBe(true);
+    expect(route.stageCount).toBe(2);
+    expect(route.spec?.hops.map((hop) => hop.hopId)).toEqual(["hop1"]);
+    expect(route.plan?.hops.map((hop) => [hop.position, hop.deviceId, hop.locationId])).toEqual([[1, "aaaaaaaaaa1", "loc-1"]]);
+    expect(route.plan?.exit).toMatchObject({ position: 2, deviceId: "aaaaaaaaaa3", hopId: "exit" });
+    expect(route.lastDrop).toEqual({ position: 2, hopId: "hop2", action: "continued", at: AT });
+    // 入口（位置 1）は接続を保つため、接続し直さない。出口は位置 2 に置き直して接続する。
+    expect(rig.connectAttempts.map((stage) => [stage.position, stage.deviceId])).toEqual([[2, "aaaaaaaaaa3"]]);
+    expect(rig.calls).toContain("place 2 idle restart");
+    expect(rig.requests.at(-1)).toEqual({ stages: [{ deviceId: "aaaaaaaaaa1", provider: "vendora" }, { deviceId: "aaaaaaaaaa3", provider: "vendora" }], length: 2, traffic: "open" });
+    expect(rig.audit).toContainEqual({ action: "continue", position: 2, deviceId: "aaaaaaaaaa2", result: "ok" });
+  });
+
+  it("入口を外して 1 段になっても多段の要求として扱い、段数 1 の経路で継続する", async () => {
+    const rig = fakeRig();
+    const route = await new RouteController(rig.ports).handleDrop(routeOf(2, ["dropHop"]), [1], AT);
+    expect(route.intent).toBe("connected");
+    expect(route.multiHop).toBe(true);
+    expect(route.stageCount).toBe(1);
+    expect(route.spec?.hops).toEqual([]);
+    expect(route.plan?.hops).toEqual([]);
+    expect(route.plan?.exit).toMatchObject({ position: 1, deviceId: "aaaaaaaaaa2" });
+    expect(route.lastDrop).toEqual({ position: 1, hopId: "hop1", action: "continued", at: AT });
+    expect(rig.requests.at(-1)).toEqual({ stages: [{ deviceId: "aaaaaaaaaa2", provider: "vendora" }], length: 1, traffic: "open" });
+  });
+
+  it("張り直しで段が成立しない（ログインが切れた）ときは、遮断して切断として返す", async () => {
+    const rig = fakeRig({ login: { 2: "notLoggedIn" } });
+    const route = await new RouteController(rig.ports).handleDrop(routeOf(3, ["dropHop", "dropHop"]), [2], AT);
+    expect(route.intent).toBe("blocked");
+    expect(route.lastDrop).toEqual({ position: 2, hopId: "hop2", action: "blocked", at: AT });
+    expect(rig.connectAttempts).toEqual([]);
+    expect(rig.requests.at(-1)).toEqual({ stages: [], length: 1, traffic: "blocked" });
+    expect(rig.requests.some((request) => request.traffic === "open")).toBe(false);
+  });
+
+  it("張り直しの接続が失敗したときも、遮断して切断として返す", async () => {
+    const rig = fakeRig({ connectFails: [2] });
+    const route = await new RouteController(rig.ports).handleDrop(routeOf(3, ["dropHop", "dropHop"]), [2], AT);
+    expect(route.intent).toBe("blocked");
+    expect(route.lastDrop).toEqual({ position: 2, hopId: "hop2", action: "blocked", at: AT });
+    expect(rig.requests.at(-1)).toEqual({ stages: [], length: 1, traffic: "blocked" });
+    expect(rig.requests.some((request) => request.traffic === "open")).toBe(false);
+  });
+
+  it("段数 1 の出口の切断は、通信を Kill Switch の設定に任せる off にして切断として返す", async () => {
+    const rig = fakeRig();
+    const route = await new RouteController(rig.ports).handleDrop(routeOf(1), [1], AT);
+    expect(route.intent).toBe("disconnected");
+    expect(rig.requests.at(-1)).toEqual({ stages: [], length: 1, traffic: "off" });
+  });
+});
+
+describe("RouteController.reroute（多段の要求のフラグによる張り直し中の遮断）", () => {
+  it("段数 1 になった多段の要求の出口の変更は、張り直し中も blocked を保ち、off を送らない", async () => {
+    const rig = fakeRig();
+    const previous = planWithStages(1);
+    const next: ChainPlan = { hops: [], exit: { ...previous.exit, locationId: "loc-new" } };
+    const from = rerouteStart(previous, next) ?? 0;
+    const result = await new RouteController(rig.ports).reroute(next, from, { previous, previouslyConnected: true, multiHop: { previous: true, next: true } });
+    expect(result.ok).toBe(true);
+    expect(rig.requests.map((request) => request.traffic)).toEqual(["blocked", "blocked", "open"]);
+  });
+});

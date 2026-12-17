@@ -81,7 +81,7 @@ function toHopStatus(hop: PlanHop, state: "connected" | "disconnected"): ChainHo
  */
 export function toChainStatus(route: RouteRecord, observation: ChainObservation, killSwitch: boolean): ChainStatus {
   const connected = route.intent === "connected";
-  const multiHopBlocked = route.intent === "blocked" && (route.plan?.hops.length ?? 0) > 0;
+  const multiHopBlocked = route.intent === "blocked" && route.multiHop === true;
   const intentTraffic = connected ? "open" : multiHopBlocked || killSwitch ? "blocked" : "direct";
   const traffic = observation.traffic ?? intentTraffic;
   const hops = route.plan === undefined ? [] : [...route.plan.hops, route.plan.exit].map((hop) => toHopStatus(hop, observation.hops.get(hop.position) ?? (connected ? "connected" : "disconnected")));

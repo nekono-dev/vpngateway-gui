@@ -75,6 +75,11 @@ describe("routeContent（今の意図から決まる送り直しの内容）", (
     };
     expect(routeContent(blocked)).toEqual({ stages: [], length: 1, traffic: "blocked" });
   });
+
+  it("入口を外して 1 段になった多段の要求の遮断も、段なしで blocked にする（多段の要求のまま）", () => {
+    const blocked = { ...singleExitRoute("blocked", { provider: "p", deviceId: "dev-exit" }), multiHop: true, stageCount: 1 };
+    expect(routeContent(blocked)).toEqual({ stages: [], length: 1, traffic: "blocked" });
+  });
 });
 
 describe("ConnectionMonitor の判定と間隔", () => {
@@ -100,6 +105,22 @@ describe("ConnectionMonitor の判定と間隔", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(h.queryStage).toHaveBeenCalledTimes(1);
     expect(h.handleDisconnected).toHaveBeenCalledTimes(1);
+    h.monitor.stop();
+  });
+
+  it("切断を検知したら、切れた段の位置を切断の処理に渡す（2 段の経路で出口が生きていれば入口の位置）", async () => {
+    const exit = connectedRoute().plan!.exit;
+    const twoStage: RouteRecord = {
+      ...connectedRoute(),
+      stageCount: 2,
+      multiHop: true,
+      plan: { hops: [{ position: 1, provider: "p", hopId: "hop1", deviceId: "dev-hop", selection: "manual" as const, onFailure: "dropHop" as const }], exit: { ...exit, position: 2 } },
+    };
+    const h = harness(twoStage);
+    h.script("disconnected", "connected");
+    h.monitor.start();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.handleDisconnected).toHaveBeenCalledWith([1]);
     h.monitor.stop();
   });
 

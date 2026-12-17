@@ -69,6 +69,14 @@ describe("route-store", () => {
     expect(loaded.route).toEqual(route);
   });
 
+  it("入口を外して段数 1 になった多段の要求（多段のまま）を保存し、警告なしで読み込める", () => {
+    const route: RouteRecord = { ...singleExitRoute("connected", { provider: "adguardvpn", deviceId: "0a1b2c3d4e5", locationId: "JP-tokyo" }), multiHop: true };
+    saveRoute(route);
+    const loaded = loadRoute();
+    expect(loaded.warning).toBeUndefined();
+    expect(loaded.route).toEqual(route);
+  });
+
   it("保存していなければ、切断の経路として読み、警告は返さない", () => {
     const loaded = loadRoute();
     expect(loaded.route).toEqual({ version: 1, intent: "disconnected" });
