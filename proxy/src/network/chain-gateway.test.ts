@@ -1874,7 +1874,8 @@ const FAULTS: Record<string, (h: Harness) => void> = {
     };
   },
   "段の規則": (h) => {
-    h.stages[0]!.failApplyWith = { status: 500, blocked: false };
+    // 出口（最後の段）の規則は open と off・blocked で必ず変わるため、ここで失敗させる（入口の規則は off でも open と同じになり、送られない）
+    h.stages[1]!.failApplyWith = { status: 500, blocked: false };
   },
   "LAN の経路（1 回目の置き換え）": (h) => {
     let calls = 0;
@@ -2225,5 +2226,33 @@ describe("ChainGateway: 再評価が OFF を書いたあとに保持が下りた
     expect(h.trace.slice(offAt).includes("ok:guard:BLOCK")).toBe(true);
     expect(h.trace.slice(offAt).includes("ok:nft:blocked")).toBe(true);
     expect((result.body as { blocked?: boolean }).blocked).toBe(true);
+  });
+});
+
+describe("段の転送の規則（off でも、立っている外側のトンネルへの内側の段の制御通信を通す）", () => {
+  // 案 (a): off の段でも、その段のトンネルが既に立っていれば、内側の段（eth1）→ トンネルの転送を許す。
+  // 出口（最後の段）は off ではトンネルを渡さず、LAN からの転送口（ホスト側アドレス）も許さない。blocked では、どの段もトンネルの転送を許さない。
+  it("off: 入口（内側の段）の転送は、既に立っているトンネルへ許す（内側の段の制御通信が外側のトンネルを通る）", async () => {
+    const h = harness(TWO_STAGES);
+    const result = await h.gateway.apply({ stages: refs(TWO_STAGES), length: 2, traffic: "off" });
+
+    expect(result.status).toBe(200);
+    expect(h.stages[0]!.applied[0]!.nftScript).toContain('iifname "eth1" oifname "wg0" accept');
+  });
+
+  it("off: 出口は LAN 側の転送口を許さず、トンネルの転送も作らない", async () => {
+    const h = harness(TWO_STAGES);
+    await h.gateway.apply({ stages: refs(TWO_STAGES), length: 2, traffic: "off" });
+
+    expect(h.stages[1]!.applied[0]!.nftScript).not.toContain('oifname "wg1"');
+    expect(h.stages[1]!.applied[0]!.nftScript).not.toContain("ip saddr 10.213.0.1");
+  });
+
+  it("blocked: どの段もトンネルの転送を許さない（遮断は今までどおり閉じる）", async () => {
+    const h = harness(TWO_STAGES);
+    await h.gateway.apply(blockedRequest());
+
+    expect(h.stages[0]!.applied[0]!.nftScript).not.toContain('oifname "wg0"');
+    expect(h.stages[1]!.applied[0]!.nftScript).not.toContain('oifname "wg1"');
   });
 });
