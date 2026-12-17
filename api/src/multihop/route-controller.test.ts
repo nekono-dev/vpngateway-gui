@@ -1,4 +1,4 @@
-// 責務: RouteController の呼び出し順・失敗の位置と理由・切断後の待機への復帰・秘密の伏せ字・proxy の受理の契約（段数と段の一覧）を、偽の proxy と偽の常駐処理で確かめる。
+// 責務: RouteController の呼び出し順（外側の段から接続、内側の段から切断）・接続の失敗の再起動と 1 回のやり直し・失敗の位置と理由・切断後の待機への復帰・提供元の混在・秘密の伏せ字・proxy の受理の契約（段数と段の一覧）を、偽の proxy と偽の常駐処理で確かめる。
 
 import { describe, expect, it } from "vitest";
 import type { ChainPlan, HopPlan } from "./chain-planner.js";
@@ -8,22 +8,25 @@ import type { SlotRequestResult } from "./slot-request.js";
 // 偽の端末の番号（11 桁の 16 進）。位置ごとに別の番号にする。
 const deviceIds = ["aaaaaaaaaa1", "aaaaaaaaaa2", "aaaaaaaaaa3", "aaaaaaaaaa4"];
 
-function hop(position: number, locationId?: string): HopPlan {
+function hop(position: number, stageCount: number, provider: string, locationId?: string): HopPlan {
   return {
     position,
     locationId,
-    provider: "vendora",
-    hopId: position === 4 ? "exit" : `hop${position}`,
+    provider,
+    hopId: position === stageCount ? "exit" : `hop${position}`,
     deviceId: deviceIds[position - 1],
     selection: "manual",
     onFailure: "blockAll",
   };
 }
 
-/** 段数 n（出口を含む本数）の計画を作る。出口は自動接続（locationId なし）。 */
-function planWithStages(stageCount: number): ChainPlan {
-  const hops = Array.from({ length: stageCount - 1 }, (_, index) => hop(index + 1, `loc-${index + 1}`));
-  return { hops, exit: hop(stageCount) };
+/**
+ * 段数 n（出口を含む本数）の計画を作る。入口は位置 1 から n-1 まで、接続先は loc-位置。出口は自動接続（locationId なし）。
+ * providers を渡すと、位置ごとの提供元を変える（提供元の混在の試験に使う）。
+ */
+function planWithStages(stageCount: number, providers: string[] = Array.from({ length: stageCount }, () => "vendora")): ChainPlan {
+  const hops = Array.from({ length: stageCount - 1 }, (_, index) => hop(index + 1, stageCount, providers[index], `loc-${index + 1}`));
+  return { hops, exit: hop(stageCount, stageCount, providers[stageCount - 1]) };
 }
 
 /**
@@ -45,8 +48,10 @@ interface FakeOptions {
   restricted?: number[];
   // 1 回だけ失敗させる配置（"位置:idle" または "位置:at"）。
   placeFailOnce?: string[];
-  // 接続が失敗する位置。
+  // 接続が常に失敗する位置。
   connectFails?: number[];
+  // 接続が最初の 1 回だけ失敗する位置（再起動してのやり直しで成功する）。
+  connectFailOnce?: number[];
   // 切断が失敗する位置（常に失敗）。
   disconnectFails?: number[];
   // 段を含む off の要求の、n 回目（1 始まり）を遮断を確認できた失敗にする。
@@ -61,8 +66,12 @@ interface FakeOptions {
 
 function fakeRig(options: FakeOptions = {}) {
   const calls: string[] = [];
+  const requests: RouteChainRequest[] = [];
+  // 接続を試みた段を、試みた順に記録する（提供元と接続先の確認に使う）。
+  const connectAttempts: RouteStage[] = [];
   const audit: Array<{ action: string; position: number; deviceId: string; result: string }> = [];
   const placeFailures = new Set(options.placeFailOnce ?? []);
+  const connectCount: Record<number, number> = {};
   let offStepCount = 0;
   let resetCount = 0;
 
@@ -86,6 +95,7 @@ function fakeRig(options: FakeOptions = {}) {
       };
     },
     async applyChain(request: RouteChainRequest): Promise<RouteChainOutcome> {
+      requests.push(request);
       calls.push(`chain ${request.stages.length} ${request.traffic}`);
       const violation = contractViolation(request);
       if (violation !== undefined) calls.push(`violation: ${violation}`);
@@ -104,7 +114,10 @@ function fakeRig(options: FakeOptions = {}) {
     },
     async connect(stage: RouteStage) {
       calls.push(`connect ${stage.position}`);
-      if (options.connectFails?.includes(stage.position)) {
+      connectAttempts.push(stage);
+      connectCount[stage.position] = (connectCount[stage.position] ?? 0) + 1;
+      const failsOnce = options.connectFailOnce?.includes(stage.position) === true && connectCount[stage.position] === 1;
+      if (options.connectFails?.includes(stage.position) || failsOnce) {
         throw new Error(options.connectErrorMessage ?? "vendor refused");
       }
     },
@@ -116,7 +129,7 @@ function fakeRig(options: FakeOptions = {}) {
       audit.push(entry);
     },
   };
-  return { ports, calls, audit };
+  return { ports, calls, requests, connectAttempts, audit };
 }
 
 describe("RouteController.establish", () => {
@@ -129,7 +142,7 @@ describe("RouteController.establish", () => {
     expect(rig.audit).toEqual([{ action: "connect", position: 1, deviceId: deviceIds[0], result: "ok" }]);
   });
 
-  it("段数 3 は全段の一覧（段数 3）を毎回送り、外側から順に接続してから通信を許可する", async () => {
+  it("段数 3 は全段の一覧（段数 3）を毎回送り、外側（出口）から順に接続してから通信を許可する", async () => {
     const rig = fakeRig();
     const result = await new RouteController(rig.ports).establish(planWithStages(3));
 
@@ -137,14 +150,39 @@ describe("RouteController.establish", () => {
     expect(rig.calls).toEqual([
       "chain 0 off",
       "place 1 idle", "place 2 idle", "place 3 idle",
-      "check 1", "check 2", "check 3",
+      "check 3", "check 2", "check 1",
       "place 1 at", "place 2 at", "place 3 at",
-      "chain 3 off", "connect 1",
-      "chain 3 off", "connect 2",
       "chain 3 off", "connect 3",
+      "chain 3 off", "connect 2",
+      "chain 3 off", "connect 1",
       "chain 3 open",
     ]);
-    expect(rig.audit.map((entry) => `${entry.action}:${entry.position}`)).toEqual(["connect:1", "connect:2", "connect:3"]);
+    expect(rig.audit.map((entry) => `${entry.action}:${entry.position}`)).toEqual(["connect:3", "connect:2", "connect:1"]);
+  });
+
+  it("段数 3 で提供元が混在しても、経路の一覧は入口から出口の順に各段の提供元と番号を送り、接続は外側から各段の提供元で行う", async () => {
+    const rig = fakeRig();
+    const plan = planWithStages(3, ["vendora", "vendorb", "vendora"]);
+    const result = await new RouteController(rig.ports).establish(plan);
+
+    expect(result).toEqual({ ok: true, mtu: 1400 });
+    const full = rig.requests.filter((request) => request.stages.length === 3);
+    expect(full.length).toBeGreaterThan(0);
+    for (const request of full) {
+      expect(request.stages).toEqual([
+        { deviceId: deviceIds[0], provider: "vendora" },
+        { deviceId: deviceIds[1], provider: "vendorb" },
+        { deviceId: deviceIds[2], provider: "vendora" },
+      ]);
+    }
+    expect(rig.connectAttempts.map((stage) => `${stage.position}:${stage.provider}`)).toEqual(["3:vendora", "2:vendorb", "1:vendora"]);
+  });
+
+  it("入口は候補の接続先（locationId）で接続し、出口は省略して自動接続にする", async () => {
+    const rig = fakeRig();
+    await new RouteController(rig.ports).establish(planWithStages(3));
+
+    expect(rig.connectAttempts.map((stage) => `${stage.position}:${stage.locationId ?? "auto"}`)).toEqual(["3:auto", "2:loc-2", "1:loc-1"]);
   });
 
   it("ログインしていない段で止まり、proxy を段なしの off に戻し、全段を待機に戻して位置と理由を返す", async () => {
@@ -155,7 +193,7 @@ describe("RouteController.establish", () => {
     expect(rig.calls).toEqual([
       "chain 0 off",
       "place 1 idle", "place 2 idle", "place 3 idle",
-      "check 1", "check 2",
+      "check 3", "check 2",
       "chain 0 off",
       "place 1 idle", "place 2 idle", "place 3 idle",
     ]);
@@ -176,43 +214,63 @@ describe("RouteController.establish", () => {
     expect(result).toMatchObject({ ok: false, failure: { position: 1, reason: "plan-unavailable" }, returnedToIdle: true });
   });
 
-  it("接続に失敗したら、張った段を内側から切断し、proxy を段なしの off に戻し、全段を待機に戻して位置と理由を返す", async () => {
+  it("接続が再起動の後も失敗したら、張った段を内側から切断し、proxy を段なしの off に戻し、全段を待機に戻して位置と理由を返す", async () => {
     const rig = fakeRig({ connectFails: [2] });
     const result = await new RouteController(rig.ports).establish(planWithStages(3));
 
     expect(result).toEqual({ ok: false, failure: { position: 2, reason: "connect-failed" }, returnedToIdle: true, blocked: false });
     expect(rig.calls.slice(rig.calls.indexOf("connect 2") + 1)).toEqual([
+      "place 2 at restart",
+      "chain 3 off",
+      "connect 2",
       "disconnect 2",
-      "disconnect 1",
+      "disconnect 3",
       "chain 0 off",
       "place 1 idle",
       "place 2 idle",
       "place 3 idle",
     ]);
     expect(rig.audit.map((entry) => `${entry.action}:${entry.position}:${entry.result}`)).toEqual([
-      "connect:1:ok",
+      "connect:3:ok",
+      "connect:2:failed",
       "connect:2:failed",
       "disconnect:2:ok",
-      "disconnect:1:ok",
+      "disconnect:3:ok",
+    ]);
+  });
+
+  it("接続の 1 回目だけ失敗しても、コンテナを再起動して 1 回だけやり直し、成功すれば続ける", async () => {
+    const rig = fakeRig({ connectFailOnce: [2] });
+    const result = await new RouteController(rig.ports).establish(planWithStages(3));
+
+    expect(result).toEqual({ ok: true, mtu: 1400 });
+    expect(rig.calls.filter((call) => call.includes("restart"))).toEqual(["place 2 at restart"]);
+    expect(rig.calls.filter((call) => call === "connect 2")).toHaveLength(2);
+    expect(rig.calls.slice(-1)).toEqual(["chain 3 open"]);
+    expect(rig.audit.map((entry) => `${entry.action}:${entry.position}:${entry.result}`)).toEqual([
+      "connect:3:ok",
+      "connect:2:failed",
+      "connect:2:ok",
+      "connect:1:ok",
     ]);
   });
 
   it("切断に失敗した段は再起動して待機に戻す", async () => {
-    const rig = fakeRig({ connectFails: [2], disconnectFails: [1] });
-    const result = await new RouteController(rig.ports).establish(planWithStages(2));
+    const rig = fakeRig({ connectFails: [2], disconnectFails: [3] });
+    const result = await new RouteController(rig.ports).establish(planWithStages(3));
 
     expect(result).toMatchObject({ ok: false, failure: { position: 2, reason: "connect-failed" }, returnedToIdle: true });
-    expect(rig.calls.slice(-2)).toEqual(["place 1 idle restart", "place 2 idle"]);
+    expect(rig.calls.slice(-4)).toEqual(["chain 0 off", "place 1 idle", "place 2 idle", "place 3 idle restart"]);
   });
 
-  it("経路の適用が遮断を確認できずに失敗したら、遮断の記録を残して待機に戻す", async () => {
+  it("経路の適用が遮断を確認できずに失敗したら、遮断の記録を残して待機に戻す（外側から 1 段接続した後）", async () => {
     const rig = fakeRig({ chainFailAtStep: 2 });
     const result = await new RouteController(rig.ports).establish(planWithStages(3));
 
     expect(result).toEqual({ ok: false, failure: { position: 2, reason: "chain-apply-failed" }, returnedToIdle: true, blocked: false });
-    expect(rig.calls.slice(rig.calls.indexOf("connect 1") + 1)).toEqual([
+    expect(rig.calls.slice(rig.calls.indexOf("connect 3") + 1)).toEqual([
       "chain 3 off",
-      "disconnect 1",
+      "disconnect 3",
       "chain 0 off",
       "place 1 idle",
       "place 2 idle",
@@ -261,10 +319,34 @@ describe("RouteController.establish", () => {
 
     expect(rig.calls.filter((call) => call.startsWith("violation"))).toEqual([]);
   });
+
+  // 各段で失敗させた場合の後始末。失敗の位置 p に対して、接続を試みた段（p 以上の外側の段）を内側から切断し、通信を許可せず、全段を待機に戻すことを確かめる。
+  describe("各段で失敗させた後始末（段数 3）", () => {
+    const cases: Array<{ name: string; options: (p: number) => FakeOptions; reason: string; disconnected: (p: number) => number[] }> = [
+      { name: "待機への配置", options: (p) => ({ placeFailOnce: [`${p}:idle`] }), reason: "placement-failed", disconnected: () => [] },
+      { name: "待機中のログイン", options: (p) => ({ login: { [p]: "notLoggedIn" } }), reason: "relogin-required", disconnected: () => [] },
+      { name: "位置への配置", options: (p) => ({ placeFailOnce: [`${p}:at`] }), reason: "placement-failed", disconnected: () => [] },
+      { name: "接続（再起動後も失敗）", options: (p) => ({ connectFails: [p] }), reason: "connect-failed", disconnected: (p) => range(p, 3) },
+      { name: "経路の適用（遮断を確認できず）", options: (p) => ({ chainFailAtStep: 3 - p + 1 }), reason: "chain-apply-failed", disconnected: (p) => range(p + 1, 3) },
+    ];
+    for (const item of cases) {
+      for (const p of [1, 2, 3]) {
+        it(`${item.name}で位置 ${p} が失敗したら、位置 ${p} を返し、切断して全段を待機に戻す`, async () => {
+          const rig = fakeRig(item.options(p));
+          const result = await new RouteController(rig.ports).establish(planWithStages(3));
+
+          expect(result).toMatchObject({ ok: false, failure: { position: p, reason: item.reason }, returnedToIdle: true });
+          expect(rig.calls.filter((call) => call.startsWith("disconnect"))).toEqual(item.disconnected(p).map((position) => `disconnect ${position}`));
+          expect(rig.calls.slice(-4)).toEqual(["chain 0 off", "place 1 idle", "place 2 idle", "place 3 idle"]);
+          expect(rig.calls.filter((call) => call === "chain 3 open")).toEqual([]);
+        });
+      }
+    }
+  });
 });
 
 describe("RouteController.disconnect（確立後の切断）", () => {
-  it("接続した段を内側から切断し、proxy を段なしの off に戻し、全段を待機に戻す", async () => {
+  it("接続した段を内側（入口側）から切断し、proxy を段なしの off に戻し、全段を待機に戻す", async () => {
     const rig = fakeRig();
     const controller = new RouteController(rig.ports);
     await controller.establish(planWithStages(3));
@@ -275,18 +357,18 @@ describe("RouteController.disconnect（確立後の切断）", () => {
 
     expect(result).toEqual({ returnedToIdle: true, blocked: false });
     expect(rig.calls.slice(mark)).toEqual([
-      "disconnect 3",
-      "disconnect 2",
       "disconnect 1",
+      "disconnect 2",
+      "disconnect 3",
       "chain 0 off",
       "place 1 idle",
       "place 2 idle",
       "place 3 idle",
     ]);
     expect(rig.audit.map((entry) => `${entry.action}:${entry.position}:${entry.result}`)).toEqual([
-      "disconnect:3:ok",
-      "disconnect:2:ok",
       "disconnect:1:ok",
+      "disconnect:2:ok",
+      "disconnect:3:ok",
     ]);
   });
 
@@ -323,3 +405,8 @@ describe("RouteController.disconnect（確立後の切断）", () => {
     expect(rig.calls.length).toBe(mark);
   });
 });
+
+/** from から to まで（両端を含む）の位置の並び。 */
+function range(from: number, to: number): number[] {
+  return Array.from({ length: Math.max(to - from + 1, 0) }, (_, index) => from + index);
+}
