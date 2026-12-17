@@ -3,7 +3,7 @@
 import { getProviders } from "./providers/provider-registry.js";
 import { notifyCurrentSettings, notifyStartupSettings } from "./settings/settings-notification-queue.js";
 import { startApiServer } from "./server.js";
-import { createProductionDeviceService } from "./multihop/device-service.js";
+import { createProductionDeviceService } from "./multihop/device-wiring.js";
 import { createProductionChainMonitor, createProductionChainService } from "./multihop/chain-wiring.js";
 
 async function main(): Promise<void> {

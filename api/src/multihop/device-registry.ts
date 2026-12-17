@@ -62,6 +62,14 @@ export class DeviceRegistry {
     return { ...record };
   }
 
+  // 登録を消す。容器の削除とログアウトを終えた後にだけ呼ぶ。登録が無ければ何もしない。
+  async remove(deviceId: string): Promise<void> {
+    await this.load();
+    const records = this.records as Map<string, DeviceRecord>;
+    if (!records.delete(deviceId)) return;
+    await this.persist();
+  }
+
   private async load(): Promise<void> {
     if (this.records) return;
     try {

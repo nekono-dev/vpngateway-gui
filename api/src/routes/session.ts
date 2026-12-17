@@ -5,12 +5,31 @@
 // - credentials: ユーザー名・パスワード（・2FAコード）を受け取り、パスワード等はCLIの標準入力にのみ渡す
 //   （コマンド引数・監査ログ・エラー応答・APIのログに残さない）。
 import type { FastifyPluginAsyncTypebox } from "@fastify/type-provider-typebox";
-import { SessionLoginBodySchema, SessionResponseSchema, SessionStateSchema } from "../schemas/session.js";
+import { SessionLoginBodySchema, SessionResponseSchema, SessionStateSchema, type SessionState } from "../schemas/session.js";
+import type { SessionInfo } from "../capabilities/capability-evaluator.js";
+import type { Provider } from "../providers/provider-registry.js";
 import { Nullable } from "../lib/typebox-nullable.js";
 import { ErrorResponseSchema } from "../schemas/connection.js";
 import { getActiveProvider } from "../providers/active-provider-store.js";
 import { assertNotSwitching } from "../providers/provider-switcher.js";
 import { exitTarget, sessionLogin, sessionLogout, sessionStatus } from "../session/session-service.js";
+
+/** 提供元のログイン状態を、`GET /v1/session` の応答の形にする。経路のデバイス API も同じ形を返す。 */
+export function sessionStateOf(provider: Provider, info: SessionInfo): SessionState {
+  return {
+    loginMethod: provider.profile.loginMethod,
+    ...(info.loggedIn === undefined ? {} : { loggedIn: info.loggedIn }),
+    ...(info.plan === undefined
+      ? {}
+      : {
+          plan: {
+            id: info.plan.id,
+            label: info.plan.label,
+            ...(info.plan.usageNote === undefined ? {} : { usageNote: info.plan.usageNote }),
+          },
+        }),
+  };
+}
 
 export const registerSessionRoute: FastifyPluginAsyncTypebox = async (fastify) => {
   fastify.get(
@@ -18,20 +37,7 @@ export const registerSessionRoute: FastifyPluginAsyncTypebox = async (fastify) =
     { schema: { response: { 200: SessionStateSchema } } },
     async () => {
       const provider = getActiveProvider();
-      const info = await sessionStatus(exitTarget(provider));
-      return {
-        loginMethod: provider.profile.loginMethod,
-        ...(info.loggedIn === undefined ? {} : { loggedIn: info.loggedIn }),
-        ...(info.plan === undefined
-          ? {}
-          : {
-              plan: {
-                id: info.plan.id,
-                label: info.plan.label,
-                ...(info.plan.usageNote === undefined ? {} : { usageNote: info.plan.usageNote }),
-              },
-            }),
-      };
+      return sessionStateOf(provider, await sessionStatus(exitTarget(provider)));
     },
   );
 

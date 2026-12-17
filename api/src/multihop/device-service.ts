@@ -1,9 +1,10 @@
-// 責務: 段のデバイスの番号と MAC を指定（出口と提供元、段の名前と提供元）から決めて登録し、選べる全提供元の出口を待機状態に用意する依頼を出す。準備できないときはホスト準備の案内を返す。
+// 責務: 段のデバイスの番号と MAC を指定（出口と提供元、段の名前と提供元）から決めて登録し、待機の依頼で準備する。入口のデバイスの一覧、ログイン操作（待機で配置し直してから実行）、ログアウトしてからの削除を行い、使用中と出口の削除は拒否する。準備できないときはホスト準備の案内を返す。
 
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { getProviders } from "../providers/provider-registry.js";
-import { stateDir } from "../providers/provider-state-paths.js";
+import type { SessionInfo } from "../capabilities/capability-evaluator.js";
+import type { SessionLoginBody, SessionResponse } from "../schemas/session.js";
+import type { Provider } from "../providers/provider-registry.js";
 import { DeviceRegistry, type DeviceRecord } from "./device-registry.js";
 import { SlotRequest, type SlotRequestResult } from "./slot-request.js";
 
@@ -15,11 +16,49 @@ export type PrepareResult =
   | { provider: string; status: "ready" }
   | { provider: string; status: "host_not_prepared"; guidance: string };
 
+// 入口の準備の結果。同じ指定なら同じ結果になる。
+export type PrepareHopResult =
+  | { status: "ready"; device: DeviceRecord }
+  | { status: "host_not_prepared"; guidance: string };
+
+// セッション操作の対象。deviceId が、CLI を実行する段コンテナを指す（session-service の SessionTarget と同じ形）。
+export interface SessionTarget {
+  provider: Provider;
+  deviceId: string;
+}
+
+// ログイン・状態・ログアウトの口。本番は session-service を使い、試験では偽物を入れる。
+export interface SessionPort {
+  status(target: SessionTarget): Promise<SessionInfo>;
+  login(target: SessionTarget, body: SessionLoginBody | null | undefined): Promise<SessionResponse>;
+  logout(target: SessionTarget): Promise<SessionResponse>;
+}
+
+// 失敗の理由。API の応答の code と対応する（ルートが HTTP の状態に変える）。
+export type DeviceErrorCode = "invalid" | "not_found" | "exit" | "in_use" | "host_not_prepared" | "logout_failed" | "remove_failed";
+
+export class DeviceError extends Error {
+  constructor(
+    public readonly code: DeviceErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "DeviceError";
+  }
+}
+
 export interface DeviceServiceOptions {
   registry: DeviceRegistry;
-  slot: Pick<SlotRequest, "place">;
+  slot: Pick<SlotRequest, "place" | "remove">;
   // 選べる全提供元の ID（有効なベンダー）。
   providerIds: () => string[];
+  // 提供元の ID から提供元を引く（無効なら undefined）。
+  findProvider: (id: string) => Provider | undefined;
+  session: SessionPort;
+  // 接続中・遮断中の経路が使っている段の番号の集合。
+  usedDeviceIds: () => Set<string>;
+  // 段コンテナの操作を 1 本ずつ実行する口（本番は経路と共通の順番待ち）。
+  exclusive: <T>(task: () => Promise<T>) => Promise<T>;
 }
 
 const hostGuidance = "段コンテナを準備できません。ホスト準備（常駐処理と Docker の設定）を済ませてから、もう一度お試しください。";
@@ -67,13 +106,119 @@ export class DeviceService {
     return { provider, status: "host_not_prepared", guidance: hostGuidance };
   }
 
-  /** 選べる全提供元の出口を、順に準備する。 */
+  /** 選べる全提供元の出口を、順に準備する。段コンテナの操作と同じ順番待ちの中で行う。 */
   async prepareExits(): Promise<PrepareResult[]> {
-    const results: PrepareResult[] = [];
-    for (const provider of this.options.providerIds()) {
-      results.push(await this.prepareExit(provider));
+    return this.options.exclusive<PrepareResult[]>(async () => {
+      const results: PrepareResult[] = [];
+      for (const provider of this.options.providerIds()) {
+        results.push(await this.prepareExit(provider));
+      }
+      return results;
+    });
+  }
+
+  /** 入口のデバイス（段の名前と提供元）を登録し、待機で準備する。同じ指定は同じ結果になる。使用中の段は待機へ置き直さず、既存のデバイスをそのまま返す（置き直すと経路が切れるため）。 */
+  async prepareHop(spec: { provider: string; hopId: string }): Promise<PrepareHopResult> {
+    if (!this.options.providerIds().includes(spec.provider)) throw new DeviceError("invalid", "提供元が有効ではありません");
+    return this.options.exclusive<PrepareHopResult>(async () => {
+      const device = await this.ensureDevice({ provider: spec.provider, role: "hop", hopId: spec.hopId });
+      if (this.options.usedDeviceIds().has(device.deviceId)) return { status: "ready", device };
+      return (await this.placeIdle(device)) ? { status: "ready", device } : { status: "host_not_prepared", guidance: hostGuidance };
+    });
+  }
+
+  /** 出口を含む、登録済みの全デバイスを返す。 */
+  async listDevices(): Promise<DeviceRecord[]> {
+    return this.options.registry.list();
+  }
+
+  /** デバイスのログイン状態を、そのデバイスで確かめる。 */
+  async sessionStatus(deviceId: string): Promise<{ provider: Provider; info: SessionInfo }> {
+    return this.options.exclusive(async () => {
+      const { target } = await this.target(deviceId);
+      return { provider: target.provider, info: await this.options.session.status(target) };
+    });
+  }
+
+  /** デバイスを待機で配置し直してから、そのデバイスでログインする。使用中のデバイスは拒否する。 */
+  async login(deviceId: string, body: SessionLoginBody | null | undefined): Promise<SessionResponse> {
+    return this.options.exclusive(async () => {
+      const { device, target } = await this.target(deviceId);
+      this.refuseInUse(deviceId);
+      if (!(await this.placeIdle(device))) throw new DeviceError("host_not_prepared", hostGuidance);
+      return this.options.session.login(target, body);
+    });
+  }
+
+  /** デバイスからログアウトする。使用中のデバイスは拒否する。 */
+  async logout(deviceId: string): Promise<SessionResponse> {
+    return this.options.exclusive(async () => {
+      const { target } = await this.target(deviceId);
+      this.refuseInUse(deviceId);
+      return this.options.session.logout(target);
+    });
+  }
+
+  /**
+   * 入口のデバイスを削除する。順は、ログアウト → 容器の削除 → 登録の削除。
+   * 出口と使用中のデバイスは拒否する。ログアウトか容器の削除が終わらなければ、登録を残す。
+   */
+  async removeDevice(deviceId: string): Promise<void> {
+    return this.options.exclusive(async () => {
+      const { device, target } = await this.target(deviceId);
+      if (device.role === "exit") throw new DeviceError("exit", "出口のデバイスは削除できません");
+      this.refuseInUse(deviceId);
+      try {
+        await this.options.session.logout(target);
+      } catch {
+        throw new DeviceError("logout_failed", "ログアウトに失敗したため、デバイスを削除しません");
+      }
+      let result: SlotRequestResult;
+      try {
+        result = await this.options.slot.remove({
+          requestId: randomUUID(),
+          deviceId,
+          provider: device.provider,
+          role: device.role,
+          mac: device.mac,
+        });
+      } catch {
+        // 依頼の置き場に書けないなどは、内部の失敗（500）でなく削除の失敗として返す。
+        throw new DeviceError("remove_failed", "段コンテナの削除を依頼できませんでした");
+      }
+      if (result.status !== "done") throw new DeviceError("remove_failed", "段コンテナを削除できませんでした");
+      await this.options.registry.remove(deviceId);
+    });
+  }
+
+  // 登録と提供元を引いて、セッション操作の対象を作る。無ければ not_found。
+  private async target(deviceId: string): Promise<{ device: DeviceRecord; target: SessionTarget }> {
+    const device = await this.options.registry.get(deviceId);
+    if (device === undefined) throw new DeviceError("not_found", "デバイスが見つかりません");
+    const provider = this.options.findProvider(device.provider);
+    if (provider === undefined) throw new DeviceError("not_found", "デバイスの提供元が見つかりません");
+    return { device, target: { provider, deviceId } };
+  }
+
+  // 使用中のデバイスを、置き直しや削除の対象から外す。
+  private refuseInUse(deviceId: string): void {
+    if (this.options.usedDeviceIds().has(deviceId)) throw new DeviceError("in_use", "経路が使用中のデバイスです");
+  }
+
+  // 待機（配置の指定なし）で依頼し、完了したときだけ true。依頼の置き場に書けないなどの例外も false にする。
+  private async placeIdle(device: DeviceRecord): Promise<boolean> {
+    try {
+      const result = await this.options.slot.place({
+        requestId: randomUUID(),
+        deviceId: device.deviceId,
+        provider: device.provider,
+        role: device.role,
+        mac: device.mac,
+      });
+      return result.status === "done";
+    } catch {
+      return false;
     }
-    return results;
   }
 }
 
@@ -81,13 +226,4 @@ export class DeviceService {
 export function productionSlotRequest(): SlotRequest {
   const slotRoot = "/var/lib/vpngwgui-slots";
   return new SlotRequest(join(slotRoot, "requests"), join(slotRoot, "responses"));
-}
-
-/** 本番の DeviceService を作る。 */
-export function createProductionDeviceService(): DeviceService {
-  return new DeviceService({
-    registry: new DeviceRegistry(join(stateDir(), "devices.json")),
-    slot: productionSlotRequest(),
-    providerIds: () => getProviders().map((provider) => provider.id),
-  });
 }

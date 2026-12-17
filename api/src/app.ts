@@ -24,6 +24,10 @@ import { registerUserLocationRoute } from "./routes/user-location.js";
 import { requireOperatorSession } from "./auth/require-operator-session.js";
 import { registerConnectionChainRoute, type ChainRouteService } from "./routes/connection-chain.js";
 import { createProductionChainService } from "./multihop/chain-wiring.js";
+import { registerConnectionChainDeviceRoute } from "./routes/connection-chain-devices.js";
+import { createProductionDeviceService } from "./multihop/device-wiring.js";
+import { redactCliOutput } from "./lib/redact-cli-output.js";
+import type { DeviceService } from "./multihop/device-service.js";
 import { PlaceholderValidationError } from "./profile/placeholder-resolver.js";
 import { SettingsValidationError } from "./settings/settings-store.js";
 import { FavoriteLocationsError } from "./locations/favorite-locations-store.js";
@@ -59,7 +63,7 @@ function isSchemaValidationError(error: unknown): boolean {
  * 出力: ルート登録・エラーハンドラ設定済みのFastifyインスタンス。
  * 例: const app = buildApp(); await app.listen({ port: 3000 });
  */
-export function buildApp(options: { webHttpsEnabled?: boolean; logger?: FastifyServerOptions["logger"]; chainService?: ChainRouteService; connectionService?: ConnectionRouteService } = {}) {
+export function buildApp(options: { webHttpsEnabled?: boolean; logger?: FastifyServerOptions["logger"]; chainService?: ChainRouteService; chainDevices?: DeviceService; connectionService?: ConnectionRouteService } = {}) {
   const app = Fastify({ logger: options.logger ?? true }).withTypeProvider<TypeBoxTypeProvider>();
   const secureSessionCookies = options.webHttpsEnabled === true;
 
@@ -151,7 +155,7 @@ export function buildApp(options: { webHttpsEnabled?: boolean; logger?: FastifyS
       return;
     }
     if (error instanceof CommandExecutionError) {
-      reply.code(422).send({ error: "command_failed", exitCode: error.exitCode, stderr: error.stderr });
+      reply.code(422).send({ error: "command_failed", exitCode: error.exitCode, stderr: error.stderr === undefined ? undefined : redactCliOutput(error.stderr) });
       return;
     }
     request.log.error(error);
@@ -170,6 +174,7 @@ export function buildApp(options: { webHttpsEnabled?: boolean; logger?: FastifyS
   const connectionService = options.connectionService ?? createProductionChainService();
   app.register(registerConnectionRoute, { service: connectionService });
   app.register(registerConnectionChainRoute, { service: options.chainService ?? createProductionChainService() });
+  app.register(registerConnectionChainDeviceRoute, { devices: options.chainDevices ?? createProductionDeviceService() });
   app.register(registerConnectionCapabilitiesRoute);
   app.register(registerConnectionAvailableLocationsRoute);
   app.register(registerConnectionConfigRoute);
