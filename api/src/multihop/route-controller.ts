@@ -1,4 +1,4 @@
-// 責務: 経路（段数 n）を確立し、位置 from から出口までを張り直し、切断する。確立は、段なしの要求による前の経路の解除、待機中の確認・配置、外側（位置 1）から出口（位置 n）への順の確認・全段一覧での適用と接続、通信の許可の順に行う。張り直しは同じ手順で、位置 from より入口側の段の接続を保ったまま、from から出口までを行う。張り直し中は、前か後が多段なら遮断（段の一覧つき blocked）を送る。接続の失敗は、段を再起動して経路を送り直し 1 回だけやり直す。失敗と切断は、接続した段を内側（出口側、位置の大きい順）から切断して proxy を段なしに戻し、全段を待機に戻す同じ後始末を使う。段の切断を受けた処理（handleDrop）は、出口や遮断指定の入口なら全段を待機に戻して遮断し、段を外して継続の入口なら、その段を外して位置 p から張り直す（張り直せなければ遮断）。実物の操作は注入された口（常駐処理・proxy・接続処理）だけを通す。
+// 責務: 経路（段数 n）を確立し、位置 from から出口までを張り直し、切断する。確立は、段なしの要求による前の経路の解除、新しい経路に無い登録済みの入口を待機へ戻す配置、待機中の確認・配置、外側（位置 1）から出口（位置 n）への順の確認・全段一覧での適用と接続、通信の許可の順に行う。張り直しは同じ手順で、位置 from より入口側の段の接続を保ったまま、from から出口までを行う。張り直し中は、前か後が多段なら遮断（段の一覧つき blocked）を送る。接続の失敗は、段を再起動して経路を送り直し 1 回だけやり直す。失敗と切断は、接続した段を内側（出口側、位置の大きい順）から切断して proxy を段なしに戻し、全段を待機に戻す同じ後始末を使う。段の切断を受けた処理（handleDrop）は、出口や遮断指定の入口なら全段を待機に戻して遮断し、段を外して継続の入口なら、その段を外して位置 p から張り直す（張り直せなければ遮断）。実物の操作は注入された口（常駐処理・proxy・接続処理）だけを通す。
 
 import type { ChainPlan, HopPlan } from "./chain-planner.js";
 import type { RouteRecord } from "./route-store.js";
@@ -57,6 +57,8 @@ export interface RoutePorts {
   disconnect(stage: RouteStage): Promise<void>;
   // 監査ログへ残す。
   audit(entry: RouteAuditEntry): void;
+  // 登録済みの入口の段（位置は使わない）。確立・張り直しの前に、新しい経路に無いものを待機に戻すために使う。省略時は無し。
+  registeredHops?(): Promise<RouteStage[]>;
 }
 
 // 確立・張り直しの結果。成功は通信の最大サイズ（あれば）。失敗は段の位置と理由、待機に戻れたか、遮断が残っているか。
@@ -210,7 +212,10 @@ export class RouteController {
     const { during } = mode;
     // 新経路から外れた旧い段（同じ端末が新経路にある場合は含めない）。待機に戻す対象。
     const nextDevices = new Set(stages.map((stage) => stage.deviceId));
-    const released = mode.previousRedo.filter((stage) => !nextDevices.has(stage.deviceId));
+    // 前の経路の記録に無くても、登録済みで新経路に無い入口（前の経路の位置に残っている段）も待機に戻す。位置を塞いだままにしないため。
+    const previousIds = new Set(mode.previousRedo.map((stage) => stage.deviceId));
+    const registered = (await this.registeredHops()).filter((stage) => !nextDevices.has(stage.deviceId) && !previousIds.has(stage.deviceId));
+    const released = [...mode.previousRedo.filter((stage) => !nextDevices.has(stage.deviceId)), ...registered];
     // 待機に戻す全段（新経路の全段と、外れた旧い段）。
     const touched = [...stages, ...released];
     // 切断の対象（つながっているかもしれない段）。張り直しで今つながっている段は、切断するまで旧い経路の位置 from 以降を含む。
@@ -243,7 +248,8 @@ export class RouteController {
 
     // 2. 新経路の張り直す段と、外れた旧い段を待機に置き、ログインとプランを確かめられるようにする。
     for (const stage of [...redo, ...released]) {
-      if (!(await this.placeStage(stage, undefined, restart.has(stage.deviceId)))) return fail(stage.position, "placement-failed", false);
+      // 前の経路に無い登録済みの入口は位置を持たないため、失敗の位置は張り直しの始まり（from）にする。
+      if (!(await this.placeStage(stage, undefined, restart.has(stage.deviceId)))) return fail(Math.max(stage.position, from), "placement-failed", false);
     }
 
     // 3. 外側から、ログインとプランを確かめる。
@@ -348,6 +354,15 @@ export class RouteController {
       return result.status === "done";
     } catch {
       return false;
+    }
+  }
+
+  // 登録済みの入口の段。取得できなければ無しとして扱う（待機に戻す対象が増えないだけで、経路の確立は続ける）。
+  private async registeredHops(): Promise<RouteStage[]> {
+    try {
+      return (await this.ports.registeredHops?.()) ?? [];
+    } catch {
+      return [];
     }
   }
 

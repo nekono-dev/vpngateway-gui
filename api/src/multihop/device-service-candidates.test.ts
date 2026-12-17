@@ -28,7 +28,10 @@ interface Harness {
 }
 
 // 段のデバイスの取得を差し替えられる DeviceService を作る。既定の取得は、デバイスの番号を含む候補を 1 件返す。
-async function harness(fetch?: (provider: Provider, deviceId: string) => Promise<LocationCandidate[]>): Promise<Harness> {
+async function harness(
+  fetch?: (provider: Provider, deviceId: string) => Promise<LocationCandidate[]>,
+  place: (request: { deviceId: string; placement?: unknown }) => Promise<{ status: string }> = async () => ({ status: "done" }),
+): Promise<Harness> {
   const directory = await mkdtemp(join(tmpdir(), "device-candidates-"));
   directories.push(directory);
   const fetchCandidates = vi.fn(fetch ?? (async (provider: Provider, deviceId: string) => [
@@ -37,7 +40,7 @@ async function harness(fetch?: (provider: Provider, deviceId: string) => Promise
   const session = { status: vi.fn(), login: vi.fn(), logout: vi.fn() };
   const service = new DeviceService({
     registry: new DeviceRegistry(join(directory, "devices.json")),
-    slot: { place: vi.fn(), remove: vi.fn() } as never,
+    slot: { place: vi.fn(place), remove: vi.fn() } as never,
     providerIds: () => Object.keys(providers),
     findProvider: (id) => providers[id],
     session: session as unknown as SessionPort,
@@ -108,5 +111,38 @@ describe("DeviceService.hopCandidates（段ごとの候補）", () => {
     if (!result.ok) throw new Error("候補の取得に失敗");
     const forPlanner: PlanInput["candidates"] = result.value;
     expect(forPlanner).toHaveLength(twoHops.hops.length);
+  });
+
+  it("候補の取得の前に、各段のデバイスを待機へ配置する（段ごとに、配置の依頼が取得より先）", async () => {
+    const order: string[] = [];
+    const { service } = await harness(
+      async (provider, deviceId) => {
+        order.push(`fetch:${deviceId}`);
+        return [{ locationId: `${provider.id}-${deviceId}`, provider: provider.id, values: { ping: 5 } }];
+      },
+      async (request) => {
+        order.push(`place:${request.deviceId}`);
+        // 待機の依頼は配置の指定なし。
+        expect(request.placement).toBeUndefined();
+        return { status: "done" };
+      },
+    );
+    await service.ensureDevice({ provider: "provider-a", role: "hop", hopId: "hop-1" });
+    await service.ensureDevice({ provider: "provider-b", role: "hop", hopId: "hop-2" });
+    const hop1Id = deviceIdFor({ provider: "provider-a", role: "hop", hopId: "hop-1" });
+    const hop2Id = deviceIdFor({ provider: "provider-b", role: "hop", hopId: "hop-2" });
+
+    await service.hopCandidates(twoHops);
+
+    expect(order).toEqual([`place:${hop1Id}`, `fetch:${hop1Id}`, `place:${hop2Id}`, `fetch:${hop2Id}`]);
+  });
+
+  it("待機への配置に失敗した段は、その位置の fetch 失敗にし、その段の候補は取得しない", async () => {
+    const { service, fetchCandidates } = await harness(undefined, async () => ({ status: "failed" }));
+    await service.ensureDevice({ provider: "provider-a", role: "hop", hopId: "hop-1" });
+    await service.ensureDevice({ provider: "provider-b", role: "hop", hopId: "hop-2" });
+
+    expect(await service.hopCandidates(twoHops)).toEqual({ ok: false, error: { position: 1, reason: "fetch" } });
+    expect(fetchCandidates).not.toHaveBeenCalled();
   });
 });

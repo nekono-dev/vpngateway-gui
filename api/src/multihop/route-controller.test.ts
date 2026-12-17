@@ -352,6 +352,48 @@ describe("RouteController.establish", () => {
   });
 });
 
+// 新しい経路に含まれない、登録済みの入口（前の経路の位置に置かれたまま残っていた段）。位置は使わない（待機に戻すだけ）。
+const staleHop: RouteStage = { position: 0, deviceId: "aaaaaaaaaa9", provider: "vendora", hopId: "hop9" };
+
+describe("RouteController の確立・張り直しで、新しい経路に含まれない登録済みの入口を待機に戻す", () => {
+  it("確立では、新しい経路に含まれない登録済みの入口を、接続の前に待機へ戻す（前の経路の記録が無くても、位置を塞がない）", async () => {
+    const rig = fakeRig();
+    const ports = { ...rig.ports, registeredHops: async () => [staleHop] };
+
+    const result = await new RouteController(ports).establish(planWithStages(2));
+
+    expect(result).toEqual({ ok: true, mtu: 1400 });
+    expect(rig.placed).toContain("aaaaaaaaaa9:idle");
+    expect(rig.calls.indexOf("place 0 idle")).toBeGreaterThanOrEqual(0);
+    expect(rig.calls.indexOf("place 0 idle")).toBeLessThan(rig.calls.indexOf("connect 1"));
+    // 接続していなかった段は切断しない（確立の前には接続を試みていない）。
+    expect(rig.calls.some((call) => call.startsWith("disconnect 0"))).toBe(false);
+  });
+
+  it("新しい経路に含まれる登録済みの段は、余分に待機へ戻さない", async () => {
+    const rig = fakeRig();
+    const inRoute: RouteStage = { ...staleHop, deviceId: deviceIds[0], hopId: "hop1" };
+    const ports = { ...rig.ports, registeredHops: async () => [inRoute] };
+
+    await new RouteController(ports).establish(planWithStages(2));
+
+    expect(rig.calls.includes("place 0 idle")).toBe(false);
+  });
+
+  it("張り直しでも、新しい経路に含まれない登録済みの入口を、接続の前に待機へ戻す", async () => {
+    const rig = fakeRig();
+    const previous = planWithStages(2);
+    const next: ChainPlan = { hops: [], exit: { ...previous.exit, position: 1 } };
+    const ports = { ...rig.ports, registeredHops: async () => [staleHop] };
+
+    const result = await new RouteController(ports).reroute(next, 1, { previous, previouslyConnected: false });
+
+    expect(result).toEqual({ ok: true, mtu: 1400 });
+    expect(rig.placed).toContain("aaaaaaaaaa9:idle");
+    expect(rig.calls.indexOf("place 0 idle")).toBeLessThan(rig.calls.indexOf("connect 1"));
+  });
+});
+
 describe("RouteController.disconnect（確立後の切断）", () => {
   it("接続した段を内側（出口側、位置の大きい順）から切断し、proxy を段なしの off に戻し、全段を待機に戻す", async () => {
     const rig = fakeRig();

@@ -35,6 +35,8 @@ export interface ExitRouteDeps {
   observation?: ChainObservation;
   // 全体の Kill Switch の設定。既定は設定の保存を読む。
   killSwitch?: () => boolean;
+  // 登録済みの入口の段（確立・張り直しの前に、新しい経路に無いものを待機に戻すため）。省略時は無し。
+  registeredHops?: () => Promise<RouteStage[]>;
 }
 
 /**
@@ -72,6 +74,10 @@ class ExitPorts implements RoutePorts {
       ...(placement === undefined ? {} : { placement }),
       restart: options.restart,
     });
+  }
+
+  registeredHops(): Promise<RouteStage[]> {
+    return this.deps.registeredHops ? this.deps.registeredHops() : Promise.resolve([]);
   }
 
   checkStage(stage: RouteStage): Promise<RouteStageCheck> {

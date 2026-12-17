@@ -151,7 +151,7 @@ export class DeviceService {
   /**
    * 段ごとの接続先の候補を、各段のデバイスで取る（入口から順）。他の段や出口のログインには依存しない。
    * 未登録の段は device、取得に失敗した段は fetch として、その位置で止める（後ろの段は取らない）。
-   * 副作用: 段のデバイスで一覧コマンドを実行する（待機の位置で呼ぶ前提。ここでは配置し直さない）。
+   * 副作用: 段ごとに、そのデバイスを待機へ配置してから一覧コマンドを実行する（使用中の段は配置し直さない）。配置に失敗した段は fetch として返す。
    */
   async hopCandidates(input: HopCandidatesInput): Promise<Result<LocationCandidate[][], HopCandidatesFailure>> {
     return this.options.exclusive<Result<LocationCandidate[][], HopCandidatesFailure>>(async () => {
@@ -161,7 +161,10 @@ export class DeviceService {
         const providerId = hop.provider === "exit" ? input.exitProvider : hop.provider;
         const provider = this.options.findProvider(providerId);
         const deviceId = deviceIdFor({ provider: providerId, role: "hop", hopId: hop.hopId });
-        if (provider === undefined || (await this.options.registry.get(deviceId)) === undefined) return err({ position, reason: "device" });
+        const device = await this.options.registry.get(deviceId);
+        if (provider === undefined || device === undefined) return err({ position, reason: "device" });
+        // 入口のデバイスは待機でないと外に届かないため、取得の前に待機へ配置する。使用中の段は置き直さない（経路が切れるため）。
+        if (!this.options.usedDeviceIds().has(deviceId) && !(await this.placeIdle(device))) return err({ position, reason: "fetch" });
         try {
           candidates.push(await this.options.fetchCandidates(provider, deviceId));
         } catch {

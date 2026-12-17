@@ -58,6 +58,12 @@ export async function queryStageStatus(stage: RouteStage): Promise<"connected" |
   return tunnel === null ? "disconnected" : "connected";
 }
 
+// 登録済みの入口の段（待機に戻す対象の候補）。位置は使わないため 0 にする。
+async function registeredHopStages(): Promise<RouteStage[]> {
+  const devices = await createProductionDeviceService().listDevices();
+  return devices.filter((device) => device.role === "hop").map((device) => ({ position: 0, deviceId: device.deviceId, provider: device.provider, hopId: device.hopId }));
+}
+
 /** 出口の段コンテナに対する経路の口の既定。overrides で差し替えられる（試験用）。観測と Kill Switch は、指定が無ければ新しい入れ物と全体の設定。 */
 function exitDeps(overrides: Partial<ExitRouteDeps>): ExitRouteDeps {
   const observation = overrides.observation ?? new ChainObservation();
@@ -68,6 +74,7 @@ function exitDeps(overrides: Partial<ExitRouteDeps>): ExitRouteDeps {
     checkStage: checkExitLogin,
     queryStage: queryStageStatus,
     activeProvider: getActiveProvider,
+    registeredHops: registeredHopStages,
     ...overrides,
     observation,
     killSwitch,
