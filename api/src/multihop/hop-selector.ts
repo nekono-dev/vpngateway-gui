@@ -23,6 +23,13 @@ export interface HopSelectionContext {
   rng: () => number;
   // 提供元の選ぶ規則（profile の hopSelection の value）。宣言が無い提供元は undefined。
   ruleFor: (provider: string) => { value: string } | undefined;
+  // 経路の中で使用済みの接続先（destinationKey の形）。自動の選び方（ランダム・プロバイダ選択）はこれを候補から除く（決定 20、要件 2.8）。手動選択は除かない。
+  used: ReadonlySet<string>;
+}
+
+// 接続先を一意に表す鍵（提供元と接続先 ID の組）。同じ接続先 ID でも提供元が違えば別の接続先になる。
+export function destinationKey(provider: string, locationId: string): string {
+  return `${provider}/${locationId}`;
 }
 
 export type HopSelectionError =
@@ -36,7 +43,10 @@ export function resolveHop(hop: HopSpec, context: HopSelectionContext): Result<L
   }
 
   const provider = hop.provider === "exit" ? context.exitProvider : hop.provider;
-  const pool = context.candidates.filter((candidate) => candidate.provider === provider);
+  // 自動の選び方は、同じ提供元の候補のうち使用済みの接続先を除いてから選ぶ。
+  const pool = context.candidates.filter(
+    (candidate) => candidate.provider === provider && !context.used.has(destinationKey(candidate.provider, candidate.locationId)),
+  );
 
   if (hop.selection === "random") {
     if (pool.length === 0) return err({ kind: "no-candidate" });
