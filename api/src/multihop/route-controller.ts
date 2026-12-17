@@ -1,4 +1,4 @@
-// 責務: 経路（段数 n）を確立し、確立後に切断する。確立は、段なしの要求による前の経路の解除、待機中の確認・配置、外側（出口）から順の確認・全段一覧での適用と接続、通信の許可の順に行う。接続の失敗は、段を再起動して経路を送り直し 1 回だけやり直す。失敗と切断は、接続を試みた段を内側（入口側）から切断して proxy を段なしの off に戻し、全段を待機に戻す同じ後始末を使う。実物の操作は注入された口（常駐処理・proxy・接続処理）だけを通す。
+// 責務: 経路（段数 n）を確立し、位置 from から出口までを張り直し、切断する。確立は、段なしの要求による前の経路の解除、待機中の確認・配置、外側（出口）から順の確認・全段一覧での適用と接続、通信の許可の順に行う。張り直しは同じ手順で、位置 from より入口側の段の接続を保ったまま、from から出口までを行う。張り直し中は、前か後が多段なら遮断（段の一覧つき blocked）を送る。接続の失敗は、段を再起動して経路を送り直し 1 回だけやり直す。失敗と切断は、接続した段を内側（入口側）から切断して proxy を段なしに戻し、全段を待機に戻す同じ後始末を使う。実物の操作は注入された口（常駐処理・proxy・接続処理）だけを通す。
 
 import type { ChainPlan, HopPlan } from "./chain-planner.js";
 import type { SlotRequestResult } from "./slot-request.js";
@@ -58,7 +58,7 @@ export interface RoutePorts {
   audit(entry: RouteAuditEntry): void;
 }
 
-// 確立の結果。成功は通信の最大サイズ（あれば）。失敗は段の位置と理由、待機に戻れたか、遮断が残っているか。
+// 確立・張り直しの結果。成功は通信の最大サイズ（あれば）。失敗は段の位置と理由、待機に戻れたか、遮断が残っているか。
 export type RouteResult =
   | { ok: true; mtu?: number }
   | { ok: false; failure: { position: number; reason: RouteFailureReason }; returnedToIdle: boolean; blocked: boolean };
@@ -69,13 +69,26 @@ export interface RouteTeardownResult {
   blocked: boolean;
 }
 
-// 失敗の位置の進み具合。attempted は接続を試みた段の数（外側から）、proxyBlocked は失敗した適用が遮断を確認したか。
-interface Progress {
-  attempted: number;
-  proxyBlocked: boolean;
+// 張り直しの前提。previous は今の経路の計画（前か後が多段なら張り直し中は遮断し、位置 from 以降の旧い段を切断・待機に戻す対象にする）。previouslyConnected は位置 from 以降の段が今つながっているか（つながっていれば、まず内側から切断する）。
+export interface RerouteOptions {
+  previous: ChainPlan;
+  previouslyConnected: boolean;
 }
 
-const nothingDone: Progress = { attempted: 0, proxyBlocked: false };
+// 張り直しを始める位置。前と後の経路で、入口側から最初に違う段の位置。違いが無ければ undefined。
+// 入口の選び方の変更では変わる段の位置、出口の接続先の変更では出口の位置になる。
+export function rerouteStart(previous: ChainPlan, next: ChainPlan): number | undefined {
+  const before = [...previous.hops, previous.exit];
+  const after = [...next.hops, next.exit];
+  const count = Math.max(before.length, after.length);
+  for (let index = 0; index < count; index += 1) {
+    const a = before[index];
+    const b = after[index];
+    if (a === undefined || b === undefined) return index + 1;
+    if (a.deviceId !== b.deviceId || a.provider !== b.provider || a.locationId !== b.locationId) return index + 1;
+  }
+  return undefined;
+}
 
 function toStage(hop: HopPlan): RouteStage {
   return {
@@ -102,75 +115,113 @@ async function attempt(run: () => Promise<void>): Promise<boolean> {
 }
 
 export class RouteController {
-  // 確立に成功した経路の段（切断の対象）。確立の開始と失敗で消す。
+  // 確立に成功した経路の段（切断の対象）。確立・張り直しの開始と失敗で消す。
   private active: RouteStage[] | undefined;
 
   constructor(private readonly ports: RoutePorts) {}
 
-  /** 計画の経路を確立する。失敗したら後始末をして段の位置と理由を返す。 */
+  /** 計画の経路を確立する。失敗したら後始末をして段の位置と理由を返す。通信は確立の途中まで off。 */
   async establish(plan: ChainPlan): Promise<RouteResult> {
+    return this.run(plan, 1, { during: "off", previouslyConnected: false, previousRedo: [] });
+  }
+
+  /**
+   * 位置 from から出口までを張り直す（要件 2.7・4.8・10.2）。位置 from より入口側の段は、接続を保つ前提でそのまま使う（配置・確認・切断はしない）。
+   * 張り直し中は、前か後が多段なら遮断（段の一覧つき blocked）を送り、全段がそろったら open にする（全体の Kill Switch の設定に関わらず遮断）。段数 1 だけの前後なら、今と同じく off を送る。
+   * 張り直しの後は open の応答の通信サイズを返す（出口の接続先を変えたときも測り直す）。
+   */
+  async reroute(next: ChainPlan, from: number, options: RerouteOptions): Promise<RouteResult> {
+    const multihop = options.previous.hops.length > 0 || next.hops.length > 0;
+    // 旧経路の位置 from 以降の段。新経路から外れる段も含めて、切断して待機に戻す対象にする。
+    const previousRedo = [...options.previous.hops, options.previous.exit].map(toStage).filter((stage) => stage.position >= from);
+    return this.run(next, from, { during: multihop ? "blocked" : "off", previouslyConnected: options.previouslyConnected, previousRedo });
+  }
+
+  // 確立と張り直しの共通の手順。位置 from から出口までの段を、外側（出口）から接続する。from より入口側の段は、接続済みとして扱う。
+  // previousRedo は旧経路の位置 from 以降の段。previouslyConnected が真なら、それを内側から切断して待機に戻してから、新経路の段を置く。
+  private async run(plan: ChainPlan, from: number, mode: { during: "off" | "blocked"; previouslyConnected: boolean; previousRedo: RouteStage[] }): Promise<RouteResult> {
     // 入口から出口の順。外側（出口）から順に確かめ・接続するための逆順を別に持つ。
     const stages = [...plan.hops, plan.exit].map(toStage);
-    const outerFirst = [...stages].reverse();
-    const all = identify(stages);
     const length = stages.length;
+    const all = identify(stages);
+    const kept = stages.slice(0, from - 1);
+    const redo = stages.slice(from - 1);
+    const outerFirst = [...redo].reverse();
+    const { during } = mode;
+    // 新経路から外れた旧い段（同じ端末が新経路にある場合は含めない）。待機に戻す対象。
+    const nextDevices = new Set(stages.map((stage) => stage.deviceId));
+    const released = mode.previousRedo.filter((stage) => !nextDevices.has(stage.deviceId));
+    // 待機に戻す全段（新経路の全段と、外れた旧い段）。
+    const touched = [...stages, ...released];
+    // 切断の対象（つながっているかもしれない段）。張り直しで今つながっている段は、切断するまで旧い経路の位置 from 以降を含む。
+    let connected: RouteStage[] = mode.previouslyConnected ? [...kept, ...mode.previousRedo] : [...kept];
     this.active = undefined;
 
-    const fail = async (position: number, reason: RouteFailureReason, progress: Progress): Promise<RouteResult> => {
-      if (progress.proxyBlocked) {
+    const fail = async (position: number, reason: RouteFailureReason, proxyBlocked: boolean): Promise<RouteResult> => {
+      if (proxyBlocked) {
         this.ports.audit({ action: "block", position, deviceId: stages[position - 1].deviceId, result: "ok" });
       }
-      const teardown = await this.teardown(stages, progress.attempted);
+      const teardown = await this.teardown(touched, connected, during);
       return { ok: false, failure: { position, reason }, returnedToIdle: teardown.returnedToIdle, blocked: teardown.blocked };
     };
 
-    // 0. 前の経路を解除する（段なしの要求）。
-    const reset = await this.applyRoute({ stages: [], length: 1, traffic: "off" });
-    if (!reset.ok) return fail(stages[0].position, "chain-apply-failed", { attempted: 0, proxyBlocked: reset.blocked });
+    // 0. 前の経路の規則を外し、張り直し中の通信を決める（段なし。確立は off、張り直しは遮断）。
+    const reset = await this.applyRoute({ stages: [], length: 1, traffic: during });
+    if (!reset.ok) return fail(stages[from - 1].position, "chain-apply-failed", reset.blocked);
 
-    // 1. 待機に置き、ログインとプランを確かめられるようにする。
-    for (const stage of stages) {
-      if (!(await this.placeStage(stage, undefined))) return fail(stage.position, "placement-failed", nothingDone);
+    // 1. 今つながっている旧い段（位置 from 以降）は、内側（入口側）から切断する。切断に失敗した段は、待機に置くときに再起動する。
+    const restart = new Set<string>();
+    if (mode.previouslyConnected) {
+      for (const stage of mode.previousRedo) {
+        const disconnected = await attempt(() => this.ports.disconnect(stage));
+        this.ports.audit({ action: "disconnect", position: stage.position, deviceId: stage.deviceId, result: disconnected ? "ok" : "failed" });
+        if (!disconnected) restart.add(stage.deviceId);
+      }
+      connected = [...kept];
     }
 
-    // 2. 外側から、ログインとプランを確かめる。
+    // 2. 新経路の張り直す段と、外れた旧い段を待機に置き、ログインとプランを確かめられるようにする。
+    for (const stage of [...redo, ...released]) {
+      if (!(await this.placeStage(stage, undefined, restart.has(stage.deviceId)))) return fail(stage.position, "placement-failed", false);
+    }
+
+    // 3. 外側から、ログインとプランを確かめる。
     for (const stage of outerFirst) {
       const check = await this.checkStage(stage);
-      if (check.login === "notLoggedIn") return fail(stage.position, "relogin-required", nothingDone);
-      if (check.login === "unknown") return fail(stage.position, "login-unknown", nothingDone);
-      if (check.restricted && stage.locationId !== undefined) return fail(stage.position, "plan-unavailable", nothingDone);
+      if (check.login === "notLoggedIn") return fail(stage.position, "relogin-required", false);
+      if (check.login === "unknown") return fail(stage.position, "login-unknown", false);
+      if (check.restricted && stage.locationId !== undefined) return fail(stage.position, "plan-unavailable", false);
     }
 
-    // 3. 全段を位置に配置する。
-    for (const stage of stages) {
-      if (!(await this.placeStage(stage, { position: stage.position, length }))) return fail(stage.position, "placement-failed", nothingDone);
+    // 4. 張り直す段を位置に配置する。
+    for (const stage of redo) {
+      if (!(await this.placeStage(stage, { position: stage.position, length }))) return fail(stage.position, "placement-failed", false);
     }
 
-    // 4. 外側から順に、全段の一覧を段数つきで送って（通信は off のまま）から接続する。
-    for (const [index, stage] of outerFirst.entries()) {
-      const outcome = await this.applyRoute({ stages: all, length, traffic: "off" });
-      if (!outcome.ok) return fail(stage.position, "chain-apply-failed", { attempted: index, proxyBlocked: outcome.blocked });
-      const connectOutcome = await this.connectWithRetry(stage, { position: stage.position, length }, all);
+    // 5. 外側から順に、全段の一覧を段数つきで送って（通信は during のまま）から接続する。
+    for (const stage of outerFirst) {
+      const outcome = await this.applyRoute({ stages: all, length, traffic: during });
+      if (!outcome.ok) return fail(stage.position, "chain-apply-failed", outcome.blocked);
+      const connectOutcome = await this.connectWithRetry(stage, { position: stage.position, length }, all, during);
       // 接続の命令を実行する前に失敗した段は、接続を試みていないため切断の対象に含めない。
-      if (connectOutcome === "notAttempted") return fail(stage.position, "connect-failed", { attempted: index, proxyBlocked: false });
-      if (connectOutcome === "failed") return fail(stage.position, "connect-failed", { attempted: index + 1, proxyBlocked: false });
+      if (connectOutcome === "notAttempted") return fail(stage.position, "connect-failed", false);
+      connected.push(stage);
+      if (connectOutcome === "failed") return fail(stage.position, "connect-failed", false);
     }
 
-    // 5. 全段が揃ったら、通信を通す。
-    const opened = await this.applyRoute({ stages: identify(stages), length, traffic: "open" });
-    if (!opened.ok) {
-      return fail(stages[length - 1].position, "chain-apply-failed", { attempted: length, proxyBlocked: opened.blocked });
-    }
+    // 6. 全段が揃ったら、通信を通す（応答の通信サイズを測り直した結果を返す）。
+    const opened = await this.applyRoute({ stages: all, length, traffic: "open" });
+    if (!opened.ok) return fail(stages[length - 1].position, "chain-apply-failed", opened.blocked);
     this.active = stages;
     return opened.mtu === undefined ? { ok: true } : { ok: true, mtu: opened.mtu };
   }
 
-  // 段の接続。失敗したら、段を再起動して全段の一覧を送り直し、1 回だけやり直す。命令を実行する前の失敗はやり直さない。
-  private async connectWithRetry(stage: RouteStage, placement: { position: number; length: number }, all: Array<{ deviceId: string; provider: string }>): Promise<"connected" | "failed" | "notAttempted"> {
+  // 段の接続。失敗したら、段を再起動して全段の一覧を送り直し（通信は during のまま）、1 回だけやり直す。命令を実行する前の失敗はやり直さない。
+  private async connectWithRetry(stage: RouteStage, placement: { position: number; length: number }, all: Array<{ deviceId: string; provider: string }>, during: "off" | "blocked"): Promise<"connected" | "failed" | "notAttempted"> {
     const first = await this.connectOnce(stage);
     if (first !== "failed") return first;
     if (!(await this.placeStage(stage, placement, true))) return "failed";
-    const resent = await this.applyRoute({ stages: all, length: placement.length, traffic: "off" });
+    const resent = await this.applyRoute({ stages: all, length: placement.length, traffic: during });
     if (!resent.ok) return "failed";
     return (await this.connectOnce(stage)) === "connected" ? "connected" : "failed";
   }
@@ -183,29 +234,28 @@ export class RouteController {
     const target = stages ?? this.active;
     this.active = undefined;
     if (target === undefined) return { returnedToIdle: true, blocked: false };
-    return this.teardown(target, target.length);
+    return this.teardown(target, target, "off");
   }
 
-  // 後始末: 接続を試みた段を内側（入口側）から切断し、proxy を段なしの off に戻し、全段を待機に戻す。切断に失敗した段は再起動して待機に戻す。
-  // stages は入口から出口の順。接続を試みた段は、外側（出口）からの連続した並びなので、末尾の attempted 個。
-  private async teardown(stages: RouteStage[], attempted: number): Promise<RouteTeardownResult> {
-    const targets = stages.slice(stages.length - attempted);
-    const disconnectFailed = new Set<number>();
-    for (const stage of targets) {
+  // 後始末: つながっている段（targets）を内側（入口側）から切断し、proxy を段なしに戻して通信を finalTraffic にし、全段（stages）を待機に戻す。切断に失敗した段は再起動して待機に戻す。
+  // 遮断を確認できたかは、段なしの適用の結果で決める。遮断の記録は、切断の対象のうち最も内側の段の位置。
+  private async teardown(stages: RouteStage[], targets: RouteStage[], finalTraffic: "off" | "blocked"): Promise<RouteTeardownResult> {
+    const inner = [...targets].sort((a, b) => a.position - b.position);
+    const disconnectFailed = new Set<string>();
+    for (const stage of inner) {
       const disconnected = await attempt(() => this.ports.disconnect(stage));
       this.ports.audit({ action: "disconnect", position: stage.position, deviceId: stage.deviceId, result: disconnected ? "ok" : "failed" });
-      if (!disconnected) disconnectFailed.add(stage.position);
+      if (!disconnected) disconnectFailed.add(stage.deviceId);
     }
-    const outcome = await this.applyRoute({ stages: [], length: 1, traffic: "off" });
-    const blocked = outcome.ok ? false : outcome.blocked;
+    const outcome = await this.applyRoute({ stages: [], length: 1, traffic: finalTraffic });
+    const blocked = finalTraffic === "blocked" ? outcome.ok || outcome.blocked : !outcome.ok && outcome.blocked;
     if (blocked) {
-      // 遮断を記録する段は、最後に接続を試みた（最も内側の）段。試みた段がなければ入口。
-      const last = targets[0] ?? stages[0];
+      const last = inner[0] ?? stages[0];
       this.ports.audit({ action: "block", position: last.position, deviceId: last.deviceId, result: "ok" });
     }
     let returnedToIdle = true;
     for (const stage of stages) {
-      if (!(await this.placeStage(stage, undefined, disconnectFailed.has(stage.position)))) returnedToIdle = false;
+      if (!(await this.placeStage(stage, undefined, disconnectFailed.has(stage.deviceId)))) returnedToIdle = false;
     }
     return { returnedToIdle, blocked };
   }

@@ -1,8 +1,8 @@
-// 責務: RouteController の呼び出し順（外側の段から接続、内側の段から切断）・接続の失敗の再起動と 1 回のやり直し・失敗の位置と理由・切断後の待機への復帰・提供元の混在・秘密の伏せ字・proxy の受理の契約（段数と段の一覧）を、偽の proxy と偽の常駐処理で確かめる。
+// 責務: RouteController の呼び出し順（外側の段から接続、内側の段から切断）・接続の失敗の再起動と 1 回のやり直し・失敗の位置と理由・切断後の待機への復帰・提供元の混在・秘密の伏せ字・proxy の受理の契約（段数と段の一覧）・張り直し（位置 from から出口まで、入口側の保持、張り直し中の遮断）を、偽の proxy と偽の常駐処理で確かめる。
 
 import { describe, expect, it } from "vitest";
 import type { ChainPlan, HopPlan } from "./chain-planner.js";
-import { RouteController, type RouteChainOutcome, type RouteChainRequest, type RoutePorts, type RouteStage, type RouteStageCheck } from "./route-controller.js";
+import { RouteController, rerouteStart, type RouteChainOutcome, type RouteChainRequest, type RoutePorts, type RouteStage, type RouteStageCheck } from "./route-controller.js";
 import type { SlotRequestResult } from "./slot-request.js";
 
 // 偽の端末の番号（11 桁の 16 進）。位置ごとに別の番号にする。
@@ -70,6 +70,8 @@ function fakeRig(options: FakeOptions = {}) {
   // 接続を試みた段を、試みた順に記録する（提供元と接続先の確認に使う）。
   const connectAttempts: RouteStage[] = [];
   const audit: Array<{ action: string; position: number; deviceId: string; result: string }> = [];
+  // 配置の依頼を、端末の番号と配置の種類（idle・at）で記録する。
+  const placed: string[] = [];
   const placeFailures = new Set(options.placeFailOnce ?? []);
   const connectCount: Record<number, number> = {};
   let offStepCount = 0;
@@ -80,6 +82,7 @@ function fakeRig(options: FakeOptions = {}) {
       const mode = placement === undefined ? "idle" : "at";
       const restart = placeOptions.restart ? " restart" : "";
       calls.push(`place ${stage.position} ${mode}${restart}`);
+      placed.push(`${stage.deviceId}:${mode}`);
       const key = `${stage.position}:${mode}`;
       if (placeFailures.has(key)) {
         placeFailures.delete(key);
@@ -129,7 +132,7 @@ function fakeRig(options: FakeOptions = {}) {
       audit.push(entry);
     },
   };
-  return { ports, calls, requests, connectAttempts, audit };
+  return { ports, calls, requests, connectAttempts, audit, placed };
 }
 
 describe("RouteController.establish", () => {
@@ -403,6 +406,156 @@ describe("RouteController.disconnect（確立後の切断）", () => {
     await controller.disconnect();
 
     expect(rig.calls.length).toBe(mark);
+  });
+});
+
+describe("RouteController.reroute（位置 from から出口まで張り直す）", () => {
+  it("入口の選び方の変更（段 2 が変わる）は、段 2 から出口まで接続し直し、段 1 には触れず、張り直し中は遮断（段の一覧つき）を送る", async () => {
+    const rig = fakeRig();
+    const previous = planWithStages(3);
+    const next: ChainPlan = { ...previous, hops: [previous.hops[0], { ...previous.hops[1], locationId: "loc-2b" }] };
+    const from = rerouteStart(previous, next);
+    const result = await new RouteController(rig.ports).reroute(next, from ?? 0, { previous, previouslyConnected: true });
+
+    expect(from).toBe(2);
+    expect(result).toEqual({ ok: true, mtu: 1400 });
+    expect(rig.calls).toEqual([
+      "chain 0 blocked",
+      "disconnect 2", "disconnect 3",
+      "place 2 idle", "place 3 idle",
+      "check 3", "check 2",
+      "place 2 at", "place 3 at",
+      "chain 3 blocked", "connect 3",
+      "chain 3 blocked", "connect 2",
+      "chain 3 open",
+    ]);
+    expect(rig.connectAttempts.map((stage) => `${stage.position}:${stage.locationId ?? "auto"}`)).toEqual(["3:auto", "2:loc-2b"]);
+  });
+
+  it("今の画面での出口の変更（段 3 が変わる）は、入口の段 1・2 の接続と配置に触れず、出口だけを接続し直す", async () => {
+    const rig = fakeRig();
+    const previous = planWithStages(3);
+    const next: ChainPlan = { ...previous, exit: { ...previous.exit, locationId: "exit-new" } };
+    const from = rerouteStart(previous, next);
+    const result = await new RouteController(rig.ports).reroute(next, from ?? 0, { previous, previouslyConnected: true });
+
+    expect(from).toBe(3);
+    expect(result).toEqual({ ok: true, mtu: 1400 });
+    expect(rig.calls).toEqual([
+      "chain 0 blocked",
+      "disconnect 3",
+      "place 3 idle",
+      "check 3",
+      "place 3 at",
+      "chain 3 blocked",
+      "connect 3",
+      "chain 3 open",
+    ]);
+    expect(rig.connectAttempts.map((stage) => `${stage.position}:${stage.locationId ?? "auto"}`)).toEqual(["3:exit-new"]);
+  });
+
+  it("単段の出口の変更は、張り直し中も今と同じく off を送り、遮断は送らない（段数 1 の扱い）", async () => {
+    const rig = fakeRig();
+    const previous = planWithStages(1);
+    const next: ChainPlan = { ...previous, exit: { ...previous.exit, locationId: "exit-new" } };
+    const from = rerouteStart(previous, next);
+    const result = await new RouteController(rig.ports).reroute(next, from ?? 0, { previous, previouslyConnected: true });
+
+    expect(result).toEqual({ ok: true, mtu: 1400 });
+    expect(rig.calls).toEqual([
+      "chain 0 off",
+      "disconnect 1",
+      "place 1 idle",
+      "check 1",
+      "place 1 at",
+      "chain 1 off",
+      "connect 1",
+      "chain 1 open",
+    ]);
+  });
+
+  it("遮断中の今の画面からの接続は、保存された入口の接続先を保ったまま全段を接続し直す（接続中の段はないので切断はしない）", async () => {
+    const rig = fakeRig();
+    const stored = planWithStages(2);
+    const result = await new RouteController(rig.ports).reroute(stored, 1, { previous: stored, previouslyConnected: false });
+
+    expect(result).toEqual({ ok: true, mtu: 1400 });
+    expect(rig.calls).toEqual([
+      "chain 0 blocked",
+      "place 1 idle", "place 2 idle",
+      "check 2", "check 1",
+      "place 1 at", "place 2 at",
+      "chain 2 blocked", "connect 2",
+      "chain 2 blocked", "connect 1",
+      "chain 2 open",
+    ]);
+    expect(rig.connectAttempts.map((stage) => `${stage.position}:${stage.locationId ?? "auto"}`)).toEqual(["2:auto", "1:loc-1"]);
+  });
+
+  it("接続中の新しい経路の要求は、全段を内側から切断して待機に戻してから、最初の接続と同じ手順で接続し直す", async () => {
+    const rig = fakeRig();
+    const previous = planWithStages(2);
+    const next: ChainPlan = { ...previous, hops: [{ ...previous.hops[0], locationId: "loc-1b" }], exit: previous.exit };
+    const result = await new RouteController(rig.ports).reroute(next, 1, { previous, previouslyConnected: true });
+
+    expect(result).toEqual({ ok: true, mtu: 1400 });
+    expect(rig.calls).toEqual([
+      "chain 0 blocked",
+      "disconnect 1", "disconnect 2",
+      "place 1 idle", "place 2 idle",
+      "check 2", "check 1",
+      "place 1 at", "place 2 at",
+      "chain 2 blocked", "connect 2",
+      "chain 2 blocked", "connect 1",
+      "chain 2 open",
+    ]);
+    expect(rig.connectAttempts.map((stage) => `${stage.position}:${stage.locationId ?? "auto"}`)).toEqual(["2:auto", "1:loc-1b"]);
+  });
+
+  it("張り直し中に段 2 の接続が再起動の後も失敗したら、保たれていた段 1 を含めて内側から切断し、遮断を確認して待機に戻す", async () => {
+    const rig = fakeRig({ connectFails: [2] });
+    const previous = planWithStages(3);
+    const next: ChainPlan = { ...previous, hops: [previous.hops[0], { ...previous.hops[1], locationId: "loc-2b" }] };
+    const result = await new RouteController(rig.ports).reroute(next, 2, { previous, previouslyConnected: true });
+
+    expect(result).toEqual({ ok: false, failure: { position: 2, reason: "connect-failed" }, returnedToIdle: true, blocked: true });
+    expect(rig.calls.slice(rig.calls.indexOf("connect 2", rig.calls.indexOf("connect 2") + 1) + 1)).toEqual([
+      "disconnect 1",
+      "disconnect 2",
+      "disconnect 3",
+      "chain 0 blocked",
+      "place 1 idle",
+      "place 2 idle",
+      "place 3 idle",
+    ]);
+    expect(rig.calls).not.toContain("chain 0 off");
+  });
+
+  it("段数が減る張り直し（2 段から 1 段）は、新経路から外れた旧入口を内側から切断して待機に戻し、新しい全段が接続されてから open する", async () => {
+    const rig = fakeRig();
+    const previous = planWithStages(2);
+    // 新しい経路は出口だけの 1 段。旧出口（位置 2・端末の番号 aaaaaaaaaa2）が位置 1 に移り、旧入口（位置 1・端末の番号 aaaaaaaaaa1）は外れる。
+    const next: ChainPlan = { hops: [], exit: { ...previous.exit, position: 1 } };
+    const result = await new RouteController(rig.ports).reroute(next, 1, { previous, previouslyConnected: true });
+
+    expect(result).toEqual({ ok: true, mtu: 1400 });
+    expect(rig.calls).toEqual([
+      "chain 0 blocked",
+      "disconnect 1", "disconnect 2",
+      "place 1 idle", "place 1 idle",
+      "check 1",
+      "place 1 at",
+      "chain 1 blocked", "connect 1",
+      "chain 1 open",
+    ]);
+    // 外れた旧入口（端末 aaaaaaaaaa1）は待機に戻り、新しい出口（端末 aaaaaaaaaa2）は待機のあと位置 1 に配置される。
+    expect(rig.placed).toEqual([`${deviceIds[1]}:idle`, `${deviceIds[0]}:idle`, `${deviceIds[1]}:at`]);
+    expect(rig.connectAttempts.map((stage) => `${stage.position}:${stage.deviceId}`)).toEqual([`1:${deviceIds[1]}`]);
+  });
+
+  it("張り直しで動きが変わらない段（位置の前後で同じ）は、張り直しの始まりにならない", () => {
+    const plan = planWithStages(3);
+    expect(rerouteStart(plan, plan)).toBeUndefined();
   });
 });
 
