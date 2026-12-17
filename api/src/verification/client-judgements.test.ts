@@ -15,6 +15,12 @@ describe("judgeClientEgress", () => {
     expect(judgeClientEgress(undefined, "198.51.100.7").status).toBe("unconfirmed");
     expect(judgeClientEgress("198.51.100.7", undefined).status).toBe("unconfirmed");
   });
+
+  it("出口IPが得られない理由は、項目名（経路の最後の段の VPN の出口 IP）を指す。不一致の説明も経路の出口と言う", () => {
+    expect(judgeClientEgress("198.51.100.7", undefined).reason).toBe("出口IPが得られなかったため、比較できません（「出口の IP（経路の最後の段の VPN）」を参照）。");
+    expect(judgeClientEgress("203.0.113.9", "198.51.100.7").expected).toBe("この端末の出口IPが、経路の出口（198.51.100.7）と一致する");
+    expect(judgeClientEgress("198.51.100.7", "198.51.100.7").observed).toBe("198.51.100.7（経路の出口と一致）");
+  });
 });
 
 describe("judgeDnsRedirect", () => {

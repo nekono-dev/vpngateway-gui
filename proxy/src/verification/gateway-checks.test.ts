@@ -97,6 +97,22 @@ describe("ゲートウェイ内の通信（L2）", () => {
     const outcome = await run("tunnel-egress", createDeps({ fetchEgress }));
     expect(outcome).toMatchObject({ status: "pass", value: "198.51.100.7" });
     expect(fetchEgress).toHaveBeenCalledWith("https://api.ipify.org", { sourceAddress: "10.212.0.1" });
+    // 説明は経路の構成（段数・出口の位置）を示す（段数 1 の出口は位置 1）。
+    expect(outcome.observed).toBe("198.51.100.7（段数 1、出口は位置 1。出口の網 vgw-out 経由）");
+  });
+
+  it("tunnel-egress: 段数 3 の接続中は、出口（位置 3）の網 vgw-l2 のホスト側アドレスを送信元にし、説明と期待に段数・位置を示す", async () => {
+    const fetchEgress = vi.fn(async () => ({ ok: true as const, ip: "198.51.100.7" }));
+    const multi = createDeps({ chainRoute: () => ({ length: 3, traffic: "open", bridgeIface: "vgw-l2", hostSideAddress: "10.213.0.17" }), fetchEgress });
+    const outcome = await run("tunnel-egress", multi);
+    expect(outcome).toMatchObject({ status: "pass", value: "198.51.100.7" });
+    expect(fetchEgress).toHaveBeenCalledWith("https://api.ipify.org", { sourceAddress: "10.213.0.17" });
+    expect(outcome.observed).toBe("198.51.100.7（段数 3、出口は位置 3。出口の網 vgw-l2 経由）");
+    const failing = createDeps({
+      chainRoute: () => ({ length: 3, traffic: "open", bridgeIface: "vgw-l2", hostSideAddress: "10.213.0.17" }),
+      fetchEgress: async () => ({ ok: false, error: "curl: (28) timed out" }),
+    });
+    expect((await run("tunnel-egress", failing)).expected).toBe("段数 3 の経路の出口（位置 3）の網を通って、IP確認サービスから出口IPを取得できる");
   });
 
   it("tunnel-egress: 出口に接続していない（経路なし・遮断）は未確認で、取得は行わない。取得失敗は不合格", async () => {

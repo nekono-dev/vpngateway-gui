@@ -1,7 +1,7 @@
 // 責務: 設定の動作検証のうち、ゲートウェイで実行する項目（L1: 構成の照合、L2: ゲートウェイ内での通信・名前解決）を、
 // 項目IDごとに実行して結果を返す（`POST /net/checks`）。ゲートウェイの設定・状態は変更しない（読み取りと、検証用の
-// 問い合わせ・通信のみ）。項目の一覧・判定は、実装は
-// nft・ip・curl・中継リゾルバへの問い合わせ等の実行環境への依存は、GatewayCheckDependenciesとして注入する（単体テストのため）。
+// 問い合わせ・通信のみ）。出口の項目は、経路の最後の段（位置 = 段数）の出口を確かめ、説明に段数と位置を示す。
+// nft・ip・curl・中継リゾルバへの問い合わせ等の実行環境への依存は、GatewayCheckDependencies として注入する（単体テストのため）。
 
 import { isIpv4InCidr } from "../lib/ipv4-cidr.js";
 import { BYPASS_FWMARK, BYPASS_SET_NAME } from "../network/ruleset.js";
@@ -146,15 +146,16 @@ async function checkExplicitProxyListening(deps: GatewayCheckDependencies): Prom
 async function checkTunnelEgress(deps: GatewayCheckDependencies, echoUrl: string): Promise<CheckOutcome> {
   const route = deps.chainRoute();
   if (route?.traffic !== "open" || route.hostSideAddress === undefined) return unconfirmed(EXIT_NOT_CONNECTED, EXIT_NOT_CONNECTED_HINT);
+  // 出口は経路の最後の段（位置 = 段数）。説明は段数と位置を示す（段数 1 の出口も位置 1）。
   const result = await deps.fetchEgress(echoUrl, { sourceAddress: route.hostSideAddress });
   if (!result.ok) {
     return fail(
-      "出口の網を通って、IP確認サービスから出口IPを取得できる",
+      `段数 ${route.length} の経路の出口（位置 ${route.length}）の網を通って、IP確認サービスから出口IPを取得できる`,
       result.error,
       "出口の接続状態と、IP確認サービスのURL（応答本文がIPv4アドレスのみのサービス）を確認してください。",
     );
   }
-  return pass(`${result.ip}（出口の網 ${route.bridgeIface} 経由）`, result.ip);
+  return pass(`${result.ip}（段数 ${route.length}、出口は位置 ${route.length}。出口の網 ${route.bridgeIface} 経由）`, result.ip);
 }
 
 async function checkRelayResolve(deps: GatewayCheckDependencies, echoUrl: string): Promise<CheckOutcome> {
@@ -295,7 +296,7 @@ async function checkExplicitProxyEgress(deps: GatewayCheckDependencies, request:
     );
   }
   const expectedIp = request.expectedEgressIp;
-  if (expectedIp === undefined) return unconfirmed("出口IPが得られなかったため、比較できません（「出口IP」を参照）。");
+  if (expectedIp === undefined) return unconfirmed("出口IPが得られなかったため、比較できません（「出口の IP（経路の最後の段の VPN）」を参照）。");
   const [socks, http] = await Promise.all([
     deps.fetchEgress(request.echoUrl, { proxy: `socks5h://${lanAddress}:${status.socksPort}` }),
     deps.fetchEgress(request.echoUrl, { proxy: `http://${lanAddress}:${status.httpPort}` }),

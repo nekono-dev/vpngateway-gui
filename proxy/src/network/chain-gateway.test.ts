@@ -1,7 +1,7 @@
 // 責務: ChainGateway（PUT /net/chain）の試験。入力検査・段の状態の照合・段の規則の生成・ホストの経路表・nft の組み立て・直列化・期限は本番のものを通し、
 // 外部コマンド（ip・nft）と段コンテナの応答（UDS の先）だけを偽にする。期待する網の割り振りは設計（段数ごとの網のつなぎ方）から手で書く。
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CHAIN_TIMEOUTS, createChainGateway, exitBridgeNameFor, parseChainApplyRequest, type ChainApplyResult, type ChainRouteSnapshot } from "./chain-gateway.js";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -24,6 +24,7 @@ import type { ExitBridgeInput } from "./ruleset.js";
 import type { NftResult } from "./nft-client.js";
 import { toStageStatus, type StageLink, type StageState } from "../exec/stage-endpoints.js";
 import { isValidStageRules } from "../exec/stage-rules.js";
+import { runGatewayCheck, type GatewayCheckDependencies } from "../verification/gateway-checks.js";
 
 const DEV_A = "0123456789a";
 const DEV_B = "123456789ab";
@@ -2259,5 +2260,49 @@ describe("段の転送の規則（off でも、立っている外側のトンネ
     expect(h.stages[0]!.applied[0]!.nftScript).not.toContain("ip saddr");
     expect(h.stages[1]!.applied[0]!.nftScript).not.toContain('oifname "wg1"');
     expect(h.stages[1]!.applied[0]!.nftScript).not.toContain("ip saddr");
+  });
+});
+
+// 段数 3 の経路（位置 1・2 が中継、位置 3 が出口）。段の間の網は vgw-l1（10.213.0.0/28、ホスト側 .1）と vgw-l2（10.213.0.16/28、ホスト側 .17）。
+const THREE_STAGES: StageSpec[] = [
+  { deviceId: DEV_A, provider: "vendora", eth0: { address: "10.212.0.5", prefixLength: 16 }, eth1: { address: "10.213.0.2", prefixLength: 28 }, tunnel: "wg0", defaultRoute: { via: "10.212.0.1", dev: "eth0" } },
+  { deviceId: DEV_B, provider: "vendorb", eth0: { address: "10.213.0.3", prefixLength: 28 }, eth1: { address: "10.213.0.18", prefixLength: 28 }, tunnel: "wg1", defaultRoute: null },
+  { deviceId: DEV_C, provider: "vendorc", eth0: { address: "10.213.0.19", prefixLength: 28 }, eth1: null, tunnel: "wg2", defaultRoute: null },
+];
+const THREE_BRIDGES = { "vgw-out": "10.212.0.1", "vgw-l1": "10.213.0.1", "vgw-l2": "10.213.0.17" };
+
+// 動作検証の点検（出口の項目）が使う依存のうち、この試験が参照するものだけを持つ。
+function exitCheckDeps(chainRoute: () => ChainRouteSnapshot | undefined, fetchEgress: GatewayCheckDependencies["fetchEgress"]): GatewayCheckDependencies {
+  return { chainRoute, fetchEgress } as unknown as GatewayCheckDependencies;
+}
+
+describe("段数 3 の経路で、出口の点検が接続中と遮断中の結果どおりになる（task 7）", () => {
+  it("接続中は出口（位置 3）の網のホスト側アドレスを送信元に出口IPを取得して合格し、切断後の遮断中・適用失敗後は未確認（取得しない）", async () => {
+    const h = harness(THREE_STAGES, { bridgeAddresses: THREE_BRIDGES });
+    expect((await h.gateway.apply(openRequest(THREE_STAGES))).status).toBe(200);
+    expect(h.gateway.currentRoute()).toEqual({ length: 3, traffic: "open", bridgeIface: "vgw-l2", hostSideAddress: "10.213.0.17" });
+
+    const fetchEgress = vi.fn(async () => ({ ok: true as const, ip: "198.51.100.7" }));
+    const deps = exitCheckDeps(() => h.gateway.currentRoute(), fetchEgress);
+    const connected = await runGatewayCheck({ check: "tunnel-egress", echoUrl: "https://api.ipify.org" }, deps);
+    expect(connected).toMatchObject({ status: "pass", value: "198.51.100.7" });
+    expect(connected.observed).toBe("198.51.100.7（段数 3、出口は位置 3。出口の網 vgw-l2 経由）");
+    expect(fetchEgress).toHaveBeenCalledTimes(1);
+    expect(fetchEgress).toHaveBeenCalledWith("https://api.ipify.org", { sourceAddress: "10.213.0.17" });
+
+    // 切断後の遮断中: 経路は blocked として残るが、出口に接続していないので未確認で、取得は行わない。
+    expect((await h.gateway.apply(blockedRequest(THREE_STAGES))).status).toBe(200);
+    expect(h.gateway.currentRoute()).toEqual({ length: 3, traffic: "blocked", bridgeIface: "vgw-l2", hostSideAddress: "10.213.0.17" });
+    const blocked = await runGatewayCheck({ check: "tunnel-egress", echoUrl: "https://api.ipify.org" }, deps);
+    expect(blocked.status).toBe("unconfirmed");
+    expect(fetchEgress).toHaveBeenCalledTimes(1);
+    const proxyBlocked = await runGatewayCheck({ check: "explicit-proxy-egress", echoUrl: "https://api.ipify.org", expectedEgressIp: "198.51.100.7" }, deps);
+    expect(proxyBlocked.status).toBe("unconfirmed");
+
+    // 適用が失敗すると経路は未確認に戻り、点検も未確認になる（段なしの open は事前条件違反で 409）。
+    expect((await h.gateway.apply({ stages: [], length: 1, traffic: "open" })).status).toBe(409);
+    expect(h.gateway.currentRoute()).toBeUndefined();
+    expect((await runGatewayCheck({ check: "tunnel-egress", echoUrl: "https://api.ipify.org" }, deps)).status).toBe("unconfirmed");
+    expect(fetchEgress).toHaveBeenCalledTimes(1);
   });
 });

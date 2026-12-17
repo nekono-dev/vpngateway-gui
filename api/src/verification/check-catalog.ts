@@ -51,7 +51,7 @@ export const CHECK_DEFINITIONS: readonly CheckDefinition[] = [
   { id: "explicit-proxy-listening", title: "明示的プロキシの待受", group: "config", notApplicableReason: explicitProxy },
   {
     id: "tunnel-egress",
-    title: "VPN トンネルの出口 IP",
+    title: "出口の IP（経路の最後の段の VPN）",
     group: "gateway",
     notApplicableReason: (settings) =>
       settings.transparentGatewayEnabled || settings.explicitProxyEnabled ? undefined : "透過ゲートウェイ・明示的プロキシが無効のため",
