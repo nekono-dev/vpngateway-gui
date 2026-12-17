@@ -1,6 +1,7 @@
 // 責務: 本番の DeviceService を組み立てる。段コンテナの依頼の口、ログイン・状態・ログアウト（session-service）、経路の使用中の判定（保存された経路）、段コンテナ操作の順番待ち（経路と共通の routeQueue）を繋ぐ。
 
 import { join } from "node:path";
+import { fetchHopCandidates } from "../locations/location-catalog.js";
 import { findProvider, getProviders } from "../providers/provider-registry.js";
 import { stateDir } from "../providers/provider-state-paths.js";
 import { sessionLogin, sessionLogout, sessionStatus } from "../session/session-service.js";
@@ -34,5 +35,6 @@ function buildProductionDeviceService(): DeviceService {
     session: { status: sessionStatus, login: sessionLogin, logout: sessionLogout },
     usedDeviceIds,
     exclusive: (task) => routeQueue.run(task),
+    fetchCandidates: fetchHopCandidates,
   });
 }

@@ -19,7 +19,7 @@ vi.mock("./gateway-tls-options.js", () => ({
 }));
 
 const { ProxyUnavailableError, ProxyTimeoutError, GatewayProtectionMismatchError } = await import("../errors.js");
-const { executeVendorCommand, applyStageRules, notifySettings, fetchProxyStatus, checkRunnerHealth, requestConnectionCheck } =
+const { executeVendorCommand, applyStageRules, notifySettings, fetchProxyStatus, checkRunnerHealth, requestConnectionCheck, readStageCacheFile } =
   await import("./proxy-client.js");
 
 function jsonResponse(body: unknown, statusCode = 200) {
@@ -277,5 +277,22 @@ describe("requestConnectionCheck", () => {
     expect(await requestConnectionCheck()).toBe(false);
     requestMock.mockResolvedValue(jsonResponse({ checked: false }));
     expect(await requestConnectionCheck()).toBe(false);
+  });
+});
+
+describe("readStageCacheFile（段コンテナの一覧キャッシュ）", () => {
+  it("段の番号の stage/cache-file へ宣言されたパスを送り、中身を文字列で返す", async () => {
+    requestMock.mockResolvedValue({ statusCode: 200, body: { text: async () => "{\"Servers\":[]}" } });
+    expect(await readStageCacheFile("provider-a", "slot-2", "VPN/serverlist.json")).toBe("{\"Servers\":[]}");
+    expect(requestMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      path: "/runners/provider-a/slot-2/stage/cache-file",
+      method: "POST",
+      body: JSON.stringify({ path: "VPN/serverlist.json" }),
+    }));
+  });
+
+  it("プロキシが 404（置き場の宣言なし・読めない）を返したら例外にする", async () => {
+    requestMock.mockResolvedValue({ statusCode: 404, body: { text: async () => "{\"error\":\"not_found\"}" } });
+    await expect(readStageCacheFile("provider-a", "slot-2", "VPN/serverlist.json")).rejects.toThrow(/404/);
   });
 });

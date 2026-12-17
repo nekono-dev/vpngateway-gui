@@ -44,6 +44,7 @@ function devicesWithRealSession(): InstanceType<typeof DeviceService> {
     session: { status: sessionStatus, login: sessionLogin, logout: sessionLogout },
     usedDeviceIds: () => new Set(),
     exclusive: async (task) => task(),
+    fetchCandidates: async () => [],
   });
 }
 

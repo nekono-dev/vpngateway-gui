@@ -398,6 +398,29 @@ export async function requestStageTunnel(providerId: string, runnerSlot: string)
 }
 
 /**
+ * 目的: 段コンテナの宣言された一覧キャッシュ（置き場の下のファイル）を、段ランナーの POST /stage/cache-file で読む。
+ * 入力: providerId（提供元）、runnerSlot（段の番号。英小文字・数字・ハイフンのみ）、path（置き場の下の相対パス）。
+ * 出力: ファイルの中身（文字列）。
+ * 失敗時の方針: 404（置き場の宣言なし・読めない）や想定外の状態コードは例外にする。段の番号の形の不正も例外。
+ */
+export async function readStageCacheFile(providerId: string, runnerSlot: string, path: string): Promise<string> {
+  if (!/^[a-z0-9-]+$/.test(runnerSlot)) throw new Error("runner slot の形式が不正です");
+  const response = await requestGateway({
+    path: `/runners/${providerId}/${runnerSlot}/stage/cache-file`,
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ path }),
+    bodyTimeout: 10_000,
+    headersTimeout: 10_000,
+  });
+  if (response.statusCode !== 200) {
+    await response.body.text().catch(() => undefined);
+    throw new Error(`unexpected status from proxy: ${response.statusCode}`);
+  }
+  return response.body.text();
+}
+
+/**
  * 目的: ネットワークコンテナへ、接続状態の即時再確認（トンネル検出→ゲートウェイルールの再構成）を依頼する
  *      （`/net/connection-checks`）。接続・切断・ログアウトの実行後と、ベンダー切替後に呼ぶ。
  * 入力: なし。

@@ -28,6 +28,7 @@ function serviceWith(place: (input: unknown) => Promise<unknown>, providerIds: s
     session: {} as never,
     usedDeviceIds: () => new Set<string>(),
     exclusive: async (task) => task(),
+    fetchCandidates: async () => [],
   });
 }
 
@@ -145,7 +146,7 @@ describe("出口の待機の準備", () => {
         await writeFile(join(responses, `${request.requestId}.json`), JSON.stringify({ requestId: request.requestId, ok: true }));
       },
     });
-    const service = new DeviceService({ registry: new DeviceRegistry(join(directory, "devices.json")), slot, providerIds: () => ["provider-a"], findProvider: () => undefined, session: {} as never, usedDeviceIds: () => new Set<string>(), exclusive: async (task) => task() });
+    const service = new DeviceService({ registry: new DeviceRegistry(join(directory, "devices.json")), slot, providerIds: () => ["provider-a"], findProvider: () => undefined, session: {} as never, usedDeviceIds: () => new Set<string>(), exclusive: async (task) => task(), fetchCandidates: async () => [] });
 
     expect(await service.prepareExits()).toEqual([{ provider: "provider-a", status: "ready" }]);
     const [file] = await readdir(requests);

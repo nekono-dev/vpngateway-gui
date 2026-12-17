@@ -1,4 +1,4 @@
-// 責務: 段のデバイスの番号と MAC を指定（出口と提供元、段の名前と提供元）から決めて登録し、待機の依頼で準備する。入口のデバイスの一覧、ログイン操作（待機で配置し直してから実行）、ログアウトしてからの削除を行い、使用中と出口の削除は拒否する。準備できないときはホスト準備の案内を返す。
+// 責務: 段のデバイスの番号と MAC を指定（出口と提供元、段の名前と提供元）から決めて登録し、待機の依頼で準備する。入口のデバイスの一覧、ログイン操作（待機で配置し直してから実行）、ログアウトしてからの削除を行い、使用中と出口の削除は拒否する。段ごとの接続先の候補は、その段のデバイスで取る。準備できないときはホスト準備の案内を返す。
 
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -6,6 +6,8 @@ import type { SessionInfo } from "../capabilities/capability-evaluator.js";
 import type { SessionLoginBody, SessionResponse } from "../schemas/session.js";
 import type { Provider } from "../providers/provider-registry.js";
 import { DeviceRegistry, type DeviceRecord } from "./device-registry.js";
+import type { LocationCandidate } from "./hop-selector.js";
+import { err, ok, type Result } from "./result.js";
 import { SlotRequest, type SlotRequestResult } from "./slot-request.js";
 
 // デバイスの指定。出口は提供元だけで決まり、入口は段の名前（hopId）と提供元で決まる。
@@ -59,6 +61,20 @@ export interface DeviceServiceOptions {
   usedDeviceIds: () => Set<string>;
   // 段コンテナの操作を 1 本ずつ実行する口（本番は経路と共通の順番待ち）。
   exclusive: <T>(task: () => Promise<T>) => Promise<T>;
+  // 段のデバイス（deviceId）で、提供元の接続先候補と値を取る。失敗は例外（本番は location-catalog の fetchHopCandidates）。
+  fetchCandidates: (provider: Provider, deviceId: string) => Promise<LocationCandidate[]>;
+}
+
+// 段ごとの候補の指定。hops は入口から出口の順で、提供元 "exit" は出口の提供元を指す（計画器の指定と同じ）。
+export interface HopCandidatesInput {
+  exitProvider: string;
+  hops: ReadonlyArray<{ provider: string; hopId: string }>;
+}
+
+// 候補の取得の失敗。position は入口が 1 の段の位置（計画器の hopIndex + 1）。device は未登録、fetch は取得の失敗。
+export interface HopCandidatesFailure {
+  position: number;
+  reason: "device" | "fetch";
 }
 
 const hostGuidance = "段コンテナを準備できません。ホスト準備（常駐処理と Docker の設定）を済ませてから、もう一度お試しください。";
@@ -130,6 +146,30 @@ export class DeviceService {
   /** 出口を含む、登録済みの全デバイスを返す。 */
   async listDevices(): Promise<DeviceRecord[]> {
     return this.options.registry.list();
+  }
+
+  /**
+   * 段ごとの接続先の候補を、各段のデバイスで取る（入口から順）。他の段や出口のログインには依存しない。
+   * 未登録の段は device、取得に失敗した段は fetch として、その位置で止める（後ろの段は取らない）。
+   * 副作用: 段のデバイスで一覧コマンドを実行する（待機の位置で呼ぶ前提。ここでは配置し直さない）。
+   */
+  async hopCandidates(input: HopCandidatesInput): Promise<Result<LocationCandidate[][], HopCandidatesFailure>> {
+    return this.options.exclusive<Result<LocationCandidate[][], HopCandidatesFailure>>(async () => {
+      const candidates: LocationCandidate[][] = [];
+      for (const [index, hop] of input.hops.entries()) {
+        const position = index + 1;
+        const providerId = hop.provider === "exit" ? input.exitProvider : hop.provider;
+        const provider = this.options.findProvider(providerId);
+        const deviceId = deviceIdFor({ provider: providerId, role: "hop", hopId: hop.hopId });
+        if (provider === undefined || (await this.options.registry.get(deviceId)) === undefined) return err({ position, reason: "device" });
+        try {
+          candidates.push(await this.options.fetchCandidates(provider, deviceId));
+        } catch {
+          return err({ position, reason: "fetch" });
+        }
+      }
+      return ok(candidates);
+    });
   }
 
   /** デバイスのログイン状態を、そのデバイスで確かめる。 */

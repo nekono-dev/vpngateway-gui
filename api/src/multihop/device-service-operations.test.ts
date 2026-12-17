@@ -71,6 +71,7 @@ function harness(directory: string, options: { placeResult?: unknown; removeResu
     session: session as unknown as SessionPort,
     usedDeviceIds: () => inUse,
     exclusive: exclusive as never,
+    fetchCandidates: async () => [],
   });
   return { service, log, place, remove, session, exclusive, registry, inUse };
 }

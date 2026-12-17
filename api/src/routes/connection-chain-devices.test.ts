@@ -38,6 +38,7 @@ function serviceWith(options: { placed?: boolean; inUse?: string[]; logoutFails?
     session,
     usedDeviceIds: () => new Set(options.inUse ?? []),
     exclusive: async (task) => task(),
+    fetchCandidates: async () => [],
   });
 }
 
