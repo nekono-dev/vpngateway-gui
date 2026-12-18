@@ -125,6 +125,22 @@ describe("ChainService の接続（POST）", () => {
   });
 });
 
+describe("ChainService の接続（計画の後の提供元の切替）", () => {
+  it("計画を作っている間に提供元が切り替わったら、古い提供元の計画で接続せず 409 で拒否する", async () => {
+    let active = PROVIDER;
+    const establishRoute = vi.fn();
+    const exit = fakeExit({ providerId: () => active, establishRoute: establishRoute as unknown as ExitOperations["establishRoute"] });
+    // 計画の中で、選択中の提供元が切り替わる（順番待ちの前に起きうる）。
+    const plan = async () => {
+      active = "other";
+      return { ok: true as const, value: { hops: [], exit: { position: 2, provider: PROVIDER, hopId: "exit", deviceId: EXIT_DEVICE, selection: "manual" as const, locationId: "jp-tokyo", onFailure: "blockAll" as const } } };
+    };
+    const error = await captureError(new ChainService(exit, { plan }).connect(hopSpec));
+    expect(error).toMatchObject({ statusCode: 409 });
+    expect(establishRoute).not.toHaveBeenCalled();
+  });
+});
+
 describe("ChainService の切断（DELETE）", () => {
   it("経路が切断なら、出口の操作は行わず切断を返す", async () => {
     const exit = fakeExit();

@@ -61,6 +61,8 @@ export interface DeviceServiceOptions {
   usedDeviceIds: () => Set<string>;
   // 段コンテナの操作を 1 本ずつ実行する口（本番は経路と共通の順番待ち）。
   exclusive: <T>(task: () => Promise<T>) => Promise<T>;
+  // 接続中・遮断中の多段の経路が使っている段の番号。出口の準備は、これらを待機へ置き直さない（置き直すと接続が切れて作り直されるため）。省略時は無し。
+  keptDeviceIds?: () => Set<string>;
   // 段のデバイス（deviceId）で、提供元の接続先候補と値を取る。失敗は例外（本番は location-catalog の fetchHopCandidates）。
   fetchCandidates: (provider: Provider, deviceId: string) => Promise<LocationCandidate[]>;
 }
@@ -105,6 +107,8 @@ export class DeviceService {
   /** 提供元の出口を登録し、待機（配置の指定なし）の依頼を出す。 */
   async prepareExit(provider: string): Promise<PrepareResult> {
     const device = await this.ensureDevice({ provider, role: "exit" });
+    // 多段の経路が接続中・遮断中で使っている出口は、置き直さない（起動時の準備が接続中の経路を切らないため）。
+    if (this.options.keptDeviceIds?.().has(device.deviceId)) return { provider, status: "ready" };
     let result: SlotRequestResult;
     try {
       result = await this.options.slot.place({

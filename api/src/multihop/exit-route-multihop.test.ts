@@ -20,7 +20,7 @@ vi.mock("../proxy-client/proxy-client.js", () => ({
 }));
 
 const { ExitRoute } = await import("./exit-route.js");
-const { loadRoute, routeFile, saveRoute } = await import("./route-store.js");
+const { loadRoute, routeFile, saveRoute, singleExitRoute } = await import("./route-store.js");
 const { getActiveProvider } = await import("../providers/active-provider-store.js");
 const { deviceIdFor, macFor } = await import("./device-service.js");
 const { ChainObservation } = await import("./connection-monitor.js");
@@ -99,7 +99,7 @@ beforeEach(() => {
 });
 
 describe("多段の経路の確立（出口を含む全段を外側から順に）", () => {
-  it("確立は、出口から入口へ順に接続し、通信を開き、多段の経路を接続中として保存する", async () => {
+  it("確立は、入口（外側の位置 1）から出口へ位置の昇順に接続し、通信を開き、多段の経路を接続中として保存する", async () => {
     const result = await makeRoute().establishRoute({ plan: plan3(), spec: spec3 });
     expect(result.ok).toBe(true);
     // 設計の順（段の位置の昇順、外側の 1 から出口の n へ）で接続する。
@@ -113,10 +113,22 @@ describe("多段の経路の確立（出口を含む全段を外側から順に�
     execMock.mockImplementation((input: { resolvedArgv: string[] }, _provider: string, slotId?: string) =>
       input.resolvedArgv[0] === "connect" && slotId === hop2 ? Promise.resolve({ exitCode: 1, stdout: "", stderr: "failed" }) : fakeCli(input));
     const result = await makeRoute().establishRoute({ plan: plan3(), spec: spec3 });
-    // 出口の応答は、固定の理由と段の位置（確立の結果の写し）。接続は中段（位置 2）で止まり、中段より内側（位置 1）は試みない。
+    // 出口の応答は、固定の理由と段の位置（確立の結果の写し）。接続は中段（位置 2）で止まり、中段より外側（位置 1）は試みない。
     expect(result).toMatchObject({ ok: false, reason: "connect-failed", position: 2 });
     expect(connectSlots()).not.toContain(exitId);
-    expect(loadRoute().route).toEqual({ version: 1, intent: "disconnected" });
+    // 多段の要求の失敗は、後始末の遮断を確認できたかに関わらず、遮断の意図で多段の計画を保つ（確立の途中も遮断から始めるため）。
+    expect(loadRoute().route).toMatchObject({ intent: "blocked", multiHop: true, plan: { exit: { deviceId: exitId } } });
+  });
+
+  it("単段の接続中から多段の要求に切り替え、後始末の遮断を確認できないまま失敗したら、意図は遮断（多段の計画を保つ）にし、遮断を送り直す", async () => {
+    saveRoute(singleExitRoute("connected", { provider: PROVIDER, deviceId: exitId, locationId: "jp-tokyo", name: "TOKYO" }));
+    // 最初の 2 回（確立の最初の遮断と、後始末の遮断）は失敗させる。それ以降（保存の意図に従う送り直し）は成功する。
+    chainMock.mockResolvedValueOnce({ ok: false, blocked: false });
+    chainMock.mockResolvedValueOnce({ ok: false, blocked: false });
+    const result = await makeRoute().establishRoute({ plan: plan3(), spec: spec3 });
+    expect(result).toMatchObject({ ok: false, reason: "chain-apply-failed" });
+    expect(loadRoute().route).toMatchObject({ intent: "blocked", multiHop: true, stageCount: 3, plan: { exit: { deviceId: exitId } } });
+    expect(chainMock.mock.calls.at(-1)?.[0]).toMatchObject({ stages: [], traffic: "blocked" });
   });
 });
 

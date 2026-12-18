@@ -17,6 +17,13 @@ function usedDeviceIds(): Set<string> {
   return new Set([...route.plan.hops, route.plan.exit].map((stage) => stage.deviceId));
 }
 
+/** 接続中・遮断中の多段の経路が使っている段の番号（段数 1 の経路は含まない）。起動時の出口の準備は、これを待機へ置き直さない。 */
+export function multiHopDeviceIds(): Set<string> {
+  const { route } = loadRoute();
+  if (route.multiHop !== true || route.intent === "disconnected" || route.plan === undefined) return new Set();
+  return new Set([...route.plan.hops, route.plan.exit].map((stage) => stage.deviceId));
+}
+
 // 本番の DeviceService は 1 つだけ作る。起動時の出口の準備と HTTP API が、同じ登録（devices.json の内容）を共有するため。別々に持つと、後から書いた側が先の登録を消す。
 let shared: DeviceService | undefined;
 
@@ -36,5 +43,6 @@ function buildProductionDeviceService(): DeviceService {
     usedDeviceIds,
     exclusive: (task) => routeQueue.run(task),
     fetchCandidates: fetchHopCandidates,
+    keptDeviceIds: multiHopDeviceIds,
   });
 }

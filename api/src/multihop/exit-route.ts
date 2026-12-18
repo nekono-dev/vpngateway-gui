@@ -360,7 +360,7 @@ export class ExitRoute {
     const hasPrevious = prev.plan !== undefined && prev.intent !== "disconnected";
     const result = hasPrevious
       ? await new RouteController(ports).reroute(input.plan, 1, { previous: prev.plan as ChainPlan, previouslyConnected: prev.intent === "connected", multiHop: { previous: prev.multiHop === true, next: true } })
-      : await new RouteController(ports).establish(input.plan);
+      : await new RouteController(ports).establish(input.plan, true);
     return this.finish(result, ports, { plan: input.plan, spec: input.spec, multiHop: true, provider, body: { connect: true }, prev });
   }
 
@@ -403,8 +403,9 @@ export class ExitRoute {
       }
       return { ok: true, status: ports.exitStatus ?? ports.status ?? { status: "connected" } };
     }
-    // 多段の経路が保存されていた、または以前が遮断なら、遮断を保つ（多段の保存は単段の記録で上書きしない）。
-    if (result.blocked || wasBlocked || prevMulti) {
+    // 新しい要求が多段なら、失敗しても多段の計画を保ち、遮断の意図にする（単段の意図の切断で上書きすると、後の送り直しが off になるため）。
+    // 以前が遮断、または多段の経路が保存されていた場合も遮断を保つ（多段の保存は単段の記録で上書きしない）。
+    if (outcome.multiHop || result.blocked || wasBlocked || prevMulti) {
       if (outcome.multiHop && outcome.spec !== undefined) {
         saveRoute(multiRecord("blocked", outcome.plan, outcome.spec, ports.exitStatus));
       } else if (prevMulti) {
@@ -419,6 +420,23 @@ export class ExitRoute {
     await this.settle();
     const error = ports.failed ? ports.error : toError(result.failure.reason);
     return { ok: false, reason: result.failure.reason, position: result.failure.position, error };
+  }
+
+  /**
+   * 出口のログアウトの前に、同じ提供元の多段の経路（接続中・遮断中）を遮断にして全段を待機に戻す（要件 4.4）。計画は残す（切断の意図にしない）。
+   * 単段の経路と、別の提供元の経路には何もしない（従来どおり、ログアウトの後に接続の保存を消す）。失敗は例外で投げる（ログアウトは行わない）。
+   */
+  async blockForLogout(): Promise<void> {
+    const provider = this.deps.activeProvider();
+    const { route: prev } = loadRoute();
+    if (!hasMultiRoute(prev) || prev.plan?.exit.provider !== provider.id) return;
+    const ports = new ExitPorts(this.deps, false);
+    const teardown = await new RouteController(ports).disconnect(disconnectStages(provider), "blocked");
+    const done = !ports.failed && !ports.chainFailed && teardown.returnedToIdle && teardown.blocked;
+    saveRoute({ ...prev, intent: "blocked" });
+    await this.settle();
+    // CLI の出力（秘密を含みうる）は外へ出さず、固定の理由と 502 にする。
+    if (!done) throw new ChainRequestError(502, "disconnect-failed", "経路を切断できませんでした");
   }
 
   /**

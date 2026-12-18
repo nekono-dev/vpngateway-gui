@@ -180,7 +180,8 @@ export function buildApp(options: { webHttpsEnabled?: boolean; logger?: FastifyS
   app.register(registerConnectionConfigRoute);
   app.register(registerConnectionLogRoute);
   app.register(registerConnectionGatewayRoute);
-  app.register(registerSessionRoute);
+  // 出口のログアウトは、経路の操作と同じ順番待ちの中で行う（多段の経路を遮断にしてから、ログアウトする）。
+  app.register(registerSessionRoute, { chain: createProductionChainService() });
   app.register(registerProvidersRoute, { disconnectRoute: (provider) => connectionService.disconnectOf(provider) });
   app.register(registerOperatorRoute, { secureSessionCookies });
   app.register(registerOperatorSessionRoute, { secureSessionCookies });

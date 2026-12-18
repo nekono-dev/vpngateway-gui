@@ -91,6 +91,7 @@ describe("connection chain route", () => {
       status: async () => ({ status: "disconnected" as const }),
       connect: async () => { throw new Error("unused"); },
       disconnect: async () => ({ status: "disconnected" as const }),
+      blockForLogout: async () => undefined,
       establish: async () => ({ ok: false as const, reason: "relogin-required" as const, position: 1, error: new Error("raw") }),
       establishRoute: async () => { throw new Error("unused"); },
       reroute: async () => { throw new Error("unused"); },

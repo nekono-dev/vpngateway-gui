@@ -198,17 +198,17 @@ export class RouteController {
     };
   }
 
-  // 確立と張り直しの共通の手順。位置 from から出口までの段を、外側（出口）から接続する。from より入口側の段は、接続済みとして扱う。
+  // 確立と張り直しの共通の手順。位置 from から出口までの段を、位置の昇順（外側の 1 から出口の n へ）に接続する。from より入口側の段は、接続済みとして扱う。
   // previousRedo は旧経路の位置 from 以降の段。previouslyConnected が真なら、それを内側から切断して待機に戻してから、新経路の段を置く。
   private async run(plan: ChainPlan, from: number, mode: { during: "off" | "blocked"; previouslyConnected: boolean; previousRedo: RouteStage[]; restart: string[] }): Promise<RouteResult> {
-    // 入口から出口の順。外側（出口）から順に確かめ・接続するための逆順を別に持つ。
+    // 入口から出口の順（位置の昇順）。
     const stages = [...plan.hops, plan.exit].map(toStage);
     const length = stages.length;
     const all = identify(stages);
     const kept = stages.slice(0, from - 1);
     const redo = stages.slice(from - 1);
     // 確認と接続は、位置の昇順（外側の 1 から出口の n へ）。段の既定の経路は位置 p が p−1 のトンネルへ向くため、外側から順に立てる。
-    const outerFirst = [...redo];
+    const ascending = [...redo];
     const { during } = mode;
     // 新経路から外れた旧い段（同じ端末が新経路にある場合は含めない）。待機に戻す対象。
     const nextDevices = new Set(stages.map((stage) => stage.deviceId));
@@ -234,7 +234,7 @@ export class RouteController {
     const reset = await this.applyRoute({ stages: [], length: 1, traffic: during });
     if (!reset.ok) return fail(stages[from - 1].position, "chain-apply-failed", reset.blocked);
 
-    // 1. 今つながっている旧い段（位置 from 以降）は、内側（入口側）から切断する。切断に失敗した段は、待機に置くときに再起動する。
+    // 1. 今つながっている旧い段（位置 from 以降）は、内側（出口側、位置の大きい順）から切断する。切断に失敗した段は、待機に置くときに再起動する。
     const restart = new Set<string>(mode.restart);
     if (mode.previouslyConnected) {
       // 切断は内側（位置の大きい側、出口から）から行う。
@@ -252,8 +252,8 @@ export class RouteController {
       if (!(await this.placeStage(stage, undefined, restart.has(stage.deviceId)))) return fail(Math.max(stage.position, from), "placement-failed", false);
     }
 
-    // 3. 外側から、ログインとプランを確かめる。
-    for (const stage of outerFirst) {
+    // 3. 位置の昇順（外側の 1 から出口へ）に、ログインとプランを確かめる。
+    for (const stage of ascending) {
       const check = await this.checkStage(stage);
       if (check.login === "notLoggedIn") return fail(stage.position, "relogin-required", false);
       if (check.login === "unknown") return fail(stage.position, "login-unknown", false);
@@ -265,8 +265,8 @@ export class RouteController {
       if (!(await this.placeStage(stage, { position: stage.position, length }))) return fail(stage.position, "placement-failed", false);
     }
 
-    // 5. 外側から順に、全段の一覧を段数つきで送って（通信は during のまま）から接続する。
-    for (const stage of outerFirst) {
+    // 5. 位置の昇順（外側から出口へ）に、全段の一覧を段数つきで送って（通信は during のまま）から接続する。
+    for (const stage of ascending) {
       const outcome = await this.applyRoute({ stages: all, length, traffic: during });
       if (!outcome.ok) return fail(stage.position, "chain-apply-failed", outcome.blocked);
       const connectOutcome = await this.connectWithRetry(stage, { position: stage.position, length }, all, during);
@@ -304,7 +304,7 @@ export class RouteController {
     return this.teardown(target, target, finalTraffic);
   }
 
-  // 後始末: つながっている段（targets）を内側（入口側）から切断し、proxy を段なしに戻して通信を finalTraffic にし、全段（stages）を待機に戻す。切断に失敗した段は再起動して待機に戻す。
+  // 後始末: つながっている段（targets）を内側（出口側、位置の大きい順）から切断し、proxy を段なしに戻して通信を finalTraffic にし、全段（stages）を待機に戻す。切断に失敗した段は再起動して待機に戻す。
   // 遮断を確認できたかは、段なしの適用の結果で決める。遮断の記録は、切断の対象のうち最も内側の段の位置。
   // restart は、切断を検知した段の端末の番号（切断に失敗した段と同じく、待機に置くときに再起動する）。
   private async teardown(stages: RouteStage[], targets: RouteStage[], finalTraffic: "off" | "blocked", restart: string[] = []): Promise<RouteTeardownResult> {

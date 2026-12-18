@@ -1,4 +1,4 @@
-// 責務: VPNクライアントのセッション（ログイン状態の取得・ログイン・ログアウト）のHTTP API。`GET/POST/DELETE /v1/session` に対応する。対象の段（選択中の提供元の出口デバイス）と処理は経路の session-service に委ねる。
+// 責務: VPNクライアントのセッション（ログイン状態の取得・ログイン・ログアウト）のHTTP API。`GET/POST/DELETE /v1/session` に対応する。対象の段（選択中の提供元の出口デバイス）と処理は経路の session-service に委ねる。出口のログアウトは、経路の順番待ちの中で、多段の経路を遮断にしてから行う（chain）。
 // ログイン方式はプロファイルの`loginMethod`で切り替える:
 // - deviceUrl: ブラウザでの認証完了を待つ長時間処理のため、ログインURLが出力された時点で応答を返し、
 //   認証待ちのCLIプロセスはプロキシコンテナ側でバックグラウンド実行を継続させる
@@ -31,7 +31,12 @@ export function sessionStateOf(provider: Provider, info: SessionInfo): SessionSt
   };
 }
 
-export const registerSessionRoute: FastifyPluginAsyncTypebox = async (fastify) => {
+/** セッションの経路の口。出口のログアウトを、経路の操作と直列に行う（多段の経路を先に遮断する）。実体は経路サービス。 */
+export interface SessionRouteOptions {
+  chain: { exitLogout<T>(logout: () => Promise<T>): Promise<T> };
+}
+
+export const registerSessionRoute: FastifyPluginAsyncTypebox<SessionRouteOptions> = async (fastify, options) => {
   fastify.get(
     "/v1/session",
     { schema: { response: { 200: SessionStateSchema } } },
@@ -81,7 +86,8 @@ export const registerSessionRoute: FastifyPluginAsyncTypebox = async (fastify) =
     },
     async () => {
       assertNotSwitching();
-      return sessionLogout(exitTarget(getActiveProvider()));
+      const provider = getActiveProvider();
+      return options.chain.exitLogout(() => sessionLogout(exitTarget(provider)));
     },
   );
 };

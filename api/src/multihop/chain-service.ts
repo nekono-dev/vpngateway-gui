@@ -53,6 +53,8 @@ export interface ExitOperations {
   /** 接続中の経路を、位置 from から出口まで張り直す（入口 1 段の変更）。 */
   reroute(input: { plan: ChainPlan; spec: ChainSpec; from: number }): Promise<ExitEstablishResult>;
   disconnect(provider?: Provider): Promise<ConnectionStatus>;
+  /** 出口のログアウトの前に、多段の経路を遮断にして全段を待機に戻す（単段と別の提供元の経路には何もしない）。失敗は例外。 */
+  blockForLogout(): Promise<void>;
   /** 起動時の引き継ぎ（保存の経路に従って、接続のまま・張り直し・遮断の継続のいずれかにする）。 */
   resume(): Promise<void>;
 }
@@ -162,9 +164,17 @@ export class ChainService {
       if (!result.ok) throw routeError(result);
       return this.status();
     }
+    // 計画の時点の提供元。計画は順番待ちの外で作るため、順番待ちに入るまでに提供元が切り替わりうる。
+    const planProvider = this.exit.providerId();
     const planned = await this.plan(spec, []);
     if (!planned.ok) throw planError(planned.error);
-    const result = await this.queue.run(() => this.exit.establishRoute({ plan: planned.value, spec }));
+    const result = await this.queue.run(() => {
+      // 古い提供元の計画で接続しないよう、順番待ちの中で提供元を確かめ直す。
+      if (this.exit.providerId() !== planProvider) {
+        throw new ChainRequestError(409, "provider-changed", "提供元が切り替わったため、接続できません。もう一度お試しください");
+      }
+      return this.exit.establishRoute({ plan: planned.value, spec });
+    });
     if (!result.ok) throw routeError(result);
     return this.status();
   }
@@ -205,6 +215,17 @@ export class ChainService {
   /** 出口の切断（経路全体の切断）を、順番待ちの後に行う。 */
   exitDisconnect(): Promise<ConnectionStatus> {
     return this.queue.run(() => this.exit.disconnect());
+  }
+
+  /**
+   * 出口のログアウトを、順番待ちの中で行う。多段の経路が保存されていれば、先に遮断にして全段を待機に戻す（保存の計画は残す）。
+   * その後にログアウト（CLI）を行う。ログアウトで切断と見なされて通信が開いたままになることを防ぐ。
+   */
+  exitLogout<T>(logout: () => Promise<T>): Promise<T> {
+    return this.queue.run(async () => {
+      await this.exit.blockForLogout();
+      return logout();
+    });
   }
 
   /**

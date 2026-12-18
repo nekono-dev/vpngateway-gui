@@ -39,6 +39,7 @@ const { loadRoute, routeFile } = await import("./route-store.js");
 const { routeQueue } = await import("./operation-queue.js");
 const { getActiveProvider, saveActiveProviderId } = await import("../providers/active-provider-store.js");
 const { findProvider } = await import("../providers/provider-registry.js");
+const { multiHopDeviceIds } = await import("./device-wiring.js");
 
 const EXIT = "adguardvpn";
 const HOP = "protonvpn";
@@ -87,10 +88,11 @@ function fakeCli(input: { resolvedArgv: string[] }, providerId: string, slot?: s
 }
 
 // 偽の常駐処理への配置。再起動を伴う配置は、その段の接続を失わせる（コンテナが作り直される）。
+// 待機への配置（配置の指定なし）も、段コンテナを作り直して接続を失わせる（待機の網へ戻すため）。
 const fakeSlot = {
-  place: async (input: { deviceId: string; restart?: boolean }) => {
+  place: async (input: { deviceId: string; restart?: boolean; placement?: unknown }) => {
     world.placed.add(input.deviceId);
-    if (input.restart === true) world.connected.delete(input.deviceId);
+    if (input.restart === true || input.placement === undefined) world.connected.delete(input.deviceId);
     return { status: "done" as const };
   },
   remove: async () => ({ status: "done" as const }),
@@ -162,6 +164,7 @@ function startApi() {
     },
     exclusive: (task) => routeQueue.run(task),
     fetchCandidates: candidatesFor,
+    keptDeviceIds: multiHopDeviceIds,
   });
   const observation = new ChainObservation();
   const exit = new ExitRoute({
@@ -299,6 +302,47 @@ describe("多段の経路の引き継ぎ（API の再起動、要件 9）", () =
     expect(proxy.requests.every((request) => request.traffic === "blocked" && request.stages.length === 0)).toBe(true);
     expect(loadRoute().route.intent).toBe("blocked");
     expect(toChainStatus(loadRoute().route, second.observation, false)).toMatchObject({ state: "disconnected", traffic: "blocked" });
+  });
+});
+
+describe("出口のログアウトと起動時の準備（要件 4.4・9.2）", () => {
+  it("接続中の多段の出口をログアウトしても、保存の計画を消さず、遮断にして全段を待機に戻す。監視も遮断を送り続ける", async () => {
+    const api = startApi();
+    await prepareAndLogin(api, hopsAdguard);
+    await api.chain.connect(adguardSpec);
+    proxy.requests.length = 0;
+
+    const { sessionLogout, exitTarget } = await import("../session/session-service.js");
+    await api.chain.exitLogout(() => sessionLogout(exitTarget(getActiveProvider())));
+
+    expect(loadRoute().route).toMatchObject({ intent: "blocked", multiHop: true, stageCount: 3, plan: { exit: { locationId: "jp-tokyo" } } });
+    expect([hopsAdguard[0].deviceId, hopAdguardId, exitId].some((deviceId) => world.connected.has(deviceId))).toBe(false);
+    expect(lastRequest()).toEqual({ stages: [], length: 1, traffic: "blocked" });
+
+    // 監視は切断と見なさず、遮断を送る（off は送らない）。
+    proxy.requests.length = 0;
+    await api.monitor.tick();
+    expect(proxy.requests.length).toBeGreaterThan(0);
+    expect(proxy.requests.every((request) => request.traffic === "blocked" && request.stages.length === 0)).toBe(true);
+    expect(loadRoute().route.intent).toBe("blocked");
+  });
+
+  it("接続中の多段の出口は、起動時の準備（prepareExits）で待機へ置き直されず、接続のまま引き継がれる", async () => {
+    const first = startApi();
+    await prepareAndLogin(first, hopsAdguard);
+    await first.chain.connect(adguardSpec);
+    world.connects.length = 0;
+    proxy.requests.length = 0;
+
+    // 起動の順番どおり、準備 → 引き継ぎ → 監視。
+    const second = startApi();
+    await second.devices.prepareExits();
+    expect(world.connected.has(exitId)).toBe(true);
+    await second.chain.resume();
+    await second.monitor.tick();
+    expect(world.connects).toEqual([]);
+    expect(lastRequest()).toMatchObject({ traffic: "open", length: 3 });
+    expect(loadRoute().route).toMatchObject({ intent: "connected", stageCount: 3 });
   });
 });
 

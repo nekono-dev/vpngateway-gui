@@ -331,7 +331,7 @@ describe("RouteController.establish", () => {
       { name: "待機への配置", options: (p) => ({ placeFailOnce: [`${p}:idle`] }), reason: "placement-failed", disconnected: () => [] },
       { name: "待機中のログイン", options: (p) => ({ login: { [p]: "notLoggedIn" } }), reason: "relogin-required", disconnected: () => [] },
       { name: "位置への配置", options: (p) => ({ placeFailOnce: [`${p}:at`] }), reason: "placement-failed", disconnected: () => [] },
-      // 接続は位置の昇順（1 から）。位置 p の接続が失敗すると、位置 1..p が接続を試みた段で、内側（p から 1）へ切断する。
+      // 接続は位置の昇順（1 から）。位置 p の接続が失敗すると、位置 1..p が接続を試みた段で、切断は位置の大きい順（p から 1）に行う。
       { name: "接続（再起動後も失敗）", options: (p) => ({ connectFails: [p] }), reason: "connect-failed", disconnected: (p) => range(1, p).reverse() },
       // 位置 p の前の適用（p 番目の接続の前）が失敗すると、接続済みは位置 1..p−1。
       { name: "経路の適用（遮断を確認できず）", options: (p) => ({ chainFailAtStep: p }), reason: "chain-apply-failed", disconnected: (p) => range(1, p - 1).reverse() },
@@ -630,7 +630,7 @@ describe("RouteController.handleDrop（段の切断を受けて、遮断か段�
     expect(route.intent).toBe("blocked");
     expect(route.lastDrop).toEqual({ position: 3, hopId: "exit", action: "blocked", at: AT });
     expect(rig.requests.at(-1)).toEqual({ stages: [], length: 1, traffic: "blocked" });
-    // 遮断を最初に送り（全段の切断の前に通信を止める）、内側（入口側）から切断して、遮断を送ってから全段を待機に戻す。切れた出口は再起動してから待機に置く。
+    // 遮断を最初に送り（全段の切断の前に通信を止める）、内側（出口側、位置の大きい順）から切断して、遮断を送ってから全段を待機に戻す。切れた出口は再起動してから待機に置く。
     expect(rig.calls).toEqual(["chain 0 blocked", "disconnect 3", "disconnect 2", "disconnect 1", "chain 0 blocked", "place 1 idle", "place 2 idle", "place 3 idle restart"]);
     expect(rig.audit).toContainEqual({ action: "block", position: 3, deviceId: "aaaaaaaaaa3", result: "ok" });
   });
