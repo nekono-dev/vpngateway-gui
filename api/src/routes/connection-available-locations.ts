@@ -3,7 +3,7 @@
 import { Type } from "@sinclair/typebox";
 import type { FastifyPluginAsyncTypebox } from "@fastify/type-provider-typebox";
 import { getActiveProvider } from "../providers/active-provider-store.js";
-import { getSessionInfo } from "../session/session-probe.js";
+import { exitTarget, sessionStatus } from "../session/session-service.js";
 import { readPlanLocations } from "../locations/plan-locations.js";
 import { join } from "node:path";
 import { isPingMeasurable } from "../capabilities/capability-evaluator.js";
@@ -30,7 +30,7 @@ export const registerConnectionAvailableLocationsRoute: FastifyPluginAsyncTypebo
     { schema: { response: { 200: AvailableLocationsResponseSchema } } },
     async (request) => {
       const provider = getActiveProvider();
-      const session = await getSessionInfo(provider);
+      const session = await sessionStatus(exitTarget(provider));
       // 現在のプランが一覧の出典を持つ場合だけ返す（持たない・プラン不明・未ログインなら空）。
       const planId = session.plan?.id;
       const source = provider.profile.actions.account?.plans.find((plan) => plan.id === planId)?.availableLocations;

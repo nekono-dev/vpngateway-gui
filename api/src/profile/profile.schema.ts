@@ -178,6 +178,45 @@ export const HopSelectionSchema = Type.Union([
 ]);
 export type HopSelection = Static<typeof HopSelectionSchema>;
 
+// 段コンテナの実行環境の宣言（多段接続）。常駐処理は依頼の内容ではなく、ホストに導入したこの宣言からイメージ・保存領域・装置を読む。
+// 保存領域の名前は、ベンダーの compose が宣言する名前（プロジェクト名の接頭辞を含まない）。
+export const SlotVolumeSchema = Type.Object(
+  {
+    // 保存領域の名前（英数字で始まり、英数字・`_`・`.`・`-`のみ）。
+    name: Type.String({ pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]*$", maxLength: 128 }),
+    // コンテナ内の場所（絶対パス。改行・制御文字を含まない）。
+    path: Type.String({ pattern: "^/[^\\u0000-\\u001f\\u007f]*$", maxLength: 255 }),
+  },
+  { additionalProperties: false },
+);
+export type SlotVolume = Static<typeof SlotVolumeSchema>;
+
+// イメージ参照（Docker の参照の形）の部品。
+// - レジストリ: 任意。`host[:port]/` の形（host は `.` 区切りの英数字とハイフン）。
+// - リポジトリ名: `/` 区切りの各要素が小文字英数字で、要素内の区切りは `.` `_` `__` `-`（連続する `-` 可）のみ。
+//   各要素は英数字で始まり終わり、空要素を含まない。
+// - タグ: 任意。`:` に続けて `[\w][\w.-]{0,127}`。
+const IMAGE_DOMAIN_COMPONENT = "[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?";
+const IMAGE_PATH_COMPONENT = "[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*";
+const IMAGE_REFERENCE_PATTERN =
+  `^(?:${IMAGE_DOMAIN_COMPONENT}(?:\\.${IMAGE_DOMAIN_COMPONENT})*(?::[0-9]+)?/)?` +
+  `${IMAGE_PATH_COMPONENT}(?:/${IMAGE_PATH_COMPONENT})*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?$`;
+
+export const SlotRuntimeSchema = Type.Object(
+  {
+    // 段コンテナのイメージ名（Docker の参照の形。任意のレジストリ host[:port]・リポジトリ名・任意のタグ。上の部品を参照）。
+    image: Type.String({ pattern: IMAGE_REFERENCE_PATTERN, maxLength: 255 }),
+    // 段コンテナに付ける保存領域（名前と場所の組）。ログインの保持に使う。空配列を許す。
+    volumes: Type.Array(SlotVolumeSchema),
+    // 一覧キャッシュを置くコンテナ内の場所（絶対パス）。キャッシュの無いベンダーは省略する。
+    cacheDir: Type.Optional(Type.String({ pattern: "^/[^\\u0000-\\u001f\\u007f]*$", maxLength: 255 })),
+    // 段コンテナに渡す装置（ホストの `/dev` 配下の絶対パス）。`..` を含まない。空配列を許す。
+    devices: Type.Array(Type.String({ pattern: "^/dev/(?!.*\\.\\.)[A-Za-z0-9_][A-Za-z0-9_./-]*$", maxLength: 255 })),
+  },
+  { additionalProperties: false },
+);
+export type SlotRuntime = Static<typeof SlotRuntimeSchema>;
+
 export const VendorProfileSchema = Type.Object({
   vendor: Type.String(),
   // 画面に出すベンダー名（Phase 11）。省略時は`vendor`。
@@ -204,6 +243,8 @@ export const VendorProfileSchema = Type.Object({
   ),
   // 多段接続で段の接続先を選ぶ規則（省略可。多段接続に使うプロバイダは必須。計画の段階で判定する）。
   hopSelection: Type.Optional(HopSelectionSchema),
+  // 段コンテナの実行環境（多段接続。省略可。多段接続に使うプロバイダは必須。段を準備する段階で判定する）。
+  slotRuntime: Type.Optional(SlotRuntimeSchema),
   // ベンダーの国コードを、同梱データ（ISO 3166-1 alpha-2 や ADM0_A3）の国の識別キーへ読み替える対応（任意）。
   // 距離の注釈と参考一覧の名称解決が、この共通の対応を使う。
   countryAliases: Type.Optional(Type.Record(Type.String(), Type.String())),

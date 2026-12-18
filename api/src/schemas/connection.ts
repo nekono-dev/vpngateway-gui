@@ -18,8 +18,16 @@ export type ConnectionStatus = Static<typeof ConnectionStatusSchema>;
 
 export const ConnectionPutBodySchema = Type.Object({
   connect: Type.Boolean(),
-  // 接続先のID（`GET /v1/connection/locations`の`id`）。`connect=true`のとき必須。接続中に別のIDで呼ぶと接続先を変更する。
-  locationId: Type.Optional(Type.String({ pattern: LOCATION_ID_PATTERN })),
+  // 接続先のID（都市単位の ID。GET /v1/connection/locations/:country/cities の id）。
+  // 省略して connect=true にすると、提供元が接続先を指定しない接続（自動）に対応するときだけ接続する。非対応の提供元では拒否される。
+  // 接続中に別の ID で呼ぶと接続先を変更する。
+  locationId: Type.Optional(
+    Type.String({
+      pattern: LOCATION_ID_PATTERN,
+      description:
+        "接続先のID（都市単位。GET /v1/connection/locations/:country/cities の id）。省略して connect=true にすると、提供元が接続先を指定しない接続に対応するときだけ接続する（非対応の提供元では拒否される）。接続中に別の ID で呼ぶと接続先を変更する。",
+    }),
+  ),
 });
 export type ConnectionPutBody = Static<typeof ConnectionPutBodySchema>;
 
@@ -29,6 +37,8 @@ export const ErrorResponseSchema = Type.Object({
   protectionModeMismatch: Type.Optional(Type.Boolean()),
   exitCode: Type.Optional(Type.Number()),
   stderr: Type.Optional(Type.String()),
+  // 経路の失敗の段の位置（入口が 1、出口が最後）。多段の経路の失敗のときだけ付く。
+  position: Type.Optional(Type.Integer({ minimum: 1 })),
 });
 
 export const GatewayProtectionMismatchResponseSchema = Type.Object({

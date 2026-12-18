@@ -1,6 +1,5 @@
 # AdGuard VPN用ランナー（`runner-adguardvpn`）のイメージ。AdGuard VPN CLIの実行環境と、実行要求の受け口（`dist/runner.js`）
-# だけを持つ。ネットワーク制御（nftables・3proxy）は持たない（ネットワークコンテナ`proxy`の責務）。
-# Phase 11で、従来のAdGuard用proxyイメージからネットワーク制御を除いて分離した。
+# と出口・中継規則用の nftables を持つ。3proxy は含めない。
 
 # ビルドステージ: npm workspacesの依存解決のためリポジトリルートをbuild contextとする
 FROM node:22-alpine AS build
@@ -42,8 +41,9 @@ RUN apk add --no-cache curl tar \
 FROM node:22-alpine
 # AdGuard VPN CLIは非rootユーザー実行時、TUNインターフェース設定（ip link等）の実行にsudoを要求する
 # （cap_add: NET_ADMINを付与していてもCLI内部の実装上sudo経由での昇格が必須）。
-# vpngwguiにパスワードなしsudoを付与して対応する。iproute2はCLIがip経路を操作するため。
-RUN apk add --no-cache sudo iproute2 \
+# 既存のCLI要件によりvpngwguiにパスワードなしsudoを付与する（AdGuardのみ）。iproute2はCLIがip経路を操作するため。
+# iputils（ping）は、段の通信サイズ測定で分割禁止（ping -M do）を使うために入れる。BusyBox の ping は分割禁止に対応しない。
+RUN apk add --no-cache sudo iproute2 nftables iputils \
   && addgroup -g 10001 vpngwgui && adduser -D -u 10001 -G vpngwgui vpngwgui \
   && echo "vpngwgui ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/vpngwgui \
   && chmod 0440 /etc/sudoers.d/vpngwgui

@@ -1,12 +1,13 @@
 // 責務: 設定の動作検証のうち、ゲートウェイで実行する項目（L1: 構成の照合、L2: ゲートウェイ内での通信・名前解決）を、
 // 項目IDごとに実行して結果を返す（`POST /net/checks`）。ゲートウェイの設定・状態は変更しない（読み取りと、検証用の
-// 問い合わせ・通信のみ）。項目の一覧・判定は、実装は
-// nft・ip・curl・中継リゾルバへの問い合わせ等の実行環境への依存は、GatewayCheckDependenciesとして注入する（単体テストのため）。
+// 問い合わせ・通信のみ）。出口の項目は、経路の最後の段（位置 = 段数）の出口を確かめ、説明に段数と位置を示す。
+// nft・ip・curl・中継リゾルバへの問い合わせ等の実行環境への依存は、GatewayCheckDependencies として注入する（単体テストのため）。
 
 import { isIpv4InCidr } from "../lib/ipv4-cidr.js";
 import { BYPASS_FWMARK, BYPASS_SET_NAME } from "../network/ruleset.js";
 import { isBypassableAddress } from "../network/bypass-set.js";
 import type { GatewayVerificationState } from "../network/gateway-controller.js";
+import type { ChainRouteSnapshot } from "../network/chain-gateway.js";
 import type { DnsRelaySettings, DnsRelayStatus } from "../dns-relay/dns-relay-controller.js";
 import { createDomainMatcher } from "../dns-relay/domain-matcher.js";
 import type { DnsAnswer } from "../dns-relay/dns-message.js";
@@ -21,7 +22,7 @@ export interface GatewayCheckRequest {
   check: GatewayCheckId;
   // IP確認サービスのURL（利用者の設定`verifyEchoUrl`）。
   echoUrl: string;
-  // VPNトンネルの出口IP（`tunnel-egress`の結果）。`explicit-proxy-egress`の比較に使う。
+  // 出口IP（`tunnel-egress`の結果）。`explicit-proxy-egress`の比較に使う。
   expectedEgressIp?: string;
   // 迂回対象として登録されたIP（`bypass-set`の結果）。`bypass-routing`で経路を確かめる。
   bypassProbeIp?: string;
@@ -38,15 +39,17 @@ export interface GatewayCheckDependencies {
   // setの要素。setが無ければundefined。
   listSet(name: string): Promise<SetElement[] | undefined>;
   ipForwardEnabled(): boolean;
-  routeInterface(address: string, fwmark?: number): Promise<string | undefined>;
+  // 経路の現在の内容（ChainGateway が最後に適用に成功した経路）。未確認・出口に接続していなければundefined。
+  chainRoute(): ChainRouteSnapshot | undefined;
+  routeInterface(address: string, fwmark?: number, from?: string): Promise<string | undefined>;
   fetchEgress(url: string, route: EgressRoute): Promise<EgressResult>;
   queryRelay(name: string, port: number): Promise<DnsAnswer | undefined>;
   tcpReachable(host: string, port: number): Promise<boolean>;
 }
 
 const RELAY_NOT_ACTIVE = "DNS中継が待受していないため、問い合わせできません（「DNS中継の待受」を参照）。";
-const VPN_NOT_CONNECTED = "VPNが未接続のため、確認できません。";
-const VPN_NOT_CONNECTED_HINT = "VPNに接続してから、もう一度実行してください。";
+const EXIT_NOT_CONNECTED = "出口に接続していないため、確認できません。";
+const EXIT_NOT_CONNECTED_HINT = "出口に接続してから、もう一度実行してください。";
 // 迂回されないことを確かめる対照のドメイン（迂回ドメインに含まれないものを先頭から選ぶ）。
 const CONTROL_DOMAINS = ["example.com", "example.net", "example.org"];
 // `bypass-set`で試す迂回ドメインの数の上限。
@@ -83,6 +86,9 @@ async function checkGatewayRules(deps: GatewayCheckDependencies, killSwitchOnly:
     vpnIface: state.vpnIface,
     killSwitch: state.settings.killSwitch,
     ipForwardEnabled: deps.ipForwardEnabled(),
+    // 出口の形を設定しているときは、Kill Switch の監査も同じ形で照合する（出口の形は、LAN から実回線へ抜ける許可を持たないため、
+    // Kill Switch の監査の期待する形と矛盾しない。出口の形を無視すると、正しく適用された規則が不合格になる）。
+    exitBridge: state.exitBridge,
   };
   const chains = await deps.listTable();
   return killSwitchOnly ? auditKillSwitchRules(chains, input) : auditGatewayRules(chains, input);
@@ -138,17 +144,18 @@ async function checkExplicitProxyListening(deps: GatewayCheckDependencies): Prom
 }
 
 async function checkTunnelEgress(deps: GatewayCheckDependencies, echoUrl: string): Promise<CheckOutcome> {
-  const { vpnIface } = deps.gatewayState();
-  if (vpnIface === undefined) return unconfirmed(VPN_NOT_CONNECTED, VPN_NOT_CONNECTED_HINT);
-  const result = await deps.fetchEgress(echoUrl, { interface: vpnIface });
+  const route = deps.chainRoute();
+  if (route?.traffic !== "open" || route.hostSideAddress === undefined) return unconfirmed(EXIT_NOT_CONNECTED, EXIT_NOT_CONNECTED_HINT);
+  // 出口は経路の最後の段（位置 = 段数）。説明は段数と位置を示す（段数 1 の出口も位置 1）。
+  const result = await deps.fetchEgress(echoUrl, { sourceAddress: route.hostSideAddress });
   if (!result.ok) {
     return fail(
-      "VPNトンネル経由で、IP確認サービスから出口IPを取得できる",
+      `段数 ${route.length} の経路の出口（位置 ${route.length}）の網を通って、IP確認サービスから出口IPを取得できる`,
       result.error,
-      "VPNの接続状態と、IP確認サービスのURL（応答本文がIPv4アドレスのみのサービス）を確認してください。",
+      "出口の接続状態と、IP確認サービスのURL（応答本文がIPv4アドレスのみのサービス）を確認してください。",
     );
   }
-  return pass(`${result.ip}（${vpnIface} 経由）`, result.ip);
+  return pass(`${result.ip}（段数 ${route.length}、出口は位置 ${route.length}。出口の網 ${route.bridgeIface} 経由）`, result.ip);
 }
 
 async function checkRelayResolve(deps: GatewayCheckDependencies, echoUrl: string): Promise<CheckOutcome> {
@@ -212,7 +219,8 @@ async function checkBypassRouting(deps: GatewayCheckDependencies, bypassProbeIp:
   if (bypassProbeIp === undefined) {
     return unconfirmed("迂回対象のIPが得られなかったため、経路を確認できません（「迂回対象ドメインの登録」を参照）。");
   }
-  const { lanIface, wanIface, vpnIface } = deps.gatewayState();
+  const { lanIface, wanIface } = deps.gatewayState();
+  const route = deps.chainRoute();
   const wan = wanIface ?? lanIface;
   const expected = `迂回対象（${bypassProbeIp}）宛の通信に印を付け、実回線（${wan ?? "LAN側"}）へ送る`;
   if (lanIface === undefined || wan === undefined) {
@@ -229,16 +237,22 @@ async function checkBypassRouting(deps: GatewayCheckDependencies, bypassProbeIp:
       "迂回用の経路（ip rule・テーブル100）が外れています。設定を保存し直すか、ゲートウェイのログ（bypass_routing_error）を確認してください。",
     );
   }
-  if (vpnIface === undefined) return pass(`迂回: ${wan}（実回線）。VPN未接続のため、印の無い通信の経路は比較していません`);
-  const plainIface = await deps.routeInterface(bypassProbeIp);
-  if (plainIface !== vpnIface) {
-    return fail(
-      `印の無い通信はVPNトンネル（${vpnIface}）へ送る`,
-      `印の無い通信が ${plainIface ?? "（経路なし）"} へ出る`,
-      "VPNの経路が変わっています。VPNに接続し直してください。",
+  if (route?.traffic !== "open" || route.hostSideAddress === undefined) {
+    return unconfirmed(
+      `迂回: ${wan}（実回線）は確認できましたが、出口に接続していないため、印の無い通信が出口へ向かうかは確認できません。`,
+      "出口に接続してから、もう一度点検してください。",
     );
   }
-  return pass(`迂回: ${wan}（実回線）、印なし: ${vpnIface}（VPN）`);
+  // 印の無い通信は、出口の網のホスト側アドレスを送信元にして出口の表へ送られる（LAN の経路と同じ送信元の規則）。
+  const plainIface = await deps.routeInterface(bypassProbeIp, undefined, route.hostSideAddress);
+  if (plainIface !== route.bridgeIface) {
+    return fail(
+      `印の無い通信は出口の網（${route.bridgeIface}）へ送る`,
+      `印の無い通信が ${plainIface ?? "（経路なし）"} へ出る`,
+      "出口の経路が変わっています。出口に接続し直してください。",
+    );
+  }
+  return pass(`迂回: ${wan}（実回線）、印なし: ${route.bridgeIface}（出口）`);
 }
 
 async function checkBypassIsolation(deps: GatewayCheckDependencies): Promise<CheckOutcome> {
@@ -268,8 +282,7 @@ async function checkBypassIsolation(deps: GatewayCheckDependencies): Promise<Che
 }
 
 async function checkExplicitProxyEgress(deps: GatewayCheckDependencies, request: GatewayCheckRequest): Promise<CheckOutcome> {
-  const { vpnIface } = deps.gatewayState();
-  if (vpnIface === undefined) return unconfirmed(VPN_NOT_CONNECTED, VPN_NOT_CONNECTED_HINT);
+  if (deps.chainRoute()?.traffic !== "open") return unconfirmed(EXIT_NOT_CONNECTED, EXIT_NOT_CONNECTED_HINT);
   const { status, allowedCidrs } = deps.explicitProxy();
   if (status.state !== "active" || status.socksPort === undefined || status.httpPort === undefined) {
     return unconfirmed("明示的プロキシが稼働していないため、確認できません（「明示的プロキシの待受」を参照）。");
@@ -283,21 +296,21 @@ async function checkExplicitProxyEgress(deps: GatewayCheckDependencies, request:
     );
   }
   const expectedIp = request.expectedEgressIp;
-  if (expectedIp === undefined) return unconfirmed("VPNトンネルの出口IPが得られなかったため、比較できません（「VPNトンネルの出口IP」を参照）。");
+  if (expectedIp === undefined) return unconfirmed("出口IPが得られなかったため、比較できません（「出口の IP（経路の最後の段の VPN）」を参照）。");
   const [socks, http] = await Promise.all([
     deps.fetchEgress(request.echoUrl, { proxy: `socks5h://${lanAddress}:${status.socksPort}` }),
     deps.fetchEgress(request.echoUrl, { proxy: `http://${lanAddress}:${status.httpPort}` }),
   ]);
   const describe = (result: EgressResult): string => (result.ok ? result.ip : `取得失敗（${result.error}）`);
-  const expected = `SOCKS5・HTTPの両方の出口IPが、VPNの出口（${expectedIp}）と一致する`;
+  const expected = `SOCKS5・HTTPの両方の出口IPが、出口IP（${expectedIp}）と一致する`;
   const observed = `SOCKS5: ${describe(socks)}、HTTP: ${describe(http)}`;
   if (!socks.ok || !http.ok) {
     return fail(expected, observed, "ゲートウェイのログ（explicit_proxy_*）と、IP確認サービスのURLを確認してください。");
   }
   if (socks.ip !== expectedIp || http.ip !== expectedIp) {
-    return fail(expected, observed, "明示的プロキシの通信がVPNを経由していません。VPNに接続し直してください。");
+    return fail(expected, observed, "明示的プロキシの通信が出口を経由していません。出口に接続し直してください。");
   }
-  return pass(`SOCKS5・HTTPとも ${expectedIp}（VPNの出口と一致）`);
+  return pass(`SOCKS5・HTTPとも ${expectedIp}（出口IPと一致）`);
 }
 
 /**

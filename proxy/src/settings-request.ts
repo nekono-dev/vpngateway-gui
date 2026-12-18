@@ -7,6 +7,7 @@ import { sanitizeExcludedDomains, type DnsRelaySettings } from "./dns-relay/dns-
 import type { GatewayDnsSettings } from "./network/gateway-controller.js";
 
 export interface SettingsRequestBody {
+  activeProviderId?: string;
   killSwitch: boolean;
   transparentGatewayEnabled: boolean;
   explicitProxyEnabled: boolean;
@@ -68,6 +69,7 @@ export function parseSettingsRequest(value: unknown): SettingsRequestBody | unde
     return undefined;
   }
   return {
+    activeProviderId: typeof body.activeProviderId === "string" && /^[a-z0-9-]{1,64}$/.test(body.activeProviderId) ? body.activeProviderId : undefined,
     killSwitch: body.killSwitch,
     transparentGatewayEnabled: body.transparentGatewayEnabled,
     explicitProxyEnabled: body.explicitProxyEnabled,

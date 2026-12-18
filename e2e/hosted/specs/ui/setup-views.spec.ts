@@ -376,7 +376,9 @@ test.describe.serial("画面の表示と操作（ui）", () => {
     await expect(dialog).toBeHidden();
   });
 
-  test("12.1: 設定ダイアログの全タブを開き、動作検証を実行して結果を表示する", async ({ watchedPage: page }) => {
+  test("12.1: 設定ダイアログの全タブを開き、動作検証を実行して結果を表示する", async ({ watchedPage: page, pageErrors }) => {
+    // 画面は利用者の出口 IP を外部の確認サービスから取る。隔離された検証網では外部に届かないため、その読み込みの失敗だけを許す（画面の機能の失敗ではない）
+    pageErrors.allow(/api\.ipify\.org/);
     await loginDashboard(page);
     const dialog = await openSettings(page);
     await expectEveryTab(dialog);

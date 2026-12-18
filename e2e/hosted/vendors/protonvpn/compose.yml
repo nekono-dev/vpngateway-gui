@@ -1,10 +1,9 @@
-# 責務: hosted mock stack で Proton runner のイメージと状態 volume を上書きする。
+# 責務: hosted mock stack で Proton のランナーのイメージを、モック版に差し替える。
+# 段コンテナは常駐処理が profile.json の slotRuntime.image（vpngwgui-runner-protonvpn）で作るため、このイメージ名がモック版になる。
+# 状態（保存領域）は vendors/protonvpn/compose.yml の宣言を段コンテナが使う。ここでは状態の置き場を持たない。
 services:
   runner-protonvpn:
-    # モック runner は proxy と同じ UID 10001 で動かす。
-    user: "10001:10001"
+    # 起動数 0 のまま（vendors/protonvpn/compose.yml）。ここではイメージの作成定義だけを差し替える。
     build:
       context: .
       dockerfile: e2e/hosted/vendors/protonvpn/Dockerfile
-    volumes:
-      - proton-config:/var/lib/mockvpn

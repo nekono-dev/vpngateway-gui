@@ -36,7 +36,7 @@ check_readme() {
   contains 'WEB_HTTPS_ENABLED=false'
   contains 'GATEWAY_TLS_ENABLED=false'
   contains '透過ゲートウェイのみ'
-  contains '明示的プロキシだけを使う場合、停止時の通信遮断は保証されません'
+  contains '明示的プロキシ（SOCKS5/HTTP）は multihop-backend の出口コンテナ方式では無効で、設定されても起動しません'
   contains '旧方式からの移行・互換対応・保存データの引き継ぎには対応しません'
   contains '永続データを削除します。管理者アカウント'
   contains '同意'

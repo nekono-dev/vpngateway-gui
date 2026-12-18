@@ -1,124 +1,119 @@
 # Research & Design Decisions
 
 ---
-**Purpose**: 多段接続（multihop-backend）の設計判断の根拠を残す。設計の本文（design.md）は、ここでの結論を自己完結した形で再掲する。
+**Purpose**: 多段接続（multihop-backend）の設計判断の根拠を残す。結論は design.md に自己完結した形で書く。
 **Language**: ja
+**更新**: 2026-12-13 に再設計した。利用者の決定は `.kiro/discovery/multihop-redesign-decisions.md`。同日に項目 1 を 2 度変更し、実機検証（section 18）の後に「段の間ごとの `--internal` の bridge」で確定した。決定 11〜18 も追加された。以前の設計の記録のうち、今も有効な実測だけを残している。
 ---
 
 ## Summary
-- **Feature**: `multihop-backend`
-- **Discovery Scope**: Complex Integration（既存の 1 トンネル・1 プロバイダ前提の接続系への拡張。ゲートウェイ・API・ランナー・ホスト制御に跨る）
+- **Discovery Scope**: Complex Integration。ゲートウェイ、API、段コンテナ、ホスト常駐処理、Compose に跨る。手順は design-discovery-full に従った（コード調査と検証サーバの確認）。
 - **Key Findings**:
-  - 段ごとに Docker のネットワーク（bridge）を分け、外側の段を経由して内側の段を接続する方式が、AdGuard VPN と ProtonVPN の両方で成立した（検証サーバ、2026-11-08）。
-  - ネットワーク名前空間（`ip netns`）の方式は、AdGuard VPN のログインが失われたため採らない。
-  - ログインは作成時の MAC アドレスに結び付く。段のコンテナの MAC を固定すれば、再作成後もログインが残る。
-  - 段が増えると経路の MTU が下がる（実測: 2 段・3 段は IP サイズ 1440、5 段は 1368）。出口の MTU を経路の実測値に合わせれば、大きいパケットが通る。
-  - 長い転送の途中終了は、AdGuard の段を内側に重ねた経路で起きた（TCP over TCP の仮説）。要件の制約にはしない（利用者の決定）。注意事項として `.kiro/discovery/multihop-chain-input.md` の section 17 に記録。
+  - 今の実装には、API から段コンテナまで通すと動かない欠陥が複数ある（design.md の Existing Architecture Analysis の表）。
+  - Docker 29 の bridge は、LAN からの新しい接続を破棄する。`DOCKER-USER` の許可で通る。
+  - 段の間ごとの `--internal` の bridge で、AdGuard VPN の 3 段が成立した（section 18）。
+  - 外側の段の再起動による漏れは、網の分け方では防げず、ホストの固定の規則で止まる（VPN なしで確認）。
+  - 今のホストの規則（`ruleset.ts`）は、出口を bridge にすると段コンテナ自身の通信まで破棄する。
+- **訂正の経緯**: 最初の記録の「段ごとに bridge を分ける方式が両ベンダーで成立した」は誤り。2 段（section 15・16）は 1 つの共有 bridge の構成だった。段の間ごとの網は、section 18 で AdGuard VPN だけが確認済み。
 
 ## Research Log
 
-### 既存の接続系の構造（コード調査）
-- **Context**: 多段化で変える範囲を確定するため、既存の接続系を調べた。
-- **Sources Consulted**: `proxy/src/network/gateway-controller.ts`・`tunnel-interface.ts`・`connection-monitor.ts`・`policy-routing.ts`・`ruleset.ts`、`proxy/src/gateway-channel/runner-forward.ts`、`proxy/src/host-control/host-reboot.ts`、`api/src/connection-state/connection-state-store.ts`・`providers/provider-switcher.ts`・`proxy-client/proxy-client.ts`、`vendors/*/profile.json`、`compose/gateway.yml`
+### 既存コードの調査（2026-12-13）
+- **Sources**: `api/src/multihop/*`、`api/src/routes/*`、`api/src/connection-state/*`、`proxy/src/network/*`、`proxy/src/exec/stage-rules.ts`、`proxy/src/server.ts`、`vendors/*`、`compose/host-preparation/*`、`docker-compose.yml`、`e2e/*`
 - **Findings**:
-  - ゲートウェイの状態は単一の `vpnIface`（文字列）。出口の検出は 1.1.1.1 への経路から 1 つ取る。
-  - 接続状態は 1 プロバイダに 1 つ（`connection-state-store` の `getStoredConnection(providerId)`）。切替（`switchProvider`）は接続を切断してから行う。
-  - ランナーは 1 ベンダーに 1 つ。UDS は `runner-<vendorId>.sock`（`runner-forward.ts`）。段ごとの識別子がない。
-  - ホスト側の操作は、proxy が依頼ファイルを置き、ホストの systemd が実行する形（`host-reboot.ts`）。コンテナの作成を API や proxy に持たせる前例はない。
-  - ベンダーの値は `profile.json` の宣言で表す（`structure.md`）。段の選び方の規則（ping の最小・Score の最小）も、ベンダーごとの宣言にする。
-- **Implications**: 多段化の中心は、(1) 段の一覧を持つ経路の状態、(2) 段ごとのランナーの識別（UDS とコンテナ）、(3) 段ごとのネットワークとルーティング、(4) ホスト側の段コンテナの作成。
+  - `gateway-controller` は既存の表を置き換えた後に、`add` だけの出口用の表を足すため、規則が溜まる。
+  - `server.ts` の経路操作は、ホストの main 表の既定経路を置き換える（非 root で sudo もない）。
+  - `buildExitContainerRules` を呼ぶ箇所がない。MTU 測定は proxy から `docker exec` する。
+  - `slot-worker.sh` は UDS の保存領域、`CTL_SOCKET_PATH`、Proton の keyrings と cache を渡さない。`jq` は前提コマンドの確認にない。
+  - `slot-requests` の保存領域は root 所有で、API（uid 10001）が書けない。
+  - 計画の時点でログインを確認するため、初回は必ず拒否される。ログイン API がない。
+  - 出口の接続は `apply-connection.ts` に都市、サーバ、お気に入り、自動接続の処理がある。出口はこれを流用する。
+  - 両ベンダーのイメージに DF 指定の使える `ping` がない（Ubuntu は ping なし、Alpine は BusyBox）。
+  - `.kiro/settings/templates/specs/design.md` は作業ツリーにない。前の design.md と同じ章立てで書いた。
 
-### ネットワーク名前空間方式（不採用）
-- **Context**: 段ごとに `ip netns` で分ける案の成立性。
-- **Findings**: 名前空間の中で AdGuard VPN の CLI を実行すると、デバイスのログインが失われた（4 回中 4 回）。ログアウトはサーバ側の失効ではなく、CLI がローカルのログイン情報を破棄したため（MAC の変化で再現）。
-- **Implications**: 段の分離は、名前空間ではなく Docker のネットワーク（コンテナ）で行う。
+### 段の間ごとの網の確認（2026-12-13、VPN あり、discovery の section 18）
+- AdGuard VPN の 3 段と、模擬の LAN 機器からの通信が成立した。中段を 2 つの網につないでもログインは保たれた。
+- 通常の網では中段の再起動で漏れ、`--internal` の網では漏れなかった。
+- `--internal` の網では Docker の名前解決が外へ問い合わせない。
+- VPN の処理の異常終了後は、再起動しないと再接続できないことがある。`disconnect` が応答しないことがあった。
+- 検証イメージの `ping` は分割禁止の指定に対応せず、MTU は測れていない。
 
-### Docker の bridge と MAC の固定（採用）
-- **Context**: 段ごとのネットワークとログインの維持。
-- **Findings**: 段のコンテナは専用の bridge に置き、MAC を固定する。MAC を変えると、ログインが消える（`/home/vpngwgui/.local/share/adguardvpn-cli` 配下の設定が書き換わる）。同じ MAC と同じボリュームなら、コンテナを作り直してもログインが残る。
-- **Implications**: 段（デバイス）ごとに、MAC・ボリューム・ネットワークの組を固定して管理する。
+### 検証サーバでの確認（2026-12-13、VPN なし）
+- **環境**: Docker 29.1.3、規則の方式は iptables、`rp_filter=2`、`br_netfilter` は通常は未読み込み。
+- 2 つの `--internal` の網と外の網、3 コンテナ、LAN 役の名前空間で確認した。
+  - 中継は通る。`--internal` の網にもホスト側のアドレスは付く。
+  - 外側の段の規則を消すと、内側の段を送信元とする通信が実回線へ出た（戻りは `DOCKER-INTERNAL` が破棄）。`DOCKER-USER` の「段の間の網の範囲から、段の間の網以外へ出る転送は破棄」で出なくなり、正しい中継は通る。
+  - 中段を再起動すると既定の経路がなく、通信は出ない。
+  - LAN から `--internal` の出口、外の網の出口のどちらも、`DOCKER-USER` の許可がないと通らない。
+  - 段数 1 の出口の規則を消しても、ホストが送信元を書き換えた LAN の通信は外へ出ない。
+  - `br_netfilter` を読み込むと、許可の規則がなければ `DOCKER-INTERNAL` が中継を破棄する。「段の間の網どうしの許可」で通る。
+  - 再起動で `eth0` と `eth1` が入れ替わることがある。`driver-opt=com.docker.network.endpoint.ifname` の指定で固定でき、指定した MAC は `eth0` に残る。
+- 作ったコンテナ、網、規則は削除し、`br_netfilter` は元に戻した。インストールはしていない。
+- それ以前に、ホストの経路表で 2 つの bridge をつなぐ案と共有 bridge の案も VPN なしで確認したが、利用者の決定により不採用。
+- **未確認**: Proton、混在、固定の規則を入れた VPN ありの構成。
 
-### 段の接続順序と中継（採用）
-- **Context**: 内側の段の接続が成立する条件。
-- **Findings**: 外側の段を先に接続し、内側の段の既定経路を外側の段へ向けてから、内側の段を接続する。逆の順序では、内側の段のトンネルが再接続のまま止まった。中継は、各段の FORWARD（内側から出る tun へ）と、内側の網からの MASQUERADE で行う。
-- **Implications**: 接続は外段から順に行う。段ごとに「既定経路の向き」と「NAT」を設定するルーティング層が要る。
-
-### MTU（採用: 出口の MTU を実測で決める）
-- **Context**: 段が増えると経路の上限が下がる（要件 6.2・6.3）。
-- **Findings**: DF 付き ICMP で、経路の実効上限を探索できる（2 段・3 段: IP サイズ 1440、5 段: 1368）。出口の proton0 を、実測値以下に設定すると通る（1440・1360）。ホストの直接経路は 1472 まで通る。
-- **Implications**: 接続のたびに、外へ出る経路の上限を実測して、出口の MTU を設定する。実測の方法は proxy の責務とする。
-- **Caveat**: 実測と設定の値は、検証サーバの条件に依る。本番の経路（ホストの既定経路が本番ゲートウェイを経由する）では、再測定が要る（brief の Open Questions）。
-
-### TCP over TCP（注意事項。設計の制約にはしない）
-- **Context**: AdGuard の段を内側に重ねた経路で、10 MB の取得が途中で終わった。
-- **Findings**: 途中終了は、宛先が RST で切ったもの。AdGuard のトンネルは TCP 443 で張られている。Proton の段どうしの重ね（2 段）と、AdGuard を最外段に 1 つだけ置いた 3 段は、全量取得できた。MSS クランプでは改善しなかった。
-- **Implications**: 要件の制約にはしない（利用者の決定）。設計の検証フックとして、長い転送の確認を残す。詳細は discovery の section 17。
-
-### ホスト側での段コンテナの作成（採用: 依頼ファイル方式）
-- **Context**: 要件 1.2（段数に上限を設けない）と、要件 7.1（段のログインを再作成の前後で維持）を両立する方式。
-- **Findings**: 段の数だけコンテナが要る。固定の枠（スロット）を先に用意すると、上限になる。API や proxy に Docker の操作権限を持たせると、権限が広すぎる。既存の再起動依頼（`host-reboot.ts`）と同じく、依頼ファイルをホスト側の常駐処理が実行する方式なら、権限を増やさずに段数を増やせる。
-- **Alternatives Considered**:
-  1. 固定スロットを compose に並べる — 上限が生じるため不採用（要件 1.2 と矛盾）。
-  2. API に Docker ソケットを渡す — 権限が広すぎるため不採用。
-  3. ホストの常駐処理へ依頼ファイルを渡す — 採用。
-- **Follow-up**: 依頼の形式、常駐処理の配置（installer）、既存の `vpngwgui-ctl`（常設コマンド）との関係を design で決める。
-
-### 異なるプロバイダの組み合わせ（採用）
-- **Context**: 段ごとに提供元が違う経路（要件 3.1）。
-- **Findings**: ProtonVPN の起動処理は、`proton[0-9]+` のインターフェースを起動時に消す。複数の段を同居させるとき、消す範囲は Proton の段に限る必要がある。AdGuard の段とは、経路表と NAT の番号を段ごとに分ければ共存できた（5 段の検証で、AdGuard と Proton を混在させて接続できた）。
-- **Implications**: 段ごとのトンネル（インターフェース名）と経路表の番号を、段の識別子で決める。プロバイダ固有の起動処理は、段のランナーの内側に閉じる。
-
-### 段の選び方の規則（採用: ベンダーの宣言）
-- **Context**: AdGuard VPN は ping、ProtonVPN は Score で選ぶ（要件 2.2）。
-- **Findings**: AdGuard VPN の一覧には `PING` 列がある（`vendors/adguardvpn/samples.json`）。ProtonVPN の Score は、現行のコードには無く、`location-city-selection` の要件書にだけ登場する。
-- **Verification (2026-11-08)**: CLI の `servers`・`status`・`connect` のヘルプには Score が出ない。一方、CLI のキャッシュ `~/.cache/Proton/VPN/serverlist.json` の `LogicalServers[].Score` に、全 18,671 件の Score（浮動小数）が入っている（例: SE-JP#1 = 2.99、CH 系 = 約 0.8）。
-- **Implications**: 規則（対象の値・最小化）は `profile.json` の宣言にする。Score の取得元は、ランナーのキャッシュファイル。キャッシュ形式は CLI の版に依るため、版と項目名を宣言に書く。
-
-### Web 上の外部調査（未実施）
-- **Context**: discovery の full 手順は、外部の文献・ドキュメントの調査を求める。
-- **Findings**: 本件の判断に必要な事実（経路の成立、MTU、ログインの MAC 依存、TCP over TCP の症状）は、検証サーバでの実測で得ている。外部の文献調査は行っていない。
-- **Implications**: 外部のプロトコル仕様に依存する判断（WireGuard の MTU 既定値など）は、実測の値を根拠とし、文献による裏付けは行っていない。
+### 多段接続の成立と制約（2026-11-08、discovery の section 14〜17）
+- ログインは作成時の MAC に結び付く。同じ MAC と保存領域なら、作り直しても残る。ネットワーク名前空間の方式は AdGuard のログインが失われた。
+- 外側の段を先に接続し、内側の段の通信を外側へ向けてから、内側を接続する。中継は NAT で成立する。
+- Proton の段では、fwmark のない中継通信が Proton の経路表を使う。
+- MTU: 2・3 段は IP サイズ 1440、5 段は 1368。
+- AdGuard の段を内側に重ねると、長い転送が途中で切れることがある（要件の制約にしない）。
+- Proton の Score は CLI のキャッシュ `VPN/serverlist.json` の `LogicalServers[].Score` にある。
 
 ## Architecture Pattern Evaluation
 
-| Option | Description | Strengths | Risks / Limitations | Notes |
-|--------|-------------|-----------|---------------------|-------|
-| 段の配列を持つ経路（採用） | 経路を段の列として表し、段ごとに接続先・提供元・方式を持つ | 段数に依らない。1 段は要素 1 つの特殊例で、既存の 1 段と揃う | 状態モデルの変更が大きい | 要件 1.1・1.3 に合う |
-| 1 トンネル＋プロバイダの拡張 | 既存の単一の状態を、トンネルの配列に広げる | 変更が小さい | 段ごとの提供元・識別子が後付けになる | 不採用 |
-| 名前空間で段を分離 | `ip netns` ごとに段を分ける | 作成が軽い | AdGuard のログインが失われた | 不採用（上記） |
+| Option | Description | Strengths | Risks / Limitations | 判断 |
+|---|---|---|---|---|
+| 段の間ごとの `--internal` の bridge、中段は 2 つにつなぐ | 外につながるのは段 1 だけ | 中段の再起動で漏れない。届くのは隣の段だけ。AdGuard の 3 段で成立 | 段数が変わるとコンテナの作り直しが要る。Proton は未確認 | 採用（利用者の決定） |
+| 共有 bridge 1 つ | 全段が同じ網 | VPN ありの 2 段で成立 | 段どうしが届く。LAN の平文が共有の網を通る。漏れ止めがホスト側だけに依る | 不採用（利用者の決定の変更） |
+| 段ごとの bridge をホストの経路表でつなぐ | コンテナは自分の bridge だけ | 作り直しが要らない | VPN ありで未検証 | 不採用 |
 
 ## Design Decisions
 
-### Decision: 段の識別子と段コンテナの対応
-- **Context**: 要件 1.1・7.1。段ごとに、ネットワーク・MAC・ボリューム・UDS を対応させる必要がある。
-- **Alternatives Considered**:
-  1. 段の位置（1 つ前、2 つ前…）で識別する — 経路が変わると、同じ端末の段が別の位置になり、ログインの対応が崩れる。
-  2. 段のログイン（デバイス）の識別子で固定する — 登録したデバイスごとに、MAC・ボリューム・UDS を一意に持つ。
-- **Selected Approach**: デバイス（ログイン）の識別子を段の識別子とする。段の位置は、経路を組むときに決める。
-- **Rationale**: 段の位置が変わってもログインは変わらない。要件 7.1 を満たす。
-- **Trade-offs**: 段コンテナの数は、登録したデバイスの数と同じになる（上限ではなく、登録の数）。
-- **Follow-up**: 識別子の採番と保存は design の State Management で決める。
+### Decision: 段の間ごとの網と、位置による配置
+- 利用者の決定 1。網は位置で名付け（段 k と k+1 の間が k）、アドレスは位置から決まる。
+- `eth0` は外側の網で固定の MAC を持つ。`eth0` の網が変わる配置は、同じ MAC と保存領域で作り直す。
+- ログインと候補の取得は、外の網の待機中に行う。切断後は全段を待機に戻し、今の画面の操作を使えるようにする。
 
-### Decision: 段コンテナの作成はホスト側の常駐処理に依頼する
-- **Context**: 要件 1.2・7.1。詳細は上の Research Log を参照。
-- **Selected Approach**: proxy（または API）が依頼ファイルを置き、ホストの常駐処理が段コンテナを作る・作り直す。作成時の MAC とボリュームは、デバイスの識別子から決める。
-- **Rationale**: 段数に固定の上限を設けず、Docker の操作権限を API に渡さない。
-- **Follow-up**: 依頼の形式と、常駐処理の配置（installer の一部として配布）を design で決める。
+### Decision: 経路に依存しない固定の規則を常駐処理が `DOCKER-USER` に置く
+- **Context**: LAN から bridge への転送の許可と、段 1 の再起動の漏れ止めは、Docker の規則より先に評価する場所が要る。
+- **Alternatives**: proxy が `iptables` で入れる（proxy のイメージに追加が要り、ホストと方式を合わせる必要がある）。漏れ止めを `inet vpngwgui` に置く（許可は `DOCKER-USER` が要るため二重になる）。
+- **Selected**: root でホストで動く常駐処理が、起動時と配置のたびに入れる。内容は bridge 名の共通の接頭辞とアドレス範囲だけで、経路に依存しない。
+- 経路に応じた規則は proxy が作る（利用者の決定 6 の範囲）。
 
-### Decision: 経路の接続は外段から順に行う
-- **Context**: 3.x の実測（内側の段が再接続のまま止まる）。
-- **Selected Approach**: 接続の計画で、段を外側から並べ、段ごとに「既定経路の向き → 接続」の順に実行する。途中の段が失敗したら、外側から順に切断する。
-- **Rationale**: 逆順では、内側の段のトンネルが安定しなかった。
-- **Follow-up**: 失敗時の巻き戻しの範囲を tasks で確認する。
+### Decision: 中継する通信を内側のインターフェースに限る
+- 中継の段は `eth1` から来た通信だけ、出口はホスト側アドレスからの通信だけをトンネルへ中継する。外の網を待機中のコンテナと共有するため。
+
+### Decision: ホストは LAN の通信の送信元を書き換えて出口へ送る
+- **Alternatives**: LAN の送信元のまま送り、出口コンテナに LAN への戻り経路を足す。
+- **Rationale**: 出口コンテナが他の段と同じ形の規則になる。Proton の経路表と戻り経路の干渉もない。LAN の送信元アドレスを出口まで保つ要件はない。
+- **Note**: 今の `ruleset.ts` の形（出口から入る新しい転送の一律破棄、出口へ出る通信の一律 NAT）は bridge には使えない。LAN との間に限る形を足す。
+
+### Decision: 住所は proxy が実物から読む
+- API は段の `deviceId` と提供元だけを渡す。`chain-network.ts` の計算は実物と一致しないため削除する。
+- 経路の ID は使わないため、規則側の長さ制限の問題もなくなる。
+
+### Decision: 出口の保存領域は今の名前を使う
+- API が読み取りで参照する Proton の一覧キャッシュの結線を変えずに済む。入口は段ごとの保存領域にする。
+
+### Decision: 入口の候補は、その段のデバイスから取る
+- **Alternatives**: 提供元の出口デバイスをカタログ役にする。
+- **Rationale**: 出口のログインを入口の利用条件にすると、ベンダーの同時接続の枠が増える。ping も接続前の段から測るのが素直。Proton の Score は段コンテナのキャッシュ読み取り API で取る。
+
+### Decision: 常駐処理はイメージや保存領域を依頼から受け取らない
+- root で `docker run` するため、ホストに導入した `profile.json` から読む。以前の「API の登録簿と照合する」方式は、登録簿を API が書くため防御にならない。
+
+## Synthesis
+- **Generalization**: 段数 1 は段数 n の特別な場合。接続、`dropHop`、選び方の変更は「位置 p から張り直す」の 1 処理。proxy の操作は「この内容に合わせる」の 1 API。
+- **Build vs. Adopt**: LAN からの転送許可と漏れ止めは Docker の `DOCKER-USER`、経路の選択は Linux の `ip rule`、MTU 測定は `iputils` の ping と既存の `findPathMtu` を使う。新しい npm 依存はない。
+- **Simplification**: 経路の ID、提供元指定 `"any"`、出口専用の nftables の表、API への住所の受け渡し、起動時の拒否規則、経路に応じて変わる保護規則、`nat-unprotected` の指定をなくした。
 
 ## Risks & Mitigations
-- **RISK-1**: 段コンテナの作成を常駐処理に委ねると、依頼の失敗・遅延が接続を止める — 依頼の状態（受理・完了・失敗）を返し、タイムアウトを設ける。
-- **RISK-2**: 経路の MTU の実測が、本番の経路（既定経路が本番ゲートウェイを経由）では異なる — 接続時に毎回実測し、設定する。検証の範囲を明記する。
-- **RISK-3**: 長い転送の途中終了（TCP over TCP）— 要件の制約にしない。設計の検証フックに、長い転送の確認を含める。
-- **RISK-4**: Proton の Score の取得方法が未確認 — 方式の実装前に、CLI の出力を確認する。
-- **RISK-5**: 1 プロバイダ前提のコード（切替・接続状態・一覧）との衝突 — 既存の spec（`location-city-selection`・`location-distance-sort`）と同じファイルを触るため、統合時に確認する。
+- Proton と混在が未確認 — 契約が終了したため実機では確認しない（決定 19）。実装は残し、単体テストとモックで確認する。
+- `DOCKER-USER` と Docker の版への依存 — ホスト準備の確認と、版が変わったときの再確認を行う。
+- Compose の起動数 0 でのイメージ作成と取得が未確認 — Phase 0 で確認する。
+- E2E のモックは、ホストのネットワークを前提にしている — 段コンテナ内にトンネル役のインターフェースを作る形に直す。
 
 ## References
-- `.kiro/discovery/multihop-chain-input.md` — 検証の記録（section 9〜17）
-- `.kiro/specs/multihop-backend/brief.md` — 検証結果の要約
-- `proxy/src/host-control/host-reboot.ts` — ホスト側の依頼の前例
+- `.kiro/discovery/multihop-redesign-decisions.md` — 利用者の決定
+- `.kiro/discovery/multihop-chain-input.md` — 検証の記録（section 9〜18）

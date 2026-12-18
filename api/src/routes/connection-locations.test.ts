@@ -18,13 +18,14 @@ const statePath = (name: string) => join(dir, "providers", "adguardvpn", name);
 const { executeVendorCommandMock } = vi.hoisted(() => ({ executeVendorCommandMock: vi.fn() }));
 // 第1引数を入力、第2引数をベンダーIDとして記録する（呼び出し内容の検証を、入力を先頭にして書けるようにするため）。
 vi.mock("../proxy-client/proxy-client.js", () => ({
-  executeVendorCommand: (providerId: string, input: unknown) => executeVendorCommandMock(input, providerId),
+  executeVendorCommand: (providerId: string, input: unknown, runnerSlot?: string) => executeVendorCommandMock(input, providerId, runnerSlot),
   requestConnectionCheck: async () => true,
   checkRunnerHealth: async () => true,
 }));
 
 const { buildApp: buildRawApp } = await import("../app.js");
 const { withAuthenticatedInject } = await import("../auth/test-support.js");
+const { deviceIdFor } = await import("../multihop/device-service.js");
 // Phase 25で追加した/v1/*の認可により、認証無しのapp.injectは401になるため、
 // 既存の統合テストはログイン済みCookie付きのinjectへ差し替えて呼び出す。
 function buildApp() {
@@ -68,6 +69,11 @@ describe("/v1/connection/locations", () => {
     await app.inject({ method: "GET", url: "/v1/connection/locations" });
     expect(executeVendorCommandMock).toHaveBeenCalledTimes(2);
     expect(executeVendorCommandMock.mock.calls[0][0]).toMatchObject({ resolvedArgv: ["list-locations"] });
+  });
+
+  it("接続先の一覧は、提供元の出口デバイスで取得する", async () => {
+    await app.inject({ method: "GET", url: "/v1/connection/locations" });
+    expect(executeVendorCommandMock.mock.calls[0][2]).toBe(deviceIdFor({ provider: "adguardvpn", role: "exit" }));
   });
 
   it("再計測で都市の保存を破棄してから国一覧を取り直す", async () => {

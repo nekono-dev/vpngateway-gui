@@ -19,7 +19,7 @@ vi.mock("./gateway-tls-options.js", () => ({
 }));
 
 const { ProxyUnavailableError, ProxyTimeoutError, GatewayProtectionMismatchError } = await import("../errors.js");
-const { executeVendorCommand, notifySettings, fetchProxyStatus, checkRunnerHealth, requestConnectionCheck } =
+const { executeVendorCommand, applyStageRules, notifySettings, fetchProxyStatus, checkRunnerHealth, requestConnectionCheck, readStageCacheFile } =
   await import("./proxy-client.js");
 
 function jsonResponse(body: unknown, statusCode = 200) {
@@ -27,6 +27,11 @@ function jsonResponse(body: unknown, statusCode = 200) {
 }
 
 describe("executeVendorCommand", () => {
+  it("段規則を指定 slot の stage-rules endpoint に転送する", async () => {
+    requestMock.mockResolvedValue(jsonResponse({ ok: true }));
+    await applyStageRules("provider-a", "slot-2", { teardownCommands: [], nftRules: "add table inet vpngw_multihop_x_1", ipCommands: [] });
+    expect(requestMock).toHaveBeenLastCalledWith(expect.objectContaining({ path: "/runners/provider-a/slot-2/stage-rules", method: "POST" }));
+  });
   it("プロキシが期待通りの形状で応答した場合はそのまま返す", async () => {
     requestMock.mockResolvedValue(jsonResponse({ exitCode: 0, stdout: "connected", stderr: "" }));
 
@@ -231,6 +236,12 @@ describe("宛先のパス（Phase 25: ゲートウェイ1台のmTLS TCPを共有
     // Agentは初回使用時に1つだけ生成される（ベンダーごとの個別プールを持たない）。
     expect(agentConnectOptions).toHaveLength(1);
   });
+
+  it("runnerSlot が指定された場合だけ段ランナーのパスを使う", async () => {
+    requestMock.mockResolvedValue(jsonResponse({ exitCode: 0, stdout: "", stderr: "" }));
+    await executeVendorCommand("provider-a", { vendor: "provider-a", binary: "/x", resolvedArgv: ["status"], timeoutMs: 1000 }, "slot-2");
+    expect(requestMock).toHaveBeenLastCalledWith(expect.objectContaining({ path: "/runners/provider-a/slot-2/exec" }));
+  });
 });
 
 describe("checkRunnerHealth", () => {
@@ -238,6 +249,12 @@ describe("checkRunnerHealth", () => {
     requestMock.mockResolvedValue({ statusCode: 200, body: { dump: async () => undefined } });
     expect(await checkRunnerHealth("protonvpn")).toBe(true);
     expect(requestMock).toHaveBeenLastCalledWith(expect.objectContaining({ path: "/runners/protonvpn/health" }));
+  });
+
+  it("段（デバイス）を指定すると、段ランナーの /runners/<ベンダーID>/<段>/health を呼ぶ", async () => {
+    requestMock.mockResolvedValue({ statusCode: 200, body: { dump: async () => undefined } });
+    expect(await checkRunnerHealth("protonvpn", "slot-2")).toBe(true);
+    expect(requestMock).toHaveBeenLastCalledWith(expect.objectContaining({ path: "/runners/protonvpn/slot-2/health" }));
   });
 
   it("接続失敗・タイムアウト・200以外は利用不可（例外にしない）", async () => {
@@ -260,5 +277,22 @@ describe("requestConnectionCheck", () => {
     expect(await requestConnectionCheck()).toBe(false);
     requestMock.mockResolvedValue(jsonResponse({ checked: false }));
     expect(await requestConnectionCheck()).toBe(false);
+  });
+});
+
+describe("readStageCacheFile（段コンテナの一覧キャッシュ）", () => {
+  it("段の番号の stage/cache-file へ宣言されたパスを送り、中身を文字列で返す", async () => {
+    requestMock.mockResolvedValue({ statusCode: 200, body: { text: async () => "{\"Servers\":[]}" } });
+    expect(await readStageCacheFile("provider-a", "slot-2", "VPN/serverlist.json")).toBe("{\"Servers\":[]}");
+    expect(requestMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      path: "/runners/provider-a/slot-2/stage/cache-file",
+      method: "POST",
+      body: JSON.stringify({ path: "VPN/serverlist.json" }),
+    }));
+  });
+
+  it("プロキシが 404（置き場の宣言なし・読めない）を返したら例外にする", async () => {
+    requestMock.mockResolvedValue({ statusCode: 404, body: { text: async () => "{\"error\":\"not_found\"}" } });
+    await expect(readStageCacheFile("provider-a", "slot-2", "VPN/serverlist.json")).rejects.toThrow(/404/);
   });
 });

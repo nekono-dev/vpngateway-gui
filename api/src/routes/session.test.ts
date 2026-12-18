@@ -17,9 +17,10 @@ const { executeVendorCommandMock } = vi.hoisted(() => ({
   executeVendorCommandMock: vi.fn(),
 }));
 
-// 第1引数を入力、第2引数をベンダーIDとして記録する（呼び出し内容の検証を、入力を先頭にして書けるようにするため）。
+// 第1引数を入力、第2引数をベンダーID、第3引数を段のデバイス（runnerSlot）として記録する（呼び出し内容の検証を、入力を先頭にして書けるようにするため）。
 vi.mock("../proxy-client/proxy-client.js", () => ({
-  executeVendorCommand: (providerId: string, input: unknown) => executeVendorCommandMock(input, providerId),
+  executeVendorCommand: (providerId: string, input: unknown, runnerSlot?: string) =>
+    executeVendorCommandMock(input, providerId, runnerSlot),
   requestConnectionCheck: async () => true,
   checkRunnerHealth: async () => true,
 }));
@@ -126,8 +127,26 @@ describe("GET/DELETE /v1/session と capabilities（URL提示型・AdGuard VPN�
     executeVendorCommandMock.mockReset();
     const { invalidateSessionInfo } = await import("../session/session-probe.js");
     const { clearLearnedRestrictions } = await import("../capabilities/restriction-learner.js");
-    invalidateSessionInfo("adguardvpn");
+    const { deviceIdFor } = await import("../multihop/device-service.js");
+    invalidateSessionInfo(deviceIdFor({ provider: "adguardvpn", role: "exit" }));
     clearLearnedRestrictions("adguardvpn");
+  });
+
+  it("GET/POST/DELETE /v1/session は、選択中の提供元の出口デバイスに対して実行する", async () => {
+    const { deviceIdFor } = await import("../multihop/device-service.js");
+    const exit = deviceIdFor({ provider: "adguardvpn", role: "exit" });
+    const app = buildApp();
+    executeVendorCommandMock.mockResolvedValueOnce({ exitCode: 0, stdout: LICENSE_PREMIUM, stderr: "" });
+    await app.inject({ method: "GET", url: "/v1/session" });
+    expect(executeVendorCommandMock.mock.calls[0][2]).toBe(exit);
+
+    executeVendorCommandMock.mockResolvedValueOnce({ exitCode: null, stdout: "https://auth.adguard.io/device_code?user_code=ABCD", stderr: "" });
+    await app.inject({ method: "POST", url: "/v1/session" });
+    expect(executeVendorCommandMock.mock.calls[1][2]).toBe(exit);
+
+    executeVendorCommandMock.mockResolvedValueOnce({ exitCode: 0, stdout: "Logged out\n", stderr: "" });
+    await app.inject({ method: "DELETE", url: "/v1/session" });
+    expect(executeVendorCommandMock.mock.calls[2][2]).toBe(exit);
   });
 
   it("GET /v1/session: licenseの出力からログイン状態・プランを判定して返す（実機のPREMIUM出力）", async () => {

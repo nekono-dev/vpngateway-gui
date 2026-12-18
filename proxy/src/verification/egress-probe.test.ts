@@ -24,9 +24,9 @@ describe("parseEgressBody", () => {
 });
 
 describe("buildCurlArgs", () => {
-  it("経路（インターフェース・プロキシ）を指定し、IPv4・タイムアウト付きで、URLは`--`の後に置く", () => {
-    expect(buildCurlArgs("https://api.ipify.org", { interface: "tun0" })).toEqual([
-      "-sS", "-4", "--max-time", "8", "--interface", "tun0", "--", "https://api.ipify.org",
+  it("経路（送信元アドレス・プロキシ）を指定し、IPv4・タイムアウト付きで、URLは`--`の後に置く", () => {
+    expect(buildCurlArgs("https://api.ipify.org", { sourceAddress: "10.212.0.1" })).toEqual([
+      "-sS", "-4", "--max-time", "8", "--interface", "10.212.0.1", "--", "https://api.ipify.org",
     ]);
     expect(buildCurlArgs("https://api.ipify.org", { proxy: "socks5h://192.168.3.240:1080" })).toContain("socks5h://192.168.3.240:1080");
   });
@@ -37,16 +37,16 @@ describe("fetchEgressIp", () => {
     process.env.CURL_BIN = stubCurl('echo "203.0.113.24"');
     vi.resetModules();
     let { fetchEgressIp } = await import("./egress-probe.js");
-    expect(await fetchEgressIp("https://api.ipify.org", { interface: "tun0" })).toEqual({ ok: true, ip: "203.0.113.24" });
+    expect(await fetchEgressIp("https://api.ipify.org", { sourceAddress: "10.212.0.1" })).toEqual({ ok: true, ip: "203.0.113.24" });
 
     process.env.CURL_BIN = stubCurl('echo "curl: (28) Connection timed out" >&2\nexit 28');
     vi.resetModules();
     ({ fetchEgressIp } = await import("./egress-probe.js"));
-    expect(await fetchEgressIp("https://api.ipify.org", { interface: "tun0" })).toEqual({ ok: false, error: "curl: (28) Connection timed out" });
+    expect(await fetchEgressIp("https://api.ipify.org", { sourceAddress: "10.212.0.1" })).toEqual({ ok: false, error: "curl: (28) Connection timed out" });
 
     process.env.CURL_BIN = stubCurl('echo "<html>"');
     vi.resetModules();
     ({ fetchEgressIp } = await import("./egress-probe.js"));
-    expect(await fetchEgressIp("https://api.ipify.org", { interface: "tun0" })).toEqual({ ok: false, error: "応答本文がIPv4アドレスではない" });
+    expect(await fetchEgressIp("https://api.ipify.org", { sourceAddress: "10.212.0.1" })).toEqual({ ok: false, error: "応答本文がIPv4アドレスではない" });
   });
 });

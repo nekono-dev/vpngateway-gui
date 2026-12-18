@@ -47,6 +47,27 @@ function createService(overrides: Partial<VerificationDependencies> = {}) {
   return { service: new VerificationService(deps), calls, audit };
 }
 
+describe("出口の項目の名前（経路の構成に合わせる）", () => {
+  it("出口の IP の項目名は経路の最後の段を示し、トンネル一般の言い方（VPN トンネル）にしない", async () => {
+    const { service } = createService();
+    const started = await service.start(SETTINGS);
+    const title = started.checks.find((check) => check.id === "tunnel-egress")?.title ?? "";
+    expect(title).toBe("出口の IP（経路の最後の段の VPN）");
+    expect(title).not.toContain("VPN トンネル");
+  });
+
+  it("出口の IP が得られないとき、この端末の出口の項目は未確認で、理由が項目名を指す", async () => {
+    const { service } = createService({ runGatewayCheck: async (input) => (input.check === "tunnel-egress" ? { id: input.check, status: "unconfirmed" } : gatewayResult(input.check)) });
+    const started = await service.start(SETTINGS);
+    // ブラウザの出口IPは提出済みとし、比較できない理由が出口の IP の未確認であることを確かめる。
+    service.submitEgressIp(started.id, "198.51.100.7");
+    await service.whenDone(started.id);
+    const client = service.get(started.id)?.checks.find((check) => check.id === "client-egress");
+    expect(client?.status).toBe("unconfirmed");
+    expect(client?.reason).toContain("「出口の IP（経路の最後の段の VPN）」を参照");
+  });
+});
+
 describe("VerificationService", () => {
   it("設定から対象・対象外を決め、対象の項目を実行順に1つずつ実行する", async () => {
     const { service, calls, audit } = createService();

@@ -25,21 +25,25 @@ const mocks = vi.hoisted(() => ({
   check: vi.fn(),
 }));
 vi.mock("../proxy-client/proxy-client.js", () => ({
-  executeVendorCommand: (providerId: string, input: unknown) => mocks.execute(providerId, input),
-  checkRunnerHealth: (providerId: string) => mocks.health(providerId),
+  executeVendorCommand: (providerId: string, input: unknown, runnerSlot?: string) => mocks.execute(providerId, input, runnerSlot),
+  checkRunnerHealth: (providerId: string, runnerSlot?: string) => mocks.health(providerId, runnerSlot),
   requestConnectionCheck: () => mocks.check(),
 }));
 
 const { buildApp: buildRawApp } = await import("../app.js");
 const { withAuthenticatedInject } = await import("../auth/test-support.js");
+const { createTestChainService } = await import("../multihop/chain-test-support.js");
 // Phase 25で追加した/v1/*の認可により、認証無しのapp.injectは401になるため、
 // 既存の統合テストはログイン済みCookie付きのinjectへ差し替えて呼び出す。
 function buildApp() {
-  return withAuthenticatedInject(buildRawApp());
+  return withAuthenticatedInject(buildRawApp({ connectionService: createTestChainService() }));
 }
 const { saveActiveProviderId, getActiveProvider } = await import("../providers/active-provider-store.js");
 const { saveConnectedLocation, reconcileLocation } = await import("../connection-state/connection-state-store.js");
+const { saveRoute } = await import("../multihop/route-store.js");
+const { routeQueue } = await import("../multihop/operation-queue.js");
 const { ProxyUnavailableError } = await import("../errors.js");
+const { deviceIdFor } = await import("../multihop/device-service.js");
 
 const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: "" });
 const ADGUARD_CONNECTED = "Connected to \x1B[1mTOKYO\x1B[0m in \x1B[1mTUN\x1B[0m mode, running on \x1B[1mtun0\x1B[0m";
@@ -74,6 +78,7 @@ describe("ベンダーの一覧と切替", () => {
     mocks.check.mockReset();
     mocks.check.mockResolvedValue(true);
     saveActiveProviderId("adguardvpn");
+    saveRoute({ version: 1, intent: "disconnected" });
   });
 
   it("GET /v1/providers: 有効化された順に、選択中・利用可否（ランナーの応答）を返す", async () => {
@@ -85,6 +90,17 @@ describe("ベンダーの一覧と切替", () => {
     ]);
   });
 
+  it("利用可否は、各ベンダーの出口デバイスの応答で判定する", async () => {
+    await app.inject({ method: "GET", url: "/v1/providers" });
+    expect(mocks.health).toHaveBeenCalledWith("adguardvpn", deviceIdFor({ provider: "adguardvpn", role: "exit" }));
+    expect(mocks.health).toHaveBeenCalledWith("mockproton", deviceIdFor({ provider: "mockproton", role: "exit" }));
+  });
+
+  it("切替の前の利用可否確認は、切替先の出口デバイスに向ける", async () => {
+    await app.inject({ method: "PUT", url: "/v1/providers/active", payload: { providerId: "mockproton" } });
+    expect(mocks.health).toHaveBeenCalledWith("mockproton", deviceIdFor({ provider: "mockproton", role: "exit" }));
+  });
+
   it("接続中に切り替えると、現在のベンダーを切断してから選択を更新し、再確認を通知する", async () => {
     const response = await app.inject({ method: "PUT", url: "/v1/providers/active", payload: { providerId: "mockproton" } });
     expect(response.statusCode).toBe(200);
@@ -92,10 +108,37 @@ describe("ベンダーの一覧と切替", () => {
     expect(state.adguardConnected).toBe(false);
     expect(mocks.execute.mock.calls.map(([id, input]) => `${id}:${input.resolvedArgv[0]}`)).toEqual(["adguardvpn:status", "adguardvpn:disconnect"]);
     expect(getActiveProvider().id).toBe("mockproton");
-    expect(mocks.check).toHaveBeenCalledTimes(1);
+    // 切断（経路の解除）も接続状態の再確認を通知するため、切替の通知を含めて 1 回以上。
+    expect(mocks.check).toHaveBeenCalled();
     const audit = readFileSync(process.env.AUDIT_LOG_FILE!, "utf8");
     expect(audit).toContain('"action":"switch-provider"');
     expect(audit).toContain('"provider":"adguardvpn"'); // 切断の記録（切断したベンダー）
+  });
+
+  it("切替は、旧出口の経路を解除してから提供元を更新する", async () => {
+    const seenActive: string[] = [];
+    const spied = withAuthenticatedInject(buildRawApp({
+      connectionService: createTestChainService({
+        applyChain: async () => {
+          seenActive.push(getActiveProvider().id);
+          return { ok: true as const };
+        },
+      }),
+    }));
+    const response = await spied.inject({ method: "PUT", url: "/v1/providers/active", payload: { providerId: "mockproton" } });
+    expect(response.statusCode).toBe(200);
+    expect(seenActive.length).toBeGreaterThan(0);
+    expect(seenActive.every((id) => id === "adguardvpn")).toBe(true);
+    expect(getActiveProvider().id).toBe("mockproton");
+  });
+
+  it("経路の解除（通信を止める適用）に失敗したら、提供元は変えず 502 にする", async () => {
+    const failing = withAuthenticatedInject(buildRawApp({
+      connectionService: createTestChainService({ applyChain: async () => ({ ok: false as const, blocked: false }) }),
+    }));
+    const response = await failing.inject({ method: "PUT", url: "/v1/providers/active", payload: { providerId: "mockproton" } });
+    expect(response.statusCode).toBe(502);
+    expect(getActiveProvider().id).toBe("adguardvpn");
   });
 
   it("接続していなければ切断せずに切り替える", async () => {
@@ -103,6 +146,49 @@ describe("ベンダーの一覧と切替", () => {
     const response = await app.inject({ method: "PUT", url: "/v1/providers/active", payload: { providerId: "mockproton" } });
     expect(response.statusCode).toBe(200);
     expect(mocks.execute.mock.calls.map(([, input]) => input.resolvedArgv[0])).toEqual(["status"]);
+  });
+
+  it("段数2以上の経路が接続中なら理由付き409で切替を拒否する", async () => {
+    const hop = (position: number, hopId: string, locationId: string) => ({
+      position, hopId, locationId, provider: "adguardvpn", deviceId: `device-${position}`, selection: "manual" as const, onFailure: "blockAll" as const,
+    });
+    saveRoute({
+      version: 1,
+      intent: "connected",
+      multiHop: true,
+      stageCount: 3,
+      spec: {
+        exit: { provider: "adguardvpn", locationId: "jp-tokyo" },
+        hops: [
+          { selection: "manual", hopId: "entry", provider: "adguardvpn", manualLocationId: "us-new-york", onFailure: "blockAll" },
+          { selection: "manual", hopId: "middle", provider: "adguardvpn", manualLocationId: "jp-osaka", onFailure: "blockAll" },
+        ],
+      },
+      plan: {
+        hops: [hop(1, "entry", "us-new-york"), hop(2, "middle", "jp-osaka")],
+        exit: hop(3, "exit", "jp-tokyo"),
+      },
+    });
+
+    const response = await app.inject({ method: "PUT", url: "/v1/providers/active", payload: { providerId: "mockproton" } });
+
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toMatchObject({ error: "provider_switching", message: expect.stringContaining("multihop") });
+    expect(getActiveProvider().id).toBe("adguardvpn");
+    expect(mocks.execute).not.toHaveBeenCalled();
+  });
+
+  it("経路の操作が順番待ちの間は、切替を拒否せず待たせてから切り替える", async () => {
+    let finish: () => void = () => {};
+    const busy = routeQueue.run(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const switching = app.inject({ method: "PUT", url: "/v1/providers/active", payload: { providerId: "mockproton" } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(getActiveProvider().id).toBe("adguardvpn");
+    expect(mocks.execute).not.toHaveBeenCalled();
+    finish();
+    await busy;
+    expect((await switching).statusCode).toBe(200);
+    expect(getActiveProvider().id).toBe("mockproton");
   });
 
   it("切断に失敗したら422で切り替えず、選択は元のまま", async () => {
@@ -156,13 +242,14 @@ describe("ベンダーの一覧と切替", () => {
     const switching = app.inject({ method: "PUT", url: "/v1/providers/active", payload: { providerId: "mockproton" } });
     await vi.waitFor(() => expect(mocks.execute.mock.calls.some(([, input]) => input.resolvedArgv[0] === "disconnect")).toBe(true));
 
-    expect((await app.inject({ method: "PUT", url: "/v1/connection", payload: { connect: false } })).statusCode).toBe(409);
+    // 接続系の操作は拒否せず、切替の順番待ちの後に実行する。
+    const queuedConnection = app.inject({ method: "PUT", url: "/v1/connection", payload: { connect: false } });
     expect((await app.inject({ method: "DELETE", url: "/v1/session" })).statusCode).toBe(409);
-    expect((await app.inject({ method: "PUT", url: "/v1/providers/active", payload: { providerId: "mockproton" } })).statusCode).toBe(409);
     expect((await app.inject({ method: "GET", url: "/v1/providers" })).statusCode).toBe(200);
 
     release();
     expect((await switching).statusCode).toBe(200);
+    expect((await queuedConnection).statusCode).toBe(200);
     // 切替が終われば他の操作は再び可能。
     expect((await app.inject({ method: "PUT", url: "/v1/connection", payload: { connect: false } })).statusCode).toBe(200);
   });

@@ -7,7 +7,7 @@ import { registerConnectionLocationsRoute } from "./routes/connection-locations.
 import { registerConnectionCityTabRoute } from "./routes/connection-city-tab.js";
 import { registerConnectionServersRoute } from "./routes/connection-servers.js";
 import { registerConnectionCitiesRoute } from "./routes/connection-cities.js";
-import { registerConnectionRoute } from "./routes/connection.js";
+import { registerConnectionRoute, type ConnectionRouteService } from "./routes/connection.js";
 import { registerConnectionCapabilitiesRoute } from "./routes/connection-capabilities.js";
 import { registerConnectionAvailableLocationsRoute } from "./routes/connection-available-locations.js";
 import { registerConnectionConfigRoute } from "./routes/connection-config.js";
@@ -22,6 +22,12 @@ import { registerGatewayRebootRoute } from "./routes/gateway-reboot.js";
 import { registerUiPreferencesRoute } from "./routes/ui-preferences.js";
 import { registerUserLocationRoute } from "./routes/user-location.js";
 import { requireOperatorSession } from "./auth/require-operator-session.js";
+import { registerConnectionChainRoute, type ChainRouteService } from "./routes/connection-chain.js";
+import { createProductionChainService } from "./multihop/chain-wiring.js";
+import { registerConnectionChainDeviceRoute } from "./routes/connection-chain-devices.js";
+import { createProductionDeviceService } from "./multihop/device-wiring.js";
+import { redactCliOutput } from "./lib/redact-cli-output.js";
+import type { DeviceService } from "./multihop/device-service.js";
 import { PlaceholderValidationError } from "./profile/placeholder-resolver.js";
 import { SettingsValidationError } from "./settings/settings-store.js";
 import { FavoriteLocationsError } from "./locations/favorite-locations-store.js";
@@ -57,7 +63,7 @@ function isSchemaValidationError(error: unknown): boolean {
  * 出力: ルート登録・エラーハンドラ設定済みのFastifyインスタンス。
  * 例: const app = buildApp(); await app.listen({ port: 3000 });
  */
-export function buildApp(options: { webHttpsEnabled?: boolean; logger?: FastifyServerOptions["logger"] } = {}) {
+export function buildApp(options: { webHttpsEnabled?: boolean; logger?: FastifyServerOptions["logger"]; chainService?: ChainRouteService; chainDevices?: DeviceService; connectionService?: ConnectionRouteService } = {}) {
   const app = Fastify({ logger: options.logger ?? true }).withTypeProvider<TypeBoxTypeProvider>();
   const secureSessionCookies = options.webHttpsEnabled === true;
 
@@ -69,6 +75,16 @@ export function buildApp(options: { webHttpsEnabled?: boolean; logger?: FastifyS
 
   //に基づくエラー種別→HTTPステータスのマッピング。
   app.setErrorHandler((error, request, reply) => {
+    // 経路 API の失敗は、段の位置（position）があれば併せて返す。
+    const chainError = error as Error & { statusCode?: number; error?: string; position?: number };
+    if (chainError.statusCode !== undefined && chainError.error !== undefined) {
+      reply.code(chainError.statusCode).send({
+        error: chainError.error,
+        message: chainError.message,
+        ...(chainError.position === undefined ? {} : { position: chainError.position }),
+      });
+      return;
+    }
     // スキーマ検証（body・パスパラメータ）の失敗もFastifyが`validation`を付けて渡す。入力エラーとして400にする。
     if (
       error instanceof PlaceholderValidationError ||
@@ -139,7 +155,7 @@ export function buildApp(options: { webHttpsEnabled?: boolean; logger?: FastifyS
       return;
     }
     if (error instanceof CommandExecutionError) {
-      reply.code(422).send({ error: "command_failed", exitCode: error.exitCode, stderr: error.stderr });
+      reply.code(422).send({ error: "command_failed", exitCode: error.exitCode, stderr: error.stderr === undefined ? undefined : redactCliOutput(error.stderr) });
       return;
     }
     request.log.error(error);
@@ -155,14 +171,18 @@ export function buildApp(options: { webHttpsEnabled?: boolean; logger?: FastifyS
   app.register(registerConnectionCityTabRoute);
   app.register(registerConnectionServersRoute);
   app.register(registerConnectionCitiesRoute);
-  app.register(registerConnectionRoute);
+  const connectionService = options.connectionService ?? createProductionChainService();
+  app.register(registerConnectionRoute, { service: connectionService });
+  app.register(registerConnectionChainRoute, { service: options.chainService ?? createProductionChainService() });
+  app.register(registerConnectionChainDeviceRoute, { devices: options.chainDevices ?? createProductionDeviceService() });
   app.register(registerConnectionCapabilitiesRoute);
   app.register(registerConnectionAvailableLocationsRoute);
   app.register(registerConnectionConfigRoute);
   app.register(registerConnectionLogRoute);
   app.register(registerConnectionGatewayRoute);
-  app.register(registerSessionRoute);
-  app.register(registerProvidersRoute);
+  // 出口のログアウトは、経路の操作と同じ順番待ちの中で行う（多段の経路を遮断にしてから、ログアウトする）。
+  app.register(registerSessionRoute, { chain: createProductionChainService() });
+  app.register(registerProvidersRoute, { disconnectRoute: (provider) => connectionService.disconnectOf(provider) });
   app.register(registerOperatorRoute, { secureSessionCookies });
   app.register(registerOperatorSessionRoute, { secureSessionCookies });
   app.register(registerVerificationsRoute);

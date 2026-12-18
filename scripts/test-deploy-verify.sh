@@ -63,4 +63,25 @@ if DEPLOY_VERIFY_EXTRACTED_DIR="$bundle" sh "$root/scripts/deploy-verify.sh" sta
   printf '%s\n' 'broken Compose bundle unexpectedly passed static verification' >&2
   exit 1
 fi
-printf '%s\n' 'deploy-verify static success, broken bundle rejection, and password argument checks passed'
+# 旧ランナーが compose up で起動する形（起動数 0 が無い）と、専用の網・固定 MAC を持つ形は、配布の検査で拒否される。
+fresh="$tmp/fresh"
+mkdir "$fresh"
+tar -xzf "$tmp/bundle.tar.gz" -C "$fresh"
+fresh_bundle=$(find "$fresh" -mindepth 1 -maxdepth 1 -type d -print -quit)
+expect_vendor_rejection() {
+  case_name=$1
+  sed_script=$2
+  case_dir="$tmp/case-$case_name"
+  cp -R "$fresh_bundle" "$case_dir"
+  grep -q '^    scale: 0$' "$case_dir/vendors/adguardvpn/compose.yml" || { printf '%s\n' 'fixture: scale 0 line is missing from the AdGuard runner' >&2; exit 1; }
+  sed -i "$sed_script" "$case_dir/vendors/adguardvpn/compose.yml"
+  if DEPLOY_VERIFY_EXTRACTED_DIR="$case_dir" sh "$root/scripts/deploy-verify.sh" static >"$tmp/$case_name.out" 2>&1; then
+    printf 'vendor compose case %s unexpectedly passed static verification\n' "$case_name" >&2
+    exit 1
+  fi
+  grep -q 'FAIL Compose adguard' "$tmp/$case_name.out" || { printf 'vendor compose case %s failed for an unexpected reason\n' "$case_name" >&2; exit 1; }
+}
+expect_vendor_rejection runner-started 's/^    scale: 0$/    scale: 1/'
+expect_vendor_rejection runner-fixed-mac 's/^    scale: 0$/    scale: 0\n    mac_address: "02:56:50:47:00:01"/'
+
+printf '%s\n' 'deploy-verify static success, broken bundle rejection, runner scale and MAC rejection, and password argument checks passed'

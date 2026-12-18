@@ -296,3 +296,280 @@
 - 検証用コンテナ・ネットワーク（vh-*、chain-*）は検証のために残している。終わったら片付ける。
 - 検証サーバのディスクは Proxmox で 96G に拡張し、ルートのパーティションと ext4 を拡張済み（94.9G）。
 - AdGuard の検証ログ（各ボリュームで約 100MB）と、前回の実験で登録した AdGuard の端末の整理が残っている（端末の削除は利用者が行う）。
+
+## 18. 段の間ごとにネットワークを分ける構成の検証（AdGuard VPN 3 段・2026-12-13 実施）
+
+構成: 1 段目（外側）─ 網 ─ 2 段目 ─ 網 ─ 3 段目（出口）。中段のコンテナは 2 つの網につなぐ。イメージは `aglogin-hop`、ログインは `aglogin-test4`・`test3`・`test2`（MAC は section 14〜16 の値）。内側の段は既定経路を前の段へ向け、中継の段は「内側の網からトンネルへ」と戻りだけを許可して NAT する。
+
+成立したこと:
+- 3 段の接続。出口の IP は段ごとに順に変わった（KR → HK → SG 表示）。出口から 10 MB を全量取得し、3 つのトンネルすべてで受信が増えた。
+- 中段を 2 つの網につないでもログインは保たれた。接続中のコンテナに網を追加しても VPN は切れなかった。
+- 出口から 1 段目の網へは届かない。
+- 中段の VPN プロセスを強制終了すると、出口の通信は止まった。
+- 段の間の網を `--internal`（外につながらない）にすると、中段のコンテナを再起動して経路と規則が消えても、出口の通信は外へ出なかった。
+- 模擬の LAN 機器（ホストのネットワーク名前空間）→ ホスト → 出口 → 3 段 の通信が成立した（10 MB）。ホストには、出口の網への転送の許可（`DOCKER-USER`）、LAN 用の経路表、送信元の書き換え（masquerade）が要る。
+
+成立しなかったこと・注意:
+- 通常の網（外につながる）では、中段の再起動で出口の通信が VPN の外へ出た。
+- `--internal` の網では Docker の名前解決が外へ問い合わせない。内側の段は `/etc/resolv.conf` に外部の DNS を指定する必要があった。
+- VPN プロセスの強制終了後は、コンテナを再起動しないと再接続できないことがあった。`adguardvpn-cli disconnect` が応答しないことが 1 回あった。
+- 出口の VPN が切れると、出口コンテナ自身の通信は前の段の VPN から出る（ホストの回線からは出ない）。出口の Kill Switch は必要。
+- `ping -M do` は、この検証用イメージでは全サイズで失敗した（56 バイトも失敗するため、コマンドが DF 指定に対応していないとみられる）。MTU は測れていない。
+
+未確認:
+- Proton VPN（`aproton-p1`・`p2` のログインは期限切れ）、提供元の混在、4 段以上、長時間の安定性。
+- 外側の段（段数 1 では出口）のコンテナを再起動したときの漏れ。この段は外につながる網にいるため、網の分け方だけでは防げない。
+
+## 19. 通信サイズ測定用 ping と、起動数 0 のイメージ作成の確認（2026-12-13 実施・作業 1.1）
+
+検証サーバ（Docker 29.1.3、Compose 2.40.3）で、AdGuard VPN ランナーと同じ土台（`node:22-alpine`）に `apk add iputils iproute2 nftables` を足した試作イメージを使った。VPN のログインは使っていない。
+
+### ping（分割禁止の指定）— 可
+- 経路の最大サイズ（MTU）を 1400 にした Docker ネットワーク上の相手へ、`ping -M do -c1 -W2 -s <サイズ> <相手>` を実行した（コンテナに `--cap-add NET_RAW` が要る）。
+- ペイロード 1372（IP 全体 1400）: 成功。ペイロード 1373（IP 全体 1401）: `ping: sendmsg: Message too large` で失敗（終了コード 1）。
+- 通る最大が 1372、通らない最小が 1373 と一意に決まり、`findPathMtu` の二分探索に使える。BusyBox の ping ではなく `iputils` を入れる必要がある。
+
+### 起動数 0 の Compose — 可
+- サービスに `scale: 0` を付けても、`docker compose build <サービス>` でイメージが作られた。`docker compose up -d <サービス>` はコンテナを 0 個のまま成功し、`ps -a` に何も出ない。
+- `docker compose pull` は、ビルドで作るイメージ（レジストリにないもの）では `pull access denied` になる。取得が要るのは基底イメージだけで、`build` が自動で取得する。取得だけを行うなら `pull --ignore-buildable` を使う。
+
+### 検証サーバの注意
+- `docker0`（既定のブリッジ）が存在せず、既定ネットワークを使うビルドが `adding interface ... to bridge docker0 failed: Device does not exist` で失敗した。今回は `build.network: host` で回避した。ユーザー定義のネットワークは作れる。Docker の再起動は、稼働中のスタックを止めるため行っていない。
+
+## 20. 段コンテナの作り方でのログイン保持の確認（作業 1.2・2026-12-13 実施）
+
+結論:
+- **ログインは残った。** 作り直し・2 つ目の網の追加と取り外し・再起動の 3 操作のいずれの後も、`adguardvpn-cli status` は「ログインなし」を返さず、「VPN is disconnected」（ログイン済みで未接続）を返した。MAC（`02:42:ac:11:00:20`）と、インターフェース名（`eth0`）は、どの操作の後も変わらなかった。ログインを失う操作はなかった。
+- **接続は、どの操作の後も成立しなかった（未確認）。** 原因は、検証サーバから外へ出る ping（ICMP）が届かないこと。CLI は接続先の選定に ICMP の応答を使うため、「Failed to ping location」→「None of the endpoints are available」で失敗する。TCP 443 は外へ出られる。ホストの名前空間からでも、1.1.1.1・8.8.8.8 への ping は 100% 失われた（ゲートウェイ 192.168.3.251 までは届く）。段コンテナ固有の問題ではなく、検証サーバの外向きの経路の問題とみられる。
+- **外部 DNS の `resolv.conf` は、CLI が書き換えるところを観測できなかった。** 接続の試行の前後で内容（`nameserver 1.1.1.1` / `8.8.8.8`）は変わらなかった。「書き換えられても接続できる」は、接続が成立していないため確認できていない。
+
+使った保存領域:
+- `aglogin-test4` は、試した 4 つの MAC（`02:42:ac:11:00:20`・`21`・`30`・`31`）のどれでも「ログインなし」だった。この保存領域は、今回は使わなかった。
+- 代わりに `aglogin-test2`（section 14・15 の MAC A `02:42:ac:11:00:20` で登録）を使った。元の保存領域は読むだけにし、作業には複製（`ag12-work`）を使った。複製から、停止時に残った `vpn.pid`・`vpn.socket` を削除した。
+- 同じく `aglogin-test3`（MAC B `02:42:ac:11:00:21`）も、ログイン済み（「VPN is disconnected」）であることを確認した（複製で確認）。
+
+使ったコマンド（要点）:
+```
+# 網の作成（段の網・検証用。ホストの経路は変えていない）
+docker network create --driver bridge --subnet 172.31.60.0/24 --gateway 172.31.60.1 ag12-outer
+
+# 保存領域の複製（元は読むだけ）
+docker volume create ag12-work
+docker run --rm --network none -v aglogin-test2:/src:ro -v ag12-work:/dst alpine:3.20 sh -c 'cp -a /src/. /dst/ && rm -f /dst/vpn.pid /dst/vpn.socket'
+
+# 作り直し（インターフェース名 eth0 を指定・MAC 固定・同じ保存領域・resolv.conf を渡す）
+docker run -d --name ag12-node \
+  --network "name=ag12-outer,driver-opt=com.docker.network.endpoint.ifname=eth0" \
+  --ip 172.31.60.10 --mac-address 02:42:ac:11:00:20 \
+  --hostname aitest --user 10001:10001 --cap-add NET_ADMIN --device /dev/net/tun --init \
+  -v ag12-work:/home/vpngwgui/.local/share/adguardvpn-cli \
+  -v /home/ubuntu/ag12-work/resolv.conf:/etc/resolv.conf \
+  --entrypoint /usr/local/bin/docker-entrypoint.sh aglogin-hop sleep infinity
+
+# 2 つ目の網の追加と取り外し（eth1 を指定）
+docker network create --driver bridge --subnet 172.31.61.0/24 --gateway 172.31.61.1 ag12-inner
+docker network connect --driver-opt com.docker.network.endpoint.ifname=eth1 --ip 172.31.61.10 ag12-inner ag12-node
+docker network disconnect ag12-inner ag12-node
+
+# 再起動
+docker restart ag12-node
+
+# 確認（各操作の後に実行）
+docker exec ag12-node adguardvpn-cli status
+docker exec ag12-node ip -br link
+docker exec ag12-node cat /etc/resolv.conf
+docker exec ag12-node adguardvpn-cli connect -l JP
+docker exec ag12-node node -e "fetch('https://ipinfo.io/country')..."   # 出口の国
+```
+
+各操作の結果:
+
+| 操作 | インターフェース | ログイン（status） | 接続（connect -l JP） |
+| --- | --- | --- | --- |
+| 初回の作成 | eth0（MAC ...20） | VPN is disconnected（ログイン済み） | 失敗（ping が届かない） |
+| (a) 作り直し | eth0（MAC ...20） | ログイン済み | 失敗（同じ） |
+| (b) 2 つ目の網を追加 | eth0 と eth1（eth1 は 172.31.61.10） | ログイン済み | 試していない（網の追加だけ確認） |
+| (b) 2 つ目の網を取り外し | eth0 のみ | ログイン済み | 失敗（同じ） |
+| (c) 再起動 | eth0（MAC ...20） | ログイン済み | 失敗（同じ） |
+
+補足:
+- 接続の失敗の詳細: `tunnel.log` に「Device tun0 opened」の後、「Failed to ping location」が 5 秒ごとに出て、約 15 秒後に「Number of connection attempts exceeded」で終わる。`app.log` の最後は「Failed to start the VPN service in the background: Disconnected」。
+- 外へ出る経路の確認（ホストの名前空間の busybox ping。`--network host`）: 1.1.1.1 と 8.8.8.8 は 100% 損失、192.168.3.251 は応答あり。`traceroute` は 2 ホップ目から応答がない。
+- 出口の国の確認（`ipinfo.io` が JP）は、VPN に接続していない素の状態でも JP だった。このため、出口の国での判定には使えない（ゲートウェイ側の経路の影響）。
+- 本番ランナー（`vpngwgui-runner-adguardvpn-1`）の `adguardvpn-cli status` は、この確認の途中（2026-12-13 05:5x 頃）に「You are not logged in」を返した。本番の保存領域（`vpngwgui_adguard-data`）には触れていない。ログインの失効の原因は未確認。要確認。
+
+後片付け（済）:
+- 段コンテナ `ag12-node`・`ag12-t3c`、網 `ag12-outer`・`ag12-inner`、保存領域（`ag12-*`）、検証用の一時ファイル（サーバ上の `ag12-work`）を削除した。
+- 検証用に pull した `alpine:latest` は削除した（以後は、既存の `alpine:3.20` を使った）。
+- 元の保存領域（`aglogin-test`・`test2`・`test3`・`test4`）は残した（内容は変更していない）。
+- 作業の資材（スクリプトと `resolv.conf`）は、作業ツリーの `.cc-sdd-bootstrap/tmp/ag12/` に残した。
+
+次に必要なこと:
+- 接続の確認には、検証サーバから外へ ICMP（ping）が届く経路が要る。ゲートウェイ側の ICMP の扱いを確認するか、ICMP が届く別の環境で、同じ手順（作り直し・網の追加と取り外し・再起動の後の `connect`）を再実行する。
+- `resolv.conf` を CLI が書き換えるかどうかは、接続が成立してから確認する。
+- 本番ランナーのログインの状態を、利用者が確認する。
+
+### 20.1 作り直しの再試験（接続・出口 IP・resolv.conf の書き換え・2026-12-13 08:07〜08:09・作業 1.2 の再試験）
+
+前提と位置づけ:
+- §20 末尾の「次に必要なこと」（外への ICMP の再確認、CLI の `resolv.conf` の書き換えの確認）は、この再試験で**解消した**。§20 本体は、その時点の記録として変更していない。
+- 再試験の前に、検証サーバの既定ゲートウェイを 192.168.3.1 に変えた（利用者の許可）。旧経路（ゲートウェイ 192.168.3.251）では、外への ICMP が届かず接続の選定に失敗していた。既定ゲートウェイを変えた後は、ホストの `ping`（alpine の `--network host`）で 1.1.1.1・8.8.8.8・192.168.3.1 が 0% 損失になり、接続が成立した。旧経路の ICMP が止まった原因は、この再試験では切り分けていない。
+- 元の保存領域 `aglogin-test2` は読むだけにし、複製 `t12-work` を使った。段コンテナ `t12-node` は MAC `02:42:ac:11:00:20` 固定、`eth0` の名前指定、同じ保存領域、`resolv.conf` を bind mount で渡した。渡したファイルは外部 DNS（1.1.1.1 と 8.8.8.8）で、CLI の実行ユーザー（uid 10001）が書けるように 0666 にした（owner はホストの ubuntu。コンテナ内では node 表示）。2 つ目の網 `t12-inner` は `--internal`。
+
+出口 IP の確認方法:
+- 接続前（未接続）と接続後の出口を、`node` の `fetch('https://ipinfo.io/json')` で取った（コンテナ内から）。接続前は VPN を通らない素の出口。検証サーバ自体が日本のため、「国が JP」は VPN 経由の証拠にならない。変化（IP と都市）で VPN 経由を示す。
+
+出口の比較（接続前・接続後）:
+
+| 状態 | 出口 IP | 国 | 都市 |
+| --- | --- | --- | --- |
+| 接続前（未接続・素の経路） | 133.201.126.228 | JP | Yokosuka |
+| 接続後（TOKYO に接続） | 156.146.34.246 | JP | Tokyo |
+| 接続後（LOS ANGELES に接続・`connect US`） | 149.34.247.161 | US | Los Angeles |
+| 切断後（素の経路に戻る） | 133.201.126.228 | JP | Yokosuka |
+
+結論:
+- **ログインは、確かめた全操作の後も残った。** 作り直し・2 つ目の網の追加と取り外し・再起動（切断中と接続中の両方）の後の `status` は、どれも「VPN is disconnected」（ログイン済み・未接続）。MAC と `eth0` は変わらなかった。ログインを失う操作はなかった。
+- **接続は、どの操作の後も成立し、出口 IP が変わった。** 各操作の後に `connect -l JP` が「Successfully Connected to TOKYO」を返し、出口 IP は接続前（133.201.126.228）から 156.146.34.246 に変わった。接続先を US にすると、出口は US（149.34.247.161）になった。
+- **CLI による `resolv.conf` の書き換えは、どの操作の後も起きなかった。** CLI の実行ユーザー（uid 10001）が書ける 0666 の状態で、作り直し・網の追加と取り外し・再起動・接続・切断・接続先の変更の前後の内容と mtime（08:07:32）は変わらなかった。
+- **書き換えを模擬しても接続できた（模擬・補助）。** root で `/etc/resolv.conf` を `nameserver 9.9.9.9` に書き換え（この書き換えは CLI によるものではなく模擬）、その後に接続 → 「Successfully Connected to TOKYO」、出口 IP は 156.146.34.246。切断後も書き換えた内容のままだった。
+
+各操作の結果（接続・出口は接続後の値）:
+
+| 操作 | インターフェース | ログイン（status） | 接続（connect JP） | 出口 IP | resolv.conf |
+| --- | --- | --- | --- | --- | --- |
+| 作り直し（複製の保存領域・MAC 固定） | eth0（MAC ...20） | ログイン済み | 成功（TOKYO） | 156.146.34.246 | 変わらず |
+| 2 つ目の網を追加 | eth0 と eth1（`--internal`） | ログイン済み | 成功（TOKYO） | 156.146.34.246 | 変わらず |
+| 2 つ目の網を取り外し | eth0 のみ | ログイン済み | 成功（TOKYO） | 156.146.34.246 | 変わらず |
+| 再起動（切断中） | eth0 | ログイン済み | 成功（TOKYO） | 156.146.34.246 | 変わらず |
+| 再起動（接続中に行った場合） | eth0 | ログイン済み（再起動で切断） | 成功（TOKYO） | 156.146.34.246 | 変わらず |
+| 接続先を US に変更 | eth0 | ログイン済み | 成功（LOS ANGELES） | 149.34.247.161（US） | 変わらず |
+| 模擬の書き換え（root で 9.9.9.9） | eth0 | ログイン済み | 成功（TOKYO） | 156.146.34.246 | 9.9.9.9（模擬の内容） |
+
+本番ランナーの状態（参考）:
+- 出典: 2026-12-13 08:09 に、検証サーバ上で `docker exec vpngwgui-runner-adguardvpn-1 adguardvpn-cli status`（読み取りのみ）。結果は「VPN is disconnected」（ログイン済み・未接続）。本番の保存領域には書き込んでいない。
+
+後片付け（済・08:09）:
+- `t12-node`・`t12-outer`・`t12-inner`・`t12-work` を削除した。`resolv.conf` は作業用ファイルなので、サーバ上の `/home/ubuntu/t12/` ごと削除した。サーバ上の一時スクリプトも削除した。元の保存領域 `aglogin-test2` は変更していない。
+- 作業スクリプト（gitignore 対象）: `.cc-sdd-bootstrap/tmp/task-1-2/t12.sh`。
+
+
+## 21. 検証サーバの LAN 役と配置手順（作業 1.3・2026-12-13 実施・修正の再投入）
+
+結論:
+- **LAN 役の作成・確認・削除は成立した。** 片付けの後に作成した LAN 役から、ホスト（10.220.0.1）・ゲートウェイ（192.168.3.1）・外（HTTPS で 1,000,000 バイトを全量取得）へ通信できた（個別 3 件 PASS、総合 PASS。`f02`・`f17`）。作成・削除・作成も行った（`f13`・`f14`・`f17`）。
+- **AdGuard VPN だけの Compose の配置は成立した。** 片付けと配置を 2 周し（`f15`〜`f19`）、最後に配置を行った（`f20`）。最終状態は api・proxy・web・runner-adguardvpn の 4 コンテナが稼働し、LAN 役も作成済み（`f21`）。ProtonVPN の構成は含めていない。
+- **片付け（teardown）は、停止の前に検証済みの退避を作る。** 退避に失敗したら停止せず、旧構成（コンテナ 4 つ・`/opt/vpngwgui`）が残る（`f04`）。
+- **照会が失敗したら、「無し」と見なさずに止まる。** docker の `ps` と systemctl の照会を偽物で失敗させると、残留確認は非 0 で止まった（`f07`・`f09`）。
+- **配置の完了判定を強めた。** 稼働中のサービスが 0 件なら失敗（`f11`）、api・proxy・web・runner-adguardvpn のいずれかが欠ければ失敗（`f12`）。
+- **転送は SCP にした。** サーバ上の作業先（`mktemp -d`）へ scp で送り、ロックを取ってから実行する。終了時に、成功でも失敗でも、サーバ側の作業先（`~/vgw-lab/runs/run.*`）と手元の作業先（`.cc-sdd-bootstrap/tmp/verify-place/run.*`）が残らないことを確かめた（18 件の旧版の残りは削除済み）。
+- 配置後、LAN 役から外への通信は遮断される（想定どおり。経路未接続のプロキシの遮断が LAN 方向を止める）。そのため、外への確認は片付けの後の状態で行う（`f14` は配置が残った状態での作成のため失敗。`f17` で通過）。
+- AdGuard のログインは失われたまま（「判明したこと」の 8）。再ログインは利用者が行う。本作業ではログイン操作をしていない。
+
+スクリプト（検証サーバ上で動くものと、手元から呼ぶもの）:
+- `e2e/hosted/lib/lan-role.sh`（検証サーバ上）: 今回は変更なし。`up`・`check`・`status`・`down` の仕様は前回のとおり。
+- `e2e/hosted/lib/verify-place-remote.sh`（検証サーバ上で root）: `place <bundle>`・`teardown`・`residue`・`status`。今回の修正:
+  - `teardown` は、停止の前に `backup_current`（検証済みの退避）を行う。退避に失敗したら止まり、停止しない。停止は `stop_current` を `place` と共通に使う。
+  - 照会（`project_containers`・`unit_running`）は、`$()` の中で `die` しない。呼び出し側は `ids=$(project_containers) || die ...` の形で受け、失敗を「無し」と見なさない。
+  - systemctl の状態は文字列で判定する。`active`・`activating`・`reloading`・`deactivating` は「残り」、`inactive`・`failed`・`unknown` は「なし」、それ以外は照会の失敗として止める。
+  - 完了判定: `docker compose ps --status running --services` の出力が空なら失敗。期待するサービス（`expected_services`: api・proxy・web・runner-adguardvpn）のいずれかが無ければ失敗。
+  - 配置・片付けは `flock`（`/run/vgw-place.lock`）で直列化する（従来どおり）。
+- `e2e/hosted/lib/verify-place.sh`（手元）: `lan-up`・`lan-check`・`lan-down`・`place`・`status`・`teardown`。今回の修正:
+  - 呼び出しごとに、手元の作業先（`.cc-sdd-bootstrap/tmp/verify-place/run.XXXXXX`、`mktemp -d`）を作り、終了時に `trap` で消す。共有の `work/payload` は使わない。
+  - サーバへは、ssh の標準入力に tar を流さず、`mktemp -d` の作業先（`~/vgw-lab/runs/run.XXXXXX`）へ `scp` で送る。その後、ロック（`~/vgw-lab/run.lock`）を取って実行する。
+  - サーバ上の作業先は、実行の `sh -c` の中で `trap` により終了時に消す。転送などが途中で失敗した場合は、手元の終了時の処理（`cleanup`）が消しに行く。
+  - `VGW_PLACE_FAIL_AT` は `backup`・`stop`・`up` のいずれか以外を拒否する（リモートの命令へそのまま埋め込むため）。
+  - 終了コードは、その処理の終了コードである。
+- SSH のホスト鍵は固定しない（`StrictHostKeyChecking=no`）。検証専用の使い捨てサーバのための許容であり、本番の鍵管理には使わない。パスワードはファイル・記録に書かず、`VERIFY_SSH_PASSWORD` の環境変数だけから `sshpass -e` で渡す。ログにパスワードの文字列は含まれない（確認済み）。
+
+LAN 役の構成（変更なし）:
+- 名前空間 `vgwlan`（`eth0` 10.220.0.2/24、既定経路は 10.220.0.1）と、ホスト側の仮想ケーブル `vgwlan-h`（10.220.0.1/24）。DNS は `/etc/netns/vgwlan/resolv.conf`。
+- ホストの既定経路（192.168.3.1）・`ip_forward`（既に 1。変更しない）・既存の nft テーブルには触れない。転送と送信元の書き換えは専用のテーブル `ip vgwlan_lan` だけで行う。
+
+配置の手順（`verify-place.sh place`）:
+1. 手元で bundle を作る（または `VGW_BUNDLE_FILE` の指定を使う）。サーバ上の作業先を作り、補助スクリプトと bundle を scp で送り、共有ロックを取る。LAN 役を作る（`vgwlan-h` が無いとホスト準備の確認が失敗するため）。
+2. 検証（旧構成には触れない）: bundle を一時ディレクトリへ展開し、必要なファイルが揃うこと、`host-preparation.sh` の構文、配置と同じ `.env` での `docker compose config -q`（Compose 定義の検証）を確かめる。どれか失敗なら、ここで止める。
+3. 退避: 旧構成（`/opt/vpngwgui`・本プロジェクトのコンテナ・ホスト準備の記録のいずれか）があるときだけ行う。初回は退避をスキップし、判定の内容を記録する。退避するもの: `/opt/vpngwgui`、`/etc/vpngwgui`、unit、ホスト準備の記録、再起動要求の場所、本プロジェクトの名前付きボリューム（compose の label で列挙し、`*-socket` を除外）、稼働中のコンテナの home（`docker cp`。空の home は「空」とログに残して許容する）、コンテナの Mounts が報告する保存領域（同じ除外規則）。退避の後に `tar -tzf` を確かめ、`SHA256SUMS`（自分自身を除く）を作り、`sha256sum -c` で照合する。どれか失敗なら、停止に進まず止める。
+4. 停止: `compose down --remove-orphans`（`-v` なし）。失敗したら、以降に進まず止める。
+5. 撤去: ホスト準備の記録があれば、常駐（`vpngwgui-slot-worker`）を先に止めてから `host-preparation remove`。解除後に、記録・ガードのテーブル・ガードの unit・常駐が残っていないことを確かめる。旧 installer の unit と空の `/var/lib/vpngwgui-host-ctl` を外す。
+6. 配置: 検証済みの bundle を `/opt/vpngwgui` に置く。`.env` は検証の段階で書いてあり、AdGuard VPN だけ（`VPN_PROVIDERS=adguardvpn`・`LAN_IFACE=vgwlan-h`・`COMPOSE_FILE=docker-compose.yml:vendors/adguardvpn/compose.yml`・`WEB_PORT=18080`・TLS 無効）。
+7. ホスト準備: `check` → `apply --yes` → `status`。
+8. 網の整理: `172.31.40.0/24` と実際に重なる Docker 網を探す。検証用に作られた網として名前が完全一致するもの（`chain-ag`・`chain-b`・`chain-d`・`chain-pr`・`chain-x`）だけを、接続中のコンテナが無いことを確かめて撤去する（定義は退避する）。それ以外の重なりは自動では消さず止める。
+9. 起動: `compose up -d --build` → `ps` → 完了判定（稼働中のサービスの一覧が空でなく、api・proxy・web・runner-adguardvpn が揃うこと）。
+
+片付けの手順（`verify-place.sh teardown`。同じロックの中）:
+1. 退避: 旧構成があるときだけ、3 と同じ検証済みの退避を作る。退避に失敗したら、以降に進まず止める（停止しない）。
+2. `compose down --remove-orphans`（`-v` なし）。失敗したら止める。停止後にコンテナが残っていないことを確かめる（照会の失敗も止める）。
+3. ホスト準備の解除（上の 5 と同じ。常駐を先に止め、解除後の残りを確かめる）。
+4. プロキシが作ったテーブル（`inet vpngw_multihop`・`inet vpngwgui`）を削除する。
+5. LAN 役を削除する（`lan-role.sh down`）。
+6. 残留を検査する（名前空間・veth・nft テーブル（`vgwlan_lan`・`vpngw_multihop`・`vpngwgui`・`vpngwgui_guard`）・Compose・ホスト準備の記録・ガードの unit・`/etc/netns/vgwlan`・常駐）。照会が失敗すれば止め、1 つでも残れば非 0。
+
+修正前の欠陥の再現（RED。`.cc-sdd-bootstrap/tmp/final/red/` 以下。修正前の版を実機で動かした結果）:
+
+| 記録 | 内容 | 結果 |
+|---|---|---|
+| `red/00-manual-backup.log` | 試験の前に、稼働中の `/opt/vpngwgui` と runner の home を手で退避した（安全のため） | 退避のディレクトリを作成 |
+| `red/01-old-teardown.log` | 修正前の `teardown` を稼働中の構成に対して実行した | 終了コード 0。退避は作られず（`~/vgw-backup` の最新は以前のもの）、停止した。欠陥 1 を再現 |
+| `red/03-old-residue-query-fail.log` | 修正前の `residue` に、`docker ps` だけ失敗する偽の docker を与えた | 「失敗: docker ps が失敗しました」と表示された後に「片付け後の残りなし」、終了コード 0。照会の失敗を通過させた。欠陥 2 を再現 |
+| 作業先の残り | 修正前の版を繰り返した後、`~/vgw-lab/runs/run.*` が 18 件残っていた | 欠陥 4（作業先の後始末がない）を再現 |
+
+段 12（未定義サービスの参照）の修正前の再現: 修正前の版にも `docker compose config -q` による Compose 定義の検証があり（`prepare_bundle`）、未定義サービスの参照は修正前の版でも停止の前に止まった。そのため、「修正前の版で旧構成が壊れうる」は再現されなかった。試験データは、`volumes` を正しい定義のまま、`api` に `depends_on: [ghost]` を入れた、YAML とスキーマが正しい compose にした（修正後の `f05`）。
+
+修正後の実行（GREEN。`.cc-sdd-bootstrap/tmp/final/f*.log`。終了コード）:
+
+| 段 | 内容 | 終了コード | 記録 |
+|---|---|---|---|
+| f01 | 修正後の片付け（退避が先に作られる。旧構成は `/opt/vpngwgui` のみ残っていた） | 0 | 退避完了（SHA256SUMS の照合 OK）→ 停止 → 残りなし |
+| f02 | LAN 役の作成と確認（片付けの後） | 0 | 個別 3 件 PASS・総合 PASS |
+| f03 | 正常な bundle の配置（退避・停止・撤去・配置・ホスト準備・起動・完了判定） | 0 | 稼働中: api proxy runner-adguardvpn web |
+| f04 | 退避の強制失敗（`VGW_PLACE_FAIL_AT=backup`）で `teardown` を実行 | 1 | 停止せず、コンテナ 4 つと `/opt/vpngwgui` が残った |
+| f05 | 未定義サービス（`depends_on: [ghost]`）の bundle を配置 | 1 | 「service "api" depends on undefined service "ghost"」。停止の前に止まり、旧構成（コンテナ 4 つ・`/opt/vpngwgui`）が残った |
+| f06 | 退避の強制失敗（配置の経路。`VGW_PLACE_FAIL_AT=backup`） | 1 | 旧構成（コンテナ 4 つ）が残った |
+| f07 | `residue` で `docker ps` の照会だけ失敗させる（偽の docker） | 1 | 「docker ps が失敗しました（残留の照会。残りなしとは見なしません）」 |
+| f08 | 通常の `teardown`（退避 → 停止 → 解除 → LAN 役の削除 → 残留確認） | 0 | 残りなし |
+| f09 | `residue` で systemctl の照会だけ失敗させる（片付けの後の状態） | 1 | 「systemctl の照会が失敗しました（vpngwgui-slot-worker.service）」 |
+| f10 | LAN 役の作成（完了判定の試験の準備） | 0 | 個別 3 件 PASS |
+| f11 | 完了判定: 稼働中サービスの一覧が 0 件（偽の docker で `--status running --services` の出力を空にした） | 1 | 「稼働中のサービスが 0 件です（配置は完了していません）」 |
+| f12 | 完了判定: runner-adguardvpn が欠ける（偽の docker で api・proxy・web だけ出力） | 1 | 「期待するサービスが稼働していません: runner-adguardvpn」 |
+| f13 | LAN 役の削除 | 0 | 削除（ただし表示文言は下の「判明したこと」の 3 を参照） |
+| f14 | LAN 役の作成（配置が残った状態。外への確認の前に、経路未接続のプロキシが LAN 方向を遮断している） | 1 | ホストは到達、ゲートウェイと外は失敗（想定どおり。作成自体は成功） |
+| f15 | 配置（1 周目） | 0 | 配置完了 |
+| f16 | 片付け（1 周目） | 0 | 残りなし |
+| f17 | LAN 役の作成（片付けの後） | 0 | 個別 3 件 PASS・総合 PASS（外への通信を確認） |
+| f18 | 配置（2 周目） | 0 | 配置完了 |
+| f19 | 片付け（2 周目） | 0 | 残りなし |
+| f20 | 配置（最終。AdGuard VPN だけの構成を残す） | 0 | 配置完了 |
+| f21 | 状態の表示 | 0 | 4 コンテナ稼働、LAN 役あり |
+| f22 | Compose 定義の不正（YAML の構文エラー） | 1 | 停止の前に止まり、旧構成が残った（コンテナ 4 つ・`/opt/vpngwgui`） |
+| f23 | 必要なファイルの欠落（`docker-compose.yml` が無い bundle） | 1 | 「bundle に必要なファイルがありません（または空です）: docker-compose.yml」。旧構成が残った |
+
+確認の結果（修正の 5 点と既存の試験）:
+- 退避が停止より前に作られ、検証（`sha256sum -c`）が通る（f01・f08・f16・f19）。退避に失敗すると停止しない（f04・f06）。
+- 照会の失敗（docker・systemctl）は、「残りなし」と見なさず非 0 で止まる（f07・f09）。
+- 完了判定: 稼働 0 件（f11）、不足（f12）のいずれも失敗する。正常な配置は通る（f03・f15・f18・f20）。
+- SCP 経由の配置が成功し、サーバ上の `runs/run.*` と手元の作業先が、成功時・失敗時とも残らない（f03 の後は旧版の残り 18 件から増えず、f22・f23 の後は 0 件。片付けの 2 周の後も増えなかった）。
+- 未定義サービス参照（f05）と YAML の不正（f22）の compose は、旧構成（コンテナ 4 つ・`/opt/vpngwgui`）を残して止まる。必要なファイルの欠落（f23）も同様。
+- (a) 退避の失敗（f06）、(b) 不正な bundle（f23）、(c) 片付けの後の残り（f08・f16・f19 は残りなし）、(d) 作成→削除→作成（f10→f13→f14→f17）と、片付け→配置の 2 周（f16→f18→f19→f20）、(e) LAN 役→ホスト経由で外へ（f02・f17 で個別 3 件 PASS）を再実行した。劣化は見られなかった。
+- 静的検査: `sh -n`（3 ファイルとも OK）、`shellcheck -S warning`（3 ファイルとも終了コード 0）。
+- レビュー指摘への対応（解除の unit 判定）: `host_prep_remove` の `systemctl cat` の失敗を不在と見なしていた箇所を、`systemctl show -p LoadState` による `unit_exists` に置き換えた（not-found のみ不在。照会の失敗は止める）。偽の systemctl による単体試験（`.cc-sdd-bootstrap/tmp/final/unit/u1-io-error.log`）では、照会が I/O エラーのとき解除が呼ばれず非 0 で止まった。not-found（`u2-not-found.log`）では解除を呼び、unit が存在する（`u3-loaded.log`）では停止してから解除を呼んだ。実機の片付け・LAN 役・退避の失敗・配置の再実行（`g01`〜`g04`）も終了コード 0 または想定の非 0 で、劣化はなかった。
+
+判明したこと:
+1. 検証サーバに `ping` が無かった。`iputils-ping` を apt で導入し、`~/claude-installed.md` に 1 行追記した（前回の作業の記録。今回は新たな導入なし）。
+2. 作業前から `docker0` が無かった。実行中のコンテナが 0 件であることを確かめてから、`systemctl restart docker` で作り直した（前回の作業の記録）。
+3. `lan-role.sh down` は、削除した後も「無かったものは何もしていません」と表示する（表示文言の誤り。動作は正しい。文言は本体の修正対象外のため未修正）。
+4. 旧 installer の host reboot の記録（`vpngwgui-reboot.*`・`/var/lib/vpngwgui-host-ctl`）が残っていて、新しい host-preparation の apply が所有権の競合で止まった。退避してから外す処理を入れた（前回の作業の記録）。
+5. api のビルドで `Swagger schema validation failed`（`/v1/connection/gateway` の `gatewayGuard.lastUpdatedAt`）の警告が出る。ビルドは完了する。今回の変更より前からのものとみられ、後続で確認する。
+6. 起動直後のガード（`inet vpngwgui_guard`）は `LAN_IFACE` からの転送を破棄する。プロキシが lease を出している間だけ通る。
+7. 配置後、プロキシの `inet vpngw_multihop` が LAN 方向を遮断する（経路未接続の既定の遮断）。このため、配置が残った状態では LAN 役の外への確認は失敗する（f14）。
+8. AdGuard のログインが失われた（前回の作業の記録）。以後は、稼働中のコンテナの home を停止の前に退避する（f01・f04 などで確認）。
+9. `host-preparation remove` は、常駐が動いたままだと解除の途中で状態とガードを作り直す。常駐を先に止めれば、解除後の残りは消える（片付けの手順に組み込んだ）。この順序は本体の不具合の可能性があるため、後続で確認する。
+10. 試験の準備の誤り（記録）: 最初の f05 では、試験用 bundle を作る `sed` が `depends_on` を挿入できておらず、正常な bundle として配置が完了した（退避と再配置を行った。ログは後から上書きした）。Python で挿入し直して、未定義サービスの試験を再実行した（上の f05）。
+11. 開発ホスト（devSrv）での事故（前回の作業の記録）: 入力検査の試験のため、開発ホストで LAN 役の作成を 2 回誤って実行した。直ちに `lan-role.sh down` で削除し、残りがないことを確かめた。以後、開発ホストでは作成を試さない。
+
+後片付けと残り:
+- 検証サーバは、配置済み（AdGuard VPN だけの Compose が稼働、LAN 役は作成済み）の状態で終えた（f20・f21）。
+- 退避: `~/vgw-backup/` の各時刻のディレクトリ（片付けのたびに、停止の前の退避が増える）。空の退避ディレクトリが残るものがある（退避の強制失敗の試験による）。手で作った退避は `~/vgw-backup/manual-pre-red-*`。
+- 試験用の補助（`~/vgw-lab/test-new`・`~/vgw-lab/redbin*`・`~/vgw-lab/red-old`）は、試験の後に削除する。
+- 残り: AdGuard の再ログイン（利用者）、経路の接続後に LAN 役から外へ通るかの確認（3.x 以降）、Swagger 警告の確認、host-preparation の remove の順序の確認、`lan-role.sh down` の表示文言。ProtonVPN は契約終了のため対象外。
+- SSH のホスト鍵の固定はしない（使い捨ての検証サーバ専用。`StrictHostKeyChecking=no` のみ許容し、パスワードはファイルに書かず環境変数からのみ渡す）。

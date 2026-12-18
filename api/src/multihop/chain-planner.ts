@@ -1,106 +1,137 @@
-// 責務: 経路の指定（ChainSpec）を、外段から並んだ計画（ChainPlan）へ変換する。副作用を持たない。
-// 候補・ログイン状態・プランの利用可否・デバイスの登録は入力として受け取り、ここでは取得しない。
+// 責務: 経路の指定（ChainSpec）を、入口から出口の順に並んだ計画（ChainPlan）へ変換する。副作用を持たない。
+// 段ごとの候補・提供元の利用可否・デバイスは入力として受け取り、ここでは取得しない。ログインは確かめない（接続の前に別に確かめる）。
 
-import type { ChainSpec, HopFailurePolicy, HopSpec } from "./chain-spec.js";
-import { resolveHop, type HopSelectionError, type LocationCandidate } from "./hop-selector.js";
+import type { ChainSpec, HopFailurePolicy } from "./chain-spec.js";
+import { destinationKey, resolveHop, type HopSelectionError, type LocationCandidate } from "./hop-selector.js";
 import { err, ok, type Result } from "./result.js";
 
 export interface HopPlan {
-  // 出口からの位置（出口の 1 つ前が 1）。出口自身は 0。
+  // 入口からの位置（入口が 1）。出口は段の数の次の位置になる。
   position: number;
-  locationId: string;
+  // 出口の接続先を省略したときは undefined（自動接続）。段の接続先は必ず決まる。
+  locationId?: string;
+  // 接続名と国。候補から引き継ぐ（出口は候補を使わないため、指定がなければ undefined）。
+  name?: string;
+  country?: string;
   provider: string;
+  hopId: string;
   deviceId: string;
+  selection: "random" | "provider" | "manual";
   onFailure: HopFailurePolicy;
 }
 
 export interface ChainPlan {
-  // 外段から順（接続の順序）。段数 1 のときは空。
-  hops: ReadonlyArray<HopPlan>;
+  // 入口から出口の順。出口は含まない。段数 1 のときは空。
+  hops: HopPlan[];
   exit: HopPlan;
 }
 
+// hopIndex は spec.hops の並び（0 が入口）。出口の失敗は hops の数（出口の位置の 1 つ前の並び）で返す。
+// adjacent-same-location は、隣り合う段（出口を含む）が同じ接続先の組のうち内側の段の位置。内側の段の接続が実機で失敗するため（5.4）、接続の前に拒否する。
 export type ChainError =
   | { kind: "no-candidate"; hopIndex: number }
-  | { kind: "plan-unavailable"; hopIndex: number; reason: "plan" | "rule-missing" | "provider-required" | "device" }
-  | { kind: "relogin-required"; hopIndex: number };
+  | { kind: "plan-unavailable"; hopIndex: number; reason: "plan" | "rule-missing" | "device" }
+  | { kind: "adjacent-same-location"; hopIndex: number };
 
 export interface PlanInput {
-  exitLocationId: string;
+  // 選択中の提供元。出口の指定で提供元を省略したときに使う。
   exitProvider: string;
-  candidates: ReadonlyArray<LocationCandidate>;
+  // 段ごとの候補。spec.hops と同じ並び（入口から）で、各段の提供元の候補だけを入れる。
+  candidates: ReadonlyArray<ReadonlyArray<LocationCandidate>>;
   rng: () => number;
   ruleFor: (provider: string) => { value: string } | undefined;
   // 提供元のプランで、多段接続に使えるか。
   supports: (provider: string) => boolean;
-  // 提供元のデバイスがログイン済みか。
-  loggedIn: (provider: string) => boolean;
-  // 提供元のデバイス（段）の識別子。未登録なら undefined。
-  deviceFor: (provider: string) => string | undefined;
-}
-
-// 段の指定が具体的な提供元を指すとき、その提供元（"any" は具体的な提供元を持たない）。
-function concreteProvider(hop: HopSpec, exitProvider: string): string | undefined {
-  if (hop.provider === "exit") return exitProvider;
-  if (hop.provider === "any") return undefined;
-  return hop.provider;
-}
-
-function checkProviderState(provider: string, hopIndex: number, input: PlanInput): ChainError | undefined {
-  if (!input.supports(provider)) return { kind: "plan-unavailable", hopIndex, reason: "plan" };
-  if (!input.loggedIn(provider)) return { kind: "relogin-required", hopIndex };
-  if (input.deviceFor(provider) === undefined) return { kind: "plan-unavailable", hopIndex, reason: "device" };
-  return undefined;
+  // 段位置・hopId・提供元から段専用デバイスを解決する。未登録なら undefined。
+  deviceFor: (hop: { hopId: string; position: number; provider: string }) => string | undefined;
+  // 変えない段の既存の計画（spec.hops と同じ並び。変えない段だけ入れ、変える段は undefined）。ある段は選び直さずこの接続先を使い、使用済みとして後ろの自動の段の候補から除く（選び方の変更で他の段を保つため）。
+  pinned?: ReadonlyArray<HopPlan | undefined>;
 }
 
 function toChainError(error: HopSelectionError, hopIndex: number): ChainError {
   if (error.kind === "no-candidate") return { kind: "no-candidate", hopIndex };
-  if (error.kind === "rule-missing") return { kind: "plan-unavailable", hopIndex, reason: "rule-missing" };
-  return { kind: "plan-unavailable", hopIndex, reason: "provider-required" };
+  return { kind: "plan-unavailable", hopIndex, reason: "rule-missing" };
 }
 
 export function planChain(spec: ChainSpec, input: PlanInput): Result<ChainPlan, ChainError> {
-  const exitDevice = input.deviceFor(input.exitProvider);
-  const exit: HopPlan = {
-    position: 0,
-    locationId: input.exitLocationId,
-    provider: input.exitProvider,
-    deviceId: exitDevice ?? "",
-    onFailure: "blockAll",
-  };
-  if (exitDevice === undefined) return err({ kind: "plan-unavailable", hopIndex: -1, reason: "device" });
+  const exitProvider = spec.exit.provider ?? input.exitProvider;
+  const exitPosition = spec.hops.length + 1;
 
-  // spec.hops は出口に近い順（hops[0] が出口の 1 つ前）。計画は外段から並べ直す。
+  // 手動の段と出口の接続先は、最初から使用済みとして扱う（自動の段の候補から除く）。出口は接続先を省略すると未定なので使用済みに入れない。
+  // 隣り合う組（出口を含む）が同じ接続先なら、内側の段の位置で拒否する。自動の段は使用済みを除くので、この検査の対象は手動どうし・手動と出口だけになる。
+  const pins = input.pinned ?? [];
+  const fixed: Array<string | undefined> = [
+    ...spec.hops.map((hop, hopIndex) => {
+      const pin = pins[hopIndex];
+      if (pin !== undefined && pin.locationId !== undefined) return destinationKey(pin.provider, pin.locationId);
+      return hop.selection === "manual" ? destinationKey(hop.provider === "exit" ? exitProvider : hop.provider, hop.manualLocationId) : undefined;
+    }),
+    spec.exit.locationId === undefined ? undefined : destinationKey(exitProvider, spec.exit.locationId),
+  ];
+  for (let index = 1; index < fixed.length; index += 1) {
+    const inner = fixed[index];
+    if (inner !== undefined && inner === fixed[index - 1]) return err({ kind: "adjacent-same-location", hopIndex: index });
+  }
+  const used = new Set<string>(fixed.filter((key): key is string => key !== undefined));
+
+  const exitDevice = input.deviceFor({ hopId: "exit", position: exitPosition, provider: exitProvider });
+  const usedDeviceIds = new Set<string>(exitDevice === undefined ? [] : [exitDevice]);
+
   const planned: HopPlan[] = [];
   for (let hopIndex = 0; hopIndex < spec.hops.length; hopIndex += 1) {
     const hop = spec.hops[hopIndex];
-    const declared = concreteProvider(hop, input.exitProvider);
-    if (declared !== undefined) {
-      const declaredError = checkProviderState(declared, hopIndex, input);
-      if (declaredError) return err(declaredError);
+    const declared = hop.provider === "exit" ? exitProvider : hop.provider;
+    if (!input.supports(declared)) return err({ kind: "plan-unavailable", hopIndex, reason: "plan" });
+    // 未準備（段のデバイスが未登録）は、候補の有無より先に拒否する。未準備かつ候補が空の段を no-candidate にしない。
+    if (input.deviceFor({ hopId: hop.hopId, position: hopIndex + 1, provider: declared }) === undefined) {
+      return err({ kind: "plan-unavailable", hopIndex, reason: "device" });
     }
 
-    const selected = resolveHop(hop, {
-      exitProvider: input.exitProvider,
-      candidates: input.candidates,
-      rng: input.rng,
-      ruleFor: input.ruleFor,
-    });
+    // 変えない段は、既存の接続先をそのまま使う（選び直さない）。
+    const pinned = pins[hopIndex];
+    const selected = pinned !== undefined && pinned.locationId !== undefined
+      ? ok({ locationId: pinned.locationId, provider: pinned.provider, values: {}, name: pinned.name, country: pinned.country })
+      : resolveHop(hop, {
+        exitProvider,
+        candidates: input.candidates[hopIndex] ?? [],
+        rng: input.rng,
+        ruleFor: input.ruleFor,
+        used,
+      });
     if (!selected.ok) return err(toChainError(selected.error, hopIndex));
 
-    // 提供元を「どれでも」にしたときは、選ばれた候補の提供元も同じ検査を受ける。
+    // 手動選択の候補は段の提供元と違うことがあるので、選ばれた候補の提供元も同じ検査を受ける。
     const provider = selected.value.provider;
-    const chosenError = checkProviderState(provider, hopIndex, input);
-    if (chosenError) return err(chosenError);
-    const deviceId = input.deviceFor(provider) as string;
+    if (!input.supports(provider)) return err({ kind: "plan-unavailable", hopIndex, reason: "plan" });
+    const deviceId = input.deviceFor({ hopId: hop.hopId, position: hopIndex + 1, provider });
+    if (deviceId === undefined || usedDeviceIds.has(deviceId)) return err({ kind: "plan-unavailable", hopIndex, reason: "device" });
+    usedDeviceIds.add(deviceId);
+    // 先に決めた段の接続先は、後ろの自動の段の候補から除く。
+    used.add(destinationKey(provider, selected.value.locationId));
     planned.push({
       position: hopIndex + 1,
       locationId: selected.value.locationId,
+      name: selected.value.name,
+      country: selected.value.country,
       provider,
+      hopId: hop.hopId,
       deviceId,
+      selection: hop.selection,
       onFailure: hop.onFailure,
     });
   }
 
-  return ok({ hops: planned.reverse(), exit });
+  if (exitDevice === undefined) return err({ kind: "plan-unavailable", hopIndex: spec.hops.length, reason: "device" });
+  return ok({
+    hops: planned,
+    exit: {
+      position: exitPosition,
+      locationId: spec.exit.locationId,
+      provider: exitProvider,
+      hopId: "exit",
+      deviceId: exitDevice,
+      selection: "manual",
+      onFailure: "blockAll",
+    },
+  });
 }

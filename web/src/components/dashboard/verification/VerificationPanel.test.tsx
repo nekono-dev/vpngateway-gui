@@ -39,7 +39,7 @@ function verification(state: "running" | "completed", statuses: Record<string, S
   const definitions: [string, string, "config" | "gateway" | "client"][] = [
     ["gateway-rules", "透過ゲートウェイの構成", "config"],
     ["explicit-proxy-listening", "明示的プロキシの待受", "config"],
-    ["tunnel-egress", "VPN トンネルの出口 IP", "gateway"],
+    ["tunnel-egress", "出口の IP（経路の最後の段の VPN）", "gateway"],
     ["bypass-routing", "迂回の経路", "gateway"],
     ["bypass-isolation", "迂回対象外ドメインが迂回されないこと", "gateway"],
     ["client-egress", "この端末の出口 IP", "client"],
@@ -111,7 +111,7 @@ describe("SettingsDialog: 動作検証タブ", () => {
     await waitFor(() => expect(within(gateway).getByText("迂回の経路")).toBeInTheDocument());
     expect(within(gateway).getByText("確認中…")).toBeInTheDocument();
     // 閉じている間は、先に出たNGの項目は行として見えないが、件数バッジで分かる。
-    expect(within(gateway).queryByText("VPN トンネルの出口 IP")).not.toBeInTheDocument();
+    expect(within(gateway).queryByText("出口の IP（経路の最後の段の VPN）")).not.toBeInTheDocument();
     expect(within(gateway).getByText("NG 1")).toBeInTheDocument();
     expect(within(gateway).getByRole("button", { expanded: false })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /実行中 2\/5/ })).toBeDisabled();
@@ -177,7 +177,7 @@ describe("SettingsDialog: 動作検証タブ", () => {
 
     await userEvent.click(within(gateway).getByRole("button", { expanded: false }));
     expect(within(gateway).getByRole("button", { expanded: true })).toBeInTheDocument();
-    expect(within(gateway).getByText("VPN トンネルの出口 IP")).toBeInTheDocument();
+    expect(within(gateway).getByText("出口の IP（経路の最後の段の VPN）")).toBeInTheDocument();
     expect(within(gateway).getByText("198.51.100.7（tun0 経由）")).toBeInTheDocument();
     expect(within(gateway).getByText("迂回対象外ドメインが迂回されないこと")).toBeInTheDocument();
 

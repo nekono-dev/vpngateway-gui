@@ -19,7 +19,7 @@ VPN 接続を複数の LAN 機器で共有するための Web 管理画面付き
 - Debian 12 以降または Ubuntu 22.04 以降、rootful のローカル Docker Engine と Compose plugin、nftables、systemd を必要とする。
 - 導入前に `.env` の `LAN_IFACE` を設定し、host-preparation の `check` と `apply` を実行する。Compose の project 名は `vpngwgui` に固定する。
 - Web HTTPS と API→Gateway mTLS は任意で、どちらも既定 OFF。証明書は運用者が準備する。
-- Kill Switch は透過ゲートウェイの LAN 転送を対象とする。明示的プロキシのみでは停止時遮断を保証しない。
+- multihop-backend の出口コンテナ方式では明示的プロキシ（SOCKS5/HTTP）を無効にし、設定されても起動しない。
 - 旧方式は未リリースのため、新方式への移行・互換対応・保存データの引き継ぎは提供しない。
 
 ## プロダクト上の判断

@@ -25,12 +25,16 @@ vi.mock("../proxy-client/proxy-client.js", () => ({
 
 const { buildApp: buildRawApp } = await import("../app.js");
 const { withAuthenticatedInject } = await import("../auth/test-support.js");
+const { createTestChainService } = await import("../multihop/chain-test-support.js");
 // Phase 25で追加した/v1/*の認可により、認証無しのapp.injectは401になるため、
 // 既存の統合テストはログイン済みCookie付きのinjectへ差し替えて呼び出す。
 function buildApp() {
-  return withAuthenticatedInject(buildRawApp());
+  return withAuthenticatedInject(buildRawApp({ connectionService: createTestChainService() }));
 }
 const { invalidateSessionInfo } = await import("../session/session-probe.js");
+const { deviceIdFor } = await import("../multihop/device-service.js");
+// ログイン状態の結果は段のデバイスごとに保持するため、無効化は出口のデバイスの番号で行う。
+const mockExitId = deviceIdFor({ provider: "mockproton", role: "exit" });
 const { getActiveProvider } = await import("../providers/active-provider-store.js");
 const { clearLearnedRestrictions } = await import("../capabilities/restriction-learner.js");
 const { addFavoriteLocationItem, readFavoriteLocations } = await import("../locations/favorite-locations-store.js");
@@ -82,7 +86,7 @@ describe("プロバイダ抽象化（Proton VPN相当・無料/有料）", () =>
     state.plan = "free";
     state.loggedIn = true;
     state.connectedTo = undefined;
-    invalidateSessionInfo("mockproton");
+    invalidateSessionInfo(mockExitId);
     clearLearnedRestrictions("mockproton");
     rmSync(join(dir, "providers", "mockproton"), { recursive: true, force: true });
     rmSync(process.env.AUDIT_LOG_FILE!, { force: true });
@@ -209,7 +213,7 @@ describe("プロバイダ抽象化（Proton VPN相当・無料/有料）", () =>
       const put = await app.inject({ method: "PUT", url: "/v1/connection", payload: { connect: true } });
       expect(put.statusCode).toBe(422);
       state.plan = "paid";
-      invalidateSessionInfo("mockproton");
+      invalidateSessionInfo(mockExitId);
       const { capabilities } = (await app.inject({ method: "GET", url: "/v1/connection/capabilities" })).json();
       expect(capabilities.connectAuto.available).toBe(true);
     });
@@ -287,11 +291,11 @@ describe("プロバイダ抽象化（Proton VPN相当・無料/有料）", () =>
     it("有料プラン（宣言なし）・未ログインでは空", async () => {
       writeServerList();
       state.plan = "paid";
-      invalidateSessionInfo("mockproton");
+      invalidateSessionInfo(mockExitId);
       expect((await app.inject({ method: "GET", url: "/v1/connection/available-locations" })).json()).toEqual({ locations: [] });
       state.plan = "free";
       state.loggedIn = false;
-      invalidateSessionInfo("mockproton");
+      invalidateSessionInfo(mockExitId);
       expect((await app.inject({ method: "GET", url: "/v1/connection/available-locations" })).json()).toEqual({ locations: [] });
     });
 
@@ -311,7 +315,7 @@ describe("プロバイダ抽象化（Proton VPN相当・無料/有料）", () =>
         plan: { id: "free", label: "Free" },
       });
       state.loggedIn = false;
-      invalidateSessionInfo("mockproton");
+      invalidateSessionInfo(mockExitId);
       expect((await app.inject({ method: "GET", url: "/v1/session" })).json()).toEqual({ loginMethod: "credentials", loggedIn: false });
     });
 

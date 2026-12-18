@@ -14,7 +14,7 @@ export interface CheckResult {
 /**
  * 目的: この端末の出口IP（`client-egress`）を判定する。
  * 入力: browserIp(ブラウザが提出した出口IP。取得に失敗した場合はnull、提出が無ければundefined),
- *      tunnelIp(VPNトンネルの出口IP。得られなかった場合はundefined)。
+ *      tunnelIp(経路の出口IP＝最後の段のVPNの出口IP。得られなかった場合はundefined)。
  * 出力: 一致すれば合格、異なれば不合格。どちらかが得られなければ未確認。
  */
 export function judgeClientEgress(browserIp: string | null | undefined, tunnelIp: string | undefined): CheckResult {
@@ -29,12 +29,12 @@ export function judgeClientEgress(browserIp: string | null | undefined, tunnelIp
     };
   }
   if (tunnelIp === undefined) {
-    return { status: "unconfirmed", reason: "VPNトンネルの出口IPが得られなかったため、比較できません（「VPN トンネルの出口 IP」を参照）。" };
+    return { status: "unconfirmed", reason: "出口IPが得られなかったため、比較できません（「出口の IP（経路の最後の段の VPN）」を参照）。" };
   }
-  if (browserIp === tunnelIp) return { status: "pass", observed: `${browserIp}（VPN の出口と一致）` };
+  if (browserIp === tunnelIp) return { status: "pass", observed: `${browserIp}（経路の出口と一致）` };
   return {
     status: "fail",
-    expected: `この端末の出口IPが、VPNの出口（${tunnelIp}）と一致する`,
+    expected: `この端末の出口IPが、経路の出口（${tunnelIp}）と一致する`,
     observed: browserIp,
     hint: "この端末の通信が、ゲートウェイ（VPN）を経由していません。端末のデフォルトゲートウェイがこのゲートウェイか、LAN外（VPN等）から開いていないかを確認してください。",
   };

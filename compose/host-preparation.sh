@@ -19,6 +19,8 @@ script_dir=$(CDPATH='' cd -- "$script_path" && pwd)
 . "$script_dir/host-preparation/sysctl.sh"
 # shellcheck disable=SC1091
 . "$script_dir/host-preparation/host-reboot.sh"
+# shellcheck disable=SC1091
+. "$script_dir/host-preparation/slot-worker-service.sh"
 
 usage() { printf '%s\n' '使用方法: host-preparation.sh {check|status|remove|apply [--yes]}'; }
 if [ "$#" -eq 1 ] && [ "$1" = --help ]; then usage; exit 0; fi
@@ -75,10 +77,14 @@ case "$command_name" in
     hp_report_docker "$docker_action"
     case "$docker_action" in
       unsupported) printf '%s\n' 'NG: Docker の状態を自動解消できません' >&2; exit 1 ;;
-      install|upgrade|compose|ready) printf 'OK: Docker action=%s\n' "$docker_action" ;;
+      upgrade) printf '%s\n' 'NG: Docker Engine が 28 未満です（apply で 28 以上へ更新してください）' >&2; exit 1 ;;
+      install|compose|ready) printf 'OK: Docker action=%s\n' "$docker_action" ;;
     esac
     hp_check_host_reboot_accounts || exit 1
-    if [ "$docker_action" = ready ]; then hp_check_docker_forward || exit 1; fi
+    if [ "$docker_action" = ready ]; then
+      hp_check_docker_forward || exit 1
+      hp_check_firewall_backend || exit 1
+    fi
     ;;
   apply)
     hp_check_prerequisites || hp_error '前提条件を満たさないため apply を中止しました。'
@@ -88,6 +94,7 @@ case "$command_name" in
     [ "$docker_action" = ready ] || hp_error 'Docker の再検査に失敗しました。Docker 以外のホスト設定は変更していません。'
     docker_version=$(hp_docker_engine_version 2>/dev/null || printf '%s' unknown)
     printf 'Docker Engine %s と Compose plugin を確認しました。\n' "$docker_version" >&2
+    hp_check_firewall_backend >/dev/null || hp_error 'Docker の規則の方式を確認できないため apply を中止しました。Docker 以外のホスト設定は変更していません。'
     hp_check_host_reboot_accounts || hp_error 'UID/GID 10001 が予約済みのため apply を中止しました。'
     hp_state_initialize || hp_error '所有状態を初期化できないため apply を中止しました。'
     hp_apply_sysctl || hp_error 'sysctl の適用に失敗しました。部分適用状態を確認してください。'
@@ -99,6 +106,7 @@ case "$command_name" in
     else hp_error 'boot guard の適用処理が利用できません。環境はサポート対象外です。'; fi
     hp_apply_host_reboot || hp_error 'host reboot の固定実行基盤を適用できませんでした。'
     hp_apply_docker_forward || hp_error 'Docker forwarding の適用に失敗しました。'
+    hp_apply_slot_worker || hp_error 'slot worker の常駐 unit を適用できませんでした。'
     ;;
   status|remove)
     # shellcheck disable=SC1091
@@ -113,9 +121,21 @@ case "$command_name" in
       hp_load_docker_os
       docker_action=$(hp_docker_assess) || docker_action=unsupported
       hp_report_docker "$docker_action"
-      hp_status
+      hp_status_result=0
+      hp_status || hp_status_result=1
+      hp_status_slot || hp_status_result=1
+      # shellcheck disable=SC2154
+      systemctl is-active --quiet "$hp_slot_worker_unit_name" && printf '%s\n' 'slot worker: active' || printf '%s\n' 'slot worker: inactive'
+      exit "$hp_status_result"
     else
       if hp_remove; then hp_remove_result=0; else hp_remove_result=$?; fi
+      # 常駐処理を止めてから段コンテナを消す。止まらなければ、常駐処理が作り直すため消さない。
+      if hp_remove_slot_worker; then
+        hp_remove_slot_objects || hp_remove_result=1
+      else
+        printf '%s\n' 'host-preparation: 常駐処理を止められないため、段コンテナ・網・固定の規則は消しませんでした。' >&2
+        hp_remove_result=1
+      fi
       printf '%s\n' 'Docker・Compose plugin・追加した配布元は残ります。必要なら手動で撤去してください'
       exit "$hp_remove_result"
     fi

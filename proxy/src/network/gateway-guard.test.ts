@@ -125,10 +125,8 @@ describe("GatewayGuard", () => {
     await guard.expireLeaseForShutdown();
     await vi.advanceTimersByTimeAsync(3000);
 
-    expect(runNft.mock.calls.map(([batch]) => batch)).toEqual([
-      buildGuardStateBatch("LEASE", "eth0"),
-      buildGuardStateBatch("BLOCK", "eth0"),
-    ]);
+    // 停止が始まった後は、入りかけの LEASE も書かない（停止中に lease を新しく発行しない）。
+    expect(runNft.mock.calls.map(([batch]) => batch)).toEqual([]);
     guard.close();
   });
 
@@ -172,13 +170,108 @@ describe("GatewayGuard", () => {
     guard.close();
   });
 
+  it("回復を要求した後に失敗が通知されたら、後から走る回復は healthy に戻さない（待機中の回復）", async () => {
+    vi.useFakeTimers();
+    let releaseRefresh!: (value: NftResult) => void;
+    const runNft = vi.fn()
+      .mockResolvedValueOnce(ok)
+      .mockImplementationOnce(() => new Promise<NftResult>((resolve) => { releaseRefresh = resolve; }))
+      .mockResolvedValue(ok);
+    const guard = new GatewayGuard("eth0", runNft);
+    await guard.applySettings(settings(true, true), gatewayApplied);
+    // 1 秒後の lease 更新を、完了させずに待たせる（キューを塞ぐ）。
+    await vi.advanceTimersByTimeAsync(1000);
+
+    guard.handleGatewayReconcileResult(false, "first_failure");
+    guard.handleGatewayReconcileResult(true);
+    guard.handleGatewayReconcileResult(false, "late_failure");
+    releaseRefresh(ok);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(guard.getStatus()).toMatchObject({ healthy: false });
+    // 途中で失敗が通知された lease 更新で入った lease は、直列の中で BLOCK に戻して外す（新しい lease を残さない）。
+    expect(runNft).toHaveBeenCalledTimes(3);
+    expect(runNft).toHaveBeenLastCalledWith(buildGuardStateBatch("BLOCK", "eth0"));
+    guard.close();
+  });
+
+  it("回復の nft 実行中に失敗が通知されたら、回復の完了で healthy に戻さない", async () => {
+    vi.useFakeTimers();
+    let releaseRecovery!: (value: NftResult) => void;
+    const runNft = vi.fn()
+      .mockResolvedValueOnce(ok)
+      .mockImplementationOnce(() => new Promise<NftResult>((resolve) => { releaseRecovery = resolve; }))
+      .mockResolvedValue(ok);
+    const guard = new GatewayGuard("eth0", runNft);
+    await guard.applySettings(settings(true, true), gatewayApplied);
+    guard.handleGatewayReconcileResult(false, "first_failure");
+
+    guard.handleGatewayReconcileResult(true);
+    await vi.advanceTimersByTimeAsync(0);
+    guard.handleGatewayReconcileResult(false, "during_recovery");
+    releaseRecovery(ok);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(guard.getStatus()).toMatchObject({ healthy: false });
+    guard.close();
+  });
+
+  it("失敗の通知がなければ、待機中の回復は従来どおり healthy に戻す", async () => {
+    vi.useFakeTimers();
+    let releaseRefresh!: (value: NftResult) => void;
+    const runNft = vi.fn()
+      .mockResolvedValueOnce(ok)
+      .mockImplementationOnce(() => new Promise<NftResult>((resolve) => { releaseRefresh = resolve; }))
+      .mockResolvedValue(ok);
+    const guard = new GatewayGuard("eth0", runNft);
+    await guard.applySettings(settings(true, true), gatewayApplied);
+    await vi.advanceTimersByTimeAsync(1000);
+
+    guard.handleGatewayReconcileResult(false, "first_failure");
+    guard.handleGatewayReconcileResult(true);
+    releaseRefresh(ok);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(guard.getStatus()).toMatchObject({ state: "LEASE", healthy: true });
+    guard.close();
+  });
+
+  it("回復の LEASE バッチの実行中に失敗が通知されたら、入った lease を BLOCK で外し、新しい lease を残さない（nft の記録で確かめる）", async () => {
+    vi.useFakeTimers();
+    let releaseRecovery!: (value: NftResult) => void;
+    const batches: string[] = [];
+    const runNft = vi.fn(async (script: string) => {
+      batches.push(script);
+      if (batches.length === 2) return new Promise<NftResult>((resolve) => { releaseRecovery = resolve; });
+      return ok;
+    });
+    const guard = new GatewayGuard("eth0", runNft);
+    await guard.applySettings(settings(true, true), gatewayApplied);
+    guard.handleGatewayReconcileResult(false, "first_failure");
+    guard.handleGatewayReconcileResult(true);
+    await vi.advanceTimersByTimeAsync(0);
+    guard.handleGatewayReconcileResult(false, "during_recovery");
+
+    releaseRecovery(ok);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(batches).toEqual([
+      buildGuardStateBatch("LEASE", "eth0"),
+      buildGuardStateBatch("LEASE", "eth0"),
+      buildGuardStateBatch("BLOCK", "eth0"),
+    ]);
+    expect(guard.getStatus()).toMatchObject({ state: "BLOCK", healthy: false, leaseValid: false });
+    guard.close();
+  });
+
   it("lease 失効 batch の失敗を停止処理へ返す", async () => {
     const runNft = vi.fn().mockResolvedValueOnce(ok).mockResolvedValueOnce(fail);
     const guard = new GatewayGuard("eth0", runNft);
     await guard.applySettings(settings(true, true), gatewayApplied);
 
     await expect(guard.expireLeaseForShutdown()).rejects.toThrow("nft failed");
-    expect(guard.getStatus()).toMatchObject({ state: "LEASE", healthy: true });
+    // 書けなかった失効は健康ではないとし、lease は有効と見せない。
+    expect(guard.getStatus()).toMatchObject({ state: "LEASE", healthy: false, leaseValid: false });
     guard.close();
   });
 
@@ -213,7 +306,8 @@ describe("GatewayGuard", () => {
     await vi.advanceTimersByTimeAsync(2000);
 
     expect(runNft).toHaveBeenCalledTimes(1);
-    expect(guard.getStatus()).toMatchObject({ state: "LEASE", healthy: false, leaseValid: true });
+    // 健康でない間は lease を有効と見せない（nft の lease の期限は残るが、更新は止まる）。
+    expect(guard.getStatus()).toMatchObject({ state: "LEASE", healthy: false, leaseValid: false });
     expect(events.at(-1)).toMatchObject({ event: "gateway_guard_unhealthy", state: "LEASE" });
     guard.close();
   });
@@ -244,7 +338,7 @@ describe("GatewayGuard", () => {
     expect(guard.getStatus()).toMatchObject({
       state: before.state,
       healthy: false,
-      leaseValid: true,
+      leaseValid: false,
       lastUpdatedAt: before.lastUpdatedAt,
     });
     guard.close();

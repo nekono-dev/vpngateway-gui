@@ -20,6 +20,7 @@ import { readSavedUserCountry } from "../locations/user-location-store.js";
 import { resolveUserLocation } from "../locations/user-location-resolver.js";
 import { fetchLocations } from "../locations/location-fetcher.js";
 import { toLocationId } from "../locations/location-id.js";
+import { deviceIdFor } from "../multihop/device-service.js";
 
 const ParamsSchema = Type.Object({ country: Type.String({ pattern: "^[a-z]{2}$" }) });
 const COUNTRY_NAMES = new Intl.DisplayNames(["en"], { type: "region" });
@@ -31,7 +32,8 @@ export const registerConnectionCitiesRoute: FastifyPluginAsyncTypebox = async (f
     async (request) => {
       const provider = getActiveProvider();
       const country = request.params.country;
-      const flatRows = provider.profile.actions.listCities ? undefined : (await fetchLocations(provider)).filter((row) => row.country === country && row.city !== undefined);
+      const exitId = deviceIdFor({ provider: provider.id, role: "exit" });
+      const flatRows = provider.profile.actions.listCities ? undefined : (await fetchLocations(provider, exitId)).filter((row) => row.country === country && row.city !== undefined);
       let cities = flatRows ? [...new Set(flatRows.map((row) => row.city!))] : readCityList(provider.id, country);
       if (cities === undefined) {
         const action = requireAction(provider.profile, "listCities");
@@ -42,7 +44,7 @@ export const registerConnectionCitiesRoute: FastifyPluginAsyncTypebox = async (f
           binary: provider.profile.binary,
           resolvedArgv: argv,
           timeoutMs: action.timeoutMs,
-        });
+        }, exitId);
         if (result.exitCode !== 0) {
           const connectAction = provider.profile.actions.connect;
           throwCommandFailure(provider.id, "city list command failed", result.exitCode ?? -1,
@@ -94,7 +96,7 @@ export const registerConnectionCitiesRoute: FastifyPluginAsyncTypebox = async (f
         binary: provider.profile.binary,
         resolvedArgv: argv,
         timeoutMs: action.timeoutMs,
-      });
+      }, deviceIdFor({ provider: provider.id, role: "exit" }));
       if (result.exitCode !== 0) {
         const connectAction = provider.profile.actions.connect;
         throwCommandFailure(provider.id, "city list command failed", result.exitCode ?? -1,

@@ -4,14 +4,15 @@
 import { connect } from "node:net";
 import { runNftCommand } from "../network/nft-client.js";
 import { GATEWAY_TABLE_NAME } from "../network/ruleset.js";
-import { getRouteInterface } from "../network/tunnel-interface.js";
 import { isIpForwardEnabled } from "../network/ip-forward.js";
 import type { GatewayController } from "../network/gateway-controller.js";
+import type { ChainGateway } from "../network/chain-gateway.js";
 import type { DnsRelayController } from "../dns-relay/dns-relay-controller.js";
 import type { ExplicitProxyController } from "../explicit-proxy/explicit-proxy-controller.js";
 import type { GatewayCheckDependencies } from "./gateway-checks.js";
 import { parseSetElements, parseTableListing, type SetElement } from "./nft-listing.js";
 import { fetchEgressIp } from "./egress-probe.js";
+import { getRouteInterface } from "./route-interface.js";
 import { queryRelay } from "./relay-probe.js";
 
 const TCP_CONNECT_TIMEOUT_MS = 2000;
@@ -44,6 +45,8 @@ export interface VerificationRuntimeInput {
   gatewayController: GatewayController;
   dnsRelayController: DnsRelayController;
   explicitProxyController: ExplicitProxyController;
+  // 経路の内容の参照元（ChainGateway）。未配線の間は省略し、経路は未確認として扱う。
+  chainGateway?: Pick<ChainGateway, "currentRoute">;
   dnsRelayPort: number;
   dnsRelayListenAddresses: readonly string[];
   lanAddress: string | undefined;
@@ -53,6 +56,7 @@ export interface VerificationRuntimeInput {
 export function createVerificationRuntime(input: VerificationRuntimeInput): GatewayCheckDependencies {
   return {
     gatewayState: () => input.gatewayController.getVerificationState(),
+    chainRoute: () => input.chainGateway?.currentRoute(),
     relay: () => ({
       status: input.dnsRelayController.getStatus(),
       settings: input.dnsRelayController.getSettings(),

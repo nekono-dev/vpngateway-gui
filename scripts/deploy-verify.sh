@@ -56,7 +56,10 @@ run_static() {
       if (services.api.environment.GATEWAY_TLS_ENABLED !== String(tls) || services.proxy.environment.GATEWAY_TLS_ENABLED !== String(tls)) throw new Error("Gateway TLS flags mismatch");
       if (services.web.environment.WEB_HTTPS_ENABLED !== String(process.env.EXPECTED_WEB_TLS === "true")) throw new Error("Web HTTPS flag mismatch");
       const expectedVendors = (process.env.EXPECTED_VENDORS ?? "").split(",").filter(Boolean);
-      for (const vendor of ["runner-protonvpn", "runner-adguardvpn"]) if (Boolean(services[vendor]) !== expectedVendors.includes(vendor)) throw new Error(`vendor service ${vendor} mismatch`);
+      for (const vendor of ["runner-protonvpn", "runner-adguardvpn"]) {
+        if (Boolean(services[vendor]) !== expectedVendors.includes(vendor)) throw new Error(`vendor service ${vendor} mismatch`);
+        if (services[vendor] && (services[vendor].scale !== 0 || services[vendor].mac_address !== undefined)) throw new Error(`vendor service ${vendor} must be scaled to 0 without a fixed MAC`);
+      }
     '
   }
   cd "$source_root"

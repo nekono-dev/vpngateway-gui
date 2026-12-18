@@ -47,6 +47,19 @@ export interface DnsRedirectInput {
   excludedCidrs: readonly string[];
 }
 
+// 出口が仮想ネットワーク（出口の網の bridge）の場合の、LAN からの通信の扱い。
+// open: LAN から出口の網への通信とその戻りだけを通す。LAN のそれ以外の転送は破棄する。
+// blocked: LAN の転送を遮断する。Kill Switch の設定に関わらず、実回線への抜け道を作らない。
+// off: 出口を使わない。全体の Kill Switch の設定に従う（出口の網の規則を足さない）。
+export const EXIT_MODES = ["open", "blocked", "off"] as const;
+export type ExitMode = (typeof EXIT_MODES)[number];
+
+export interface ExitBridgeInput {
+  mode: ExitMode;
+  // 出口の網のホスト側インターフェース（bridge 名）。
+  bridgeIface: string;
+}
+
 export interface GatewayRulesetInput {
   // LAN側インターフェース名（インストールスクリプトが検出しnetwork.env経由で渡す）。
   lanIface: string;
@@ -65,6 +78,8 @@ export interface GatewayRulesetInput {
   bypass?: BypassRulesetInput;
   // 宛先ポート53の通信を中継リゾルバへ誘導する。省略するとリダイレクトしない。
   dnsRedirect?: DnsRedirectInput;
+  // 出口が仮想ネットワーク（bridge）の場合の形。指定すると、VPNトンネルの規則は使わず、透過ゲートウェイを構成する。
+  exitBridge?: ExitBridgeInput;
 }
 
 const IPV4_ADDRESS_PATTERN = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
@@ -75,14 +90,53 @@ function isIpv4Address(value: string): boolean {
 }
 
 /**
+ * 目的: buildGatewayRulesetの出力を、チェーンごとのルール行（nftの一覧と同じ形：先頭の`add rule inet <テーブル> `を除く）へ直す。
+ *      設定の動作検証（監査）が、生成結果を正規化した形と照合するために使う。
+ * 入力: script(buildGatewayRulesetの出力)。
+ * 出力: チェーン名→ルール行の対応（宣言されたチェーンだけを持つ）。
+ * 例: rulesetChains('add chain inet vpngwgui forward { ... }\nadd rule inet vpngwgui forward iifname "eth0" drop\n').get("forward") // => ['iifname "eth0" drop']
+ */
+export function rulesetChains(script: string): Map<string, string[]> {
+  const chains = new Map<string, string[]>();
+  const chainPattern = new RegExp(`^add chain inet ${GATEWAY_TABLE_NAME} (\\S+) `);
+  const rulePattern = new RegExp(`^add rule inet ${GATEWAY_TABLE_NAME} (\\S+) (.*)$`);
+  for (const line of script.trimEnd().split("\n")) {
+    const chain = chainPattern.exec(line);
+    if (chain !== null) {
+      chains.set(chain[1], []);
+      continue;
+    }
+    const rule = rulePattern.exec(line);
+    if (rule !== null) chains.get(rule[1])?.push(rule[2]);
+  }
+  return chains;
+}
+
+/**
+ * 目的: 迂回の印（fwmark）の規則のうち、buildGatewayRulesetが作る行を、チェーンごとに、nftの一覧の表記で列挙する。
+ *      監査が、迂回の規則だけを照合の対象外にするために使う。チェーンを区別するので、別のチェーンに同じ行があれば除外しない。
+ * 入力: wanIface(迂回の通信を出す実回線のインターフェース名)。
+ * 出力: チェーン名→行の対応。forward には迂回の印の転送許可（`ct mark`）、postrouting には実回線側のNAT（`meta mark`）の行。
+ *      各行は生成結果の10進の表記と、nftが一覧で表記する0x・8桁の表記の両方を含む。
+ * 例: bypassMarkRules("eth0").get("forward") // => ['ct mark 256 accept', 'ct mark 0x00000100 accept']
+ */
+export function bypassMarkRules(wanIface: string): Map<string, string[]> {
+  const forms = [String(BYPASS_FWMARK), `0x${BYPASS_FWMARK.toString(16).padStart(8, "0")}`];
+  return new Map([
+    [CHAIN_FORWARD, forms.map((mark) => `ct mark ${mark} accept`)],
+    [CHAIN_POSTROUTING, forms.map((mark) => `meta mark ${mark} oifname "${wanIface}" masquerade`)],
+  ]);
+}
+
+/**
  * 目的: `inet vpngwgui`テーブルを撤去するnftスクリプトを組み立てる。
  * 入力: なし。
- * 出力: nftスクリプト文字列。テーブルが存在しない場合にnftがエラー終了しても
- *      （`nft-client.ts`側で無視する前提のため）実害はない。
- * 例: buildTeardownScript() // => "delete table inet vpngwgui\n"
+ * 出力: nftスクリプト文字列。テーブルを作ってから消す 1 組の命令（add + delete）。テーブルが無くても失敗しない
+ *      （delete だけだと、テーブルが無いときに nft が位置情報付きの失敗を返すため）。
+ * 例: buildTeardownScript() // => "add table inet vpngwgui\ndelete table inet vpngwgui\n"
  */
 export function buildTeardownScript(): string {
-  return `delete table inet ${GATEWAY_TABLE_NAME}\n`;
+  return `add table inet ${GATEWAY_TABLE_NAME}\ndelete table inet ${GATEWAY_TABLE_NAME}\n`;
 }
 
 /**
@@ -98,10 +152,30 @@ export function buildTeardownScript(): string {
 export function buildGatewayRuleset(input: GatewayRulesetInput): string {
   const { lanIface, wanIface, vpnIface, killSwitch, bypass, dnsRedirect } = input;
   const transparentGateway = input.transparentGateway ?? true;
+  const exitBridge = input.exitBridge;
+
+  // 出口の指定は、型・モードを先に検査する（正規表現は undefined も通してしまうため、型の検査を先に行う）。
+  if (exitBridge !== undefined) {
+    if (!(EXIT_MODES as readonly unknown[]).includes(exitBridge.mode)) {
+      throw new Error(`invalid exit mode: ${JSON.stringify(exitBridge.mode)}`);
+    }
+    if (typeof exitBridge.bridgeIface !== "string") {
+      throw new Error(`invalid interface name: ${String(exitBridge.bridgeIface)}`);
+    }
+    // 出口の網の形と、VPNトンネルの規則は同時に使わない（出口の段がトンネルを持つため、ホストにはトンネルを置かない）。
+    if (vpnIface !== undefined) throw new Error("exit bridge and VPN tunnel are exclusive");
+    // 出口の形は、透過ゲートウェイの転送のチェーンの上に作る。
+    if (!transparentGateway) throw new Error("exit bridge requires the transparent gateway");
+    // 出口の網は LAN・WAN と別の NIC でなければならない。同じ名前だと、LAN から WAN への直接転送の許可と同じ規則になる。
+    if (exitBridge.bridgeIface === lanIface || exitBridge.bridgeIface === wanIface) {
+      throw new Error("exit bridge must differ from the LAN and WAN interfaces");
+    }
+  }
 
   // 動的に決まる値（vpnIfaceはip routeの解析結果、lan/wanIfaceは設定ファイル由来）を
   // ルール文字列へ埋め込む前に必ず形式検証する（と同様、内部コンポーネント間の値であっても外部由来の文字列は信用しない方針）。
-  for (const iface of [lanIface, wanIface, vpnIface].filter((v): v is string => v !== undefined)) {
+  const ifaces = [lanIface, wanIface, vpnIface, exitBridge?.bridgeIface];
+  for (const iface of ifaces.filter((v): v is string => v !== undefined)) {
     if (!isValidInterfaceName(iface)) {
       throw new Error(`invalid interface name: ${iface}`);
     }
@@ -210,7 +284,17 @@ export function buildGatewayRuleset(input: GatewayRulesetInput): string {
     rule(`forward ct mark ${BYPASS_FWMARK} accept`);
   }
 
-  if (vpnIface !== undefined) {
+  if (exitBridge !== undefined && exitBridge.mode === "open") {
+    // 出口の網を通す: LAN から出口の網への通信だけを許可し、そのNATと戻りの確立済みの通信を許可する。
+    // 出口の網から入る新しい接続は、ここでは破棄しない（出口の段の規則が拒否する）。末尾の遮断が、LAN のそれ以外を止める。
+    rule(`postrouting iifname "${lanIface}" oifname "${exitBridge.bridgeIface}" masquerade`);
+    rule(`forward iifname "${lanIface}" oifname "${exitBridge.bridgeIface}" accept`);
+    // 戻りは確立済みの通信だけ（関連の通信は許可しない）。
+    rule(`forward iifname "${exitBridge.bridgeIface}" oifname "${lanIface}" ct state established accept`);
+  } else if (exitBridge !== undefined && exitBridge.mode === "blocked") {
+    // 出口を通さない: 許可を一つも置かず、末尾の遮断で LAN の転送を止める（Kill Switch の設定に関わらず強制する）。
+    // 実回線への抜け道（フェイルオープン）も作らない。
+  } else if (vpnIface !== undefined) {
     // VPN接続中: トンネル経由の転送のみを許可する（フェイルクローズ・フェイルオープン共通の経路）。
     rule(`postrouting oifname "${vpnIface}" masquerade`);
     rule(`forward iifname "${lanIface}" oifname "${vpnIface}" accept`);

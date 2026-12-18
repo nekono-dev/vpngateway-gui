@@ -52,7 +52,8 @@ test.describe.serial("動作検証と出口 IP の観測（gateway）", () => {
     test.setTimeout(5 * 60 * 1000);
     await ensureAdminLogin(client);
     await loginVpn(client);
-    // 全ての機能を有効にする（DNS の 53 番リダイレクトは、クライアント側の通過の確認が要るため、この試験では無効）
+    // 明示的プロキシは多段の設計では起動しないままにするため、無効にした状態で検証する。
+    // 透過ゲートウェイ・Kill Switch・DNS 中継は有効にする（DNS の 53 番リダイレクトは、クライアント側の通過の確認が要るため、この試験では無効）
     await patchConfig(client, {
       verifyEchoUrl: ECHO_URL,
       transparentGatewayEnabled: true,
@@ -62,8 +63,8 @@ test.describe.serial("動作検証と出口 IP の観測（gateway）", () => {
       dnsUpstreamCaPem: await readCaPem(),
       dnsRedirectEnabled: false,
       excludedDomains: [BYPASS_NAME],
-      explicitProxyEnabled: true,
-      explicitProxyAllowedCidrs: ["192.168.50.0/24"],
+      explicitProxyEnabled: false,
+      explicitProxyAllowedCidrs: [],
     });
     await connectVpn(client);
   });
@@ -90,16 +91,11 @@ test.describe.serial("動作検証と出口 IP の観測（gateway）", () => {
     await waitForVerification(client, first);
   });
 
-  test("8.4: 無効な機能の項目は、対象外（notApplicable）として返す", async () => {
-    await patchConfig(client, { explicitProxyEnabled: false });
-    try {
-      const id = await startVerification(client);
-      const verification = await waitForVerification(client, id);
-      expect(statusOfCheck(verification, "explicit-proxy-listening")).toBe("notApplicable");
-      expect(statusOfCheck(verification, "explicit-proxy-egress")).toBe("notApplicable");
-    } finally {
-      await patchConfig(client, { explicitProxyEnabled: true });
-    }
+  test("8.4: 明示的プロキシが無効なので、その項目は対象外（notApplicable）として返す", async () => {
+    const id = await startVerification(client);
+    const verification = await waitForVerification(client, id);
+    expect(statusOfCheck(verification, "explicit-proxy-listening")).toBe("notApplicable");
+    expect(statusOfCheck(verification, "explicit-proxy-egress")).toBe("notApplicable");
   });
 
   test("8.5: ブラウザが観測した出口 IP は、最初の提出だけが採用される", async () => {

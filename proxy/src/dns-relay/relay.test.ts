@@ -202,3 +202,62 @@ describe("DnsRelay", () => {
     expect(seen).toEqual(["vpngw-abcd1234.example.com@192.168.3.20", "example.com@192.168.3.20"]);
   });
 });
+
+// 経路の扱い（setRoute）ごとの、問い合わせの送信元と応答。送信元は上流の呼び出しの第5引数（平文）・第6引数（DoH）で渡す。
+describe("DnsRelay の経路の扱い（送信元と遮断）", () => {
+  const EXIT_SOURCE = "10.212.0.1";
+  const FAILING_DOH = vi.fn(async () => {
+    throw new Error("upstream down");
+  });
+
+  it("通す: 出口の網のホスト側アドレスを送信元にして上流へ問い合わせ、その応答を返す", async () => {
+    const { relay, doh, plain } = createRelay();
+    relay.setRoute({ traffic: "open", sourceAddress: EXIT_SOURCE });
+    const response = await relay.handle(buildQuery("example.com"), "192.168.3.25");
+    expect(parseAnswer(response!)?.rcode).toBe(0);
+    expect(doh.mock.calls[0]?.[5]).toBe(EXIT_SOURCE);
+    expect(plain).not.toHaveBeenCalled();
+  });
+
+  it("通す: 障害時のフォールバック先への問い合わせも、同じ送信元を使う", async () => {
+    const { relay, plain } = createRelay({ doh: FAILING_DOH, config: { failureMode: "fallback", fallbackServers: ["198.51.100.53"] } });
+    relay.setRoute({ traffic: "open", sourceAddress: EXIT_SOURCE });
+    const response = await relay.handle(buildQuery("example.com"), "192.168.3.25");
+    expect(parseAnswer(response!)?.rcode).toBe(0);
+    expect(plain.mock.calls[0]?.[4]).toBe(EXIT_SOURCE);
+  });
+
+  it("通す: 出口のアドレスが読めないときは、上流へ問い合わせずに失敗を返す（フェイルクローズ）", async () => {
+    const { relay, doh, plain } = createRelay();
+    relay.setRoute({ traffic: "open" });
+    const response = await relay.handle(buildQuery("example.com"), "192.168.3.25");
+    expect(parseAnswer(response!)?.rcode).toBe(2);
+    expect(doh).not.toHaveBeenCalled();
+    expect(plain).not.toHaveBeenCalled();
+  });
+
+  it("遮断: 上流へ問い合わせず、SERVFAILを返し、迂回の登録もしない", async () => {
+    const { relay, doh, plain, registered } = createRelay();
+    relay.setRoute({ traffic: "blocked", sourceAddress: EXIT_SOURCE });
+    const response = await relay.handle(buildQuery("example.com"), "192.168.3.25");
+    expect(parseAnswer(response!)?.rcode).toBe(2);
+    expect(doh).not.toHaveBeenCalled();
+    expect(plain).not.toHaveBeenCalled();
+    expect(registered).toEqual([]);
+  });
+
+  it("遮断: クライアント名の逆引き（PTR）も行わない", async () => {
+    const { relay, plain } = createRelay({ config: { clientNameServers: ["192.168.3.1"] } });
+    relay.setRoute({ traffic: "blocked", sourceAddress: EXIT_SOURCE });
+    await relay.handle(buildQuery("example.com"), "192.168.3.25");
+    expect(plain).not.toHaveBeenCalled();
+  });
+
+  it("設定に従う: 送信元を指定せず、今までどおり上流へ問い合わせる", async () => {
+    const { relay, doh } = createRelay();
+    relay.setRoute({ traffic: "off" });
+    const response = await relay.handle(buildQuery("example.com"), "192.168.3.25");
+    expect(parseAnswer(response!)?.rcode).toBe(0);
+    expect(doh.mock.calls[0]?.[5]).toBeUndefined();
+  });
+});

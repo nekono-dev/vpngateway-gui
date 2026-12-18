@@ -1,24 +1,16 @@
-# 責務: このベンダーのランナー（`runner-protonvpn`）のCompose fragment。標準の`-f docker-compose.yml -f vendors/protonvpn/compose.yml`で
-# root Compose の後ろに加える。root の固定 project 名により、一時的に外しても同じ永続 volume を再利用する。
-# CLIの実行環境（NetworkManager・D-Bus・keyring）はこのコンテナ内で起動する（entrypoint.sh）。
+# 責務: Proton VPN のランナー（`runner-protonvpn`）のイメージ作成定義と保存領域の宣言を、起動数 0 で持つ。
+# 標準の`-f docker-compose.yml -f vendors/protonvpn/compose.yml`で root Compose の後ろに加える。root の固定 project 名により、一時的に外しても同じ永続 volume を再利用する。
+# 段コンテナは常駐処理（slot-worker）が、profile.json の slotRuntime を読んで作る。このサービスは起動しない（起動数 0）。
+# CLIの実行環境（NetworkManager・D-Bus・keyring）は段コンテナの中で起動する（entrypoint.sh）。
 services:
   runner-protonvpn:
-    restart: always
+    # 起動数 0: compose up はこのランナーを起動しない。イメージの作成定義だけを残す。
+    scale: 0
     build:
       context: .
       dockerfile: vendors/protonvpn/Dockerfile
-    # NMが作るWireGuardトンネルをゲートウェイのネットワーク名前空間に作らせるため。
-    network_mode: host
-    # エントリポイントがroot権限でシステムD-Bus・NetworkManagerを起動し、ランナー本体はvpngwgui（10001）へ権限を落として起動する。
-    user: "0:0"
-    cap_add:
-      - NET_ADMIN
-    init: true
-    environment:
-      # NMの管理対象に加える上り側NIC（entrypoint.shがNM設定へ埋める）。ネットワークコンテナと同じ`.env`の値。
-      LAN_IFACE: ${LAN_IFACE:-}
+    # 保存領域の宣言。段コンテナの作り直しでも同じ保存領域を使う。
     volumes:
-      - ctl-socket:/var/run/vpngw-ctl
       # CLIの設定・永続化したmachine-id
       - proton-config:/home/vpngwgui/.config/Proton
       # Secret Service（gnome-keyring）の実体。ログイン情報（トークン）はここに保存される。

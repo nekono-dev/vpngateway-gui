@@ -1,5 +1,5 @@
 #!/bin/sh
-# 責務: Docker の FORWARD drop を防ぐ daemon 設定を所有記録付きで管理する
+# 責務: Docker の FORWARD drop を防ぐ daemon 設定を所有記録付きで管理し、規則の方式（iptables）と DOCKER-USER を確認する
 # shellcheck disable=SC2154
 
 hp_docker_forward_content() { printf '%s\n' '{"ip-forward-no-drop": true}'; }
@@ -81,6 +81,24 @@ hp_check_docker_forward() {
     printf '%s\n' '警告: FORWARD policy を確認できません。' >&2
   fi
   [ "$hp_df_version_failed" -eq 0 ] && [ "$hp_df_file_state" != CONFLICT ]
+}
+
+# Docker の規則の方式が iptables であることを確かめる。daemon.json の firewall-backend が iptables 以外なら失敗する。
+# DOCKER-USER が無ければ、段コンテナの固定の規則を入れる場所が無いので失敗する。
+hp_check_firewall_backend() {
+  if [ -e "$hp_docker_daemon_config_path" ]; then
+    hp_fb_backend=$(jq -r 'if type == "object" then (.["firewall-backend"] // "iptables") else "invalid" end' "$hp_docker_daemon_config_path" 2>/dev/null) || hp_fb_backend=
+    case "$hp_fb_backend" in
+      ''|invalid) printf '%s\n' 'NG: daemon.json を読めないため、Docker の規則の方式を確認できません' >&2; return 1 ;;
+      iptables) ;;
+      *) printf 'NG: Docker の規則の方式は iptables ではありません（%s）。段コンテナの固定の規則は iptables の DOCKER-USER に入れます\n' "$hp_fb_backend" >&2; return 1 ;;
+    esac
+  fi
+  if ! iptables -w -S DOCKER-USER >/dev/null 2>&1; then
+    printf '%s\n' 'NG: DOCKER-USER chain がありません（Docker が iptables 方式で動いていません）' >&2
+    return 1
+  fi
+  printf '%s\n' 'OK: Docker の規則の方式は iptables'
 }
 
 hp_docker_forward_restart() {

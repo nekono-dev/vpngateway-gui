@@ -1,4 +1,4 @@
-// 責務: CLIの接続先一覧アクション（`listLocations`）を（ランナー経由で）実行し、接続先の配列として返す。
+// 責務: CLIの接続先一覧アクション（`listLocations`）を、指定した段（出口）のデバイスで実行し、接続先の配列として返す。
 // `GET /v1/connection/locations`と、接続時の接続先ID解決（`PUT /v1/connection`）の両方が使う。
 // キャッシュはしない（ping値の鮮度は利用者の「再計測」操作で決める）。
 
@@ -18,10 +18,10 @@ import { parseLocationList, type ParsedLocation } from "./location-list-parser.j
  *              それ以外（未ログイン等）はCommandExecutionError（422）、
  *              プロキシ未応答・タイムアウトはproxy-clientの例外（502/504）、
  *              出力が想定外の書式なら通常のError（500）を、いずれもそのまま呼び出し元へ伝える。
- * 入力: provider(対象のベンダー)。
- * 副作用: そのベンダーのランナー上でCLIを1回実行する（約1秒）。
+ * 入力: provider(対象のベンダー)、deviceId(対象の段コンテナの番号。省略時は既存のランナー。今の画面の一覧は出口デバイスを渡す）。
+ * 副作用: そのデバイス上でCLIを1回実行する（約1秒）。
  */
-export async function fetchLocations(provider: Provider): Promise<ParsedLocation[]> {
+export async function fetchLocations(provider: Provider, deviceId?: string): Promise<ParsedLocation[]> {
   const { profile } = provider;
   const action = requireAction(profile, "listLocations");
   const result = await executeVendorCommand(provider.id, {
@@ -29,7 +29,7 @@ export async function fetchLocations(provider: Provider): Promise<ParsedLocation
     binary: profile.binary,
     resolvedArgv: resolveArgv(profile, "listLocations", {}),
     timeoutMs: action.timeoutMs,
-  });
+  }, deviceId);
   // completionPatternを指定しないため、exitCodeがnull（実行継続中）になることはない。念のため-1へ正規化する。
   const exitCode = result.exitCode ?? -1;
   if (exitCode !== 0) {

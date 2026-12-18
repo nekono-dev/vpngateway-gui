@@ -13,6 +13,7 @@ import {
 } from "../schemas/location.js";
 import { LOCATION_ID_PATTERN, toServerLocationId } from "../locations/location-id.js";
 import { fetchLocations } from "../locations/location-fetcher.js";
+import { deviceIdFor } from "../multihop/device-service.js";
 import { getActiveProvider } from "../providers/active-provider-store.js";
 import {
   FavoriteLocationsError,
@@ -84,7 +85,7 @@ export const registerConnectionLocationsRoute: FastifyPluginAsyncTypebox = async
     },
     async (request) => {
       const provider = getActiveProvider();
-      const locations = await fetchLocations(provider);
+      const locations = await fetchLocations(provider, deviceIdFor({ provider: provider.id, role: "exit" }));
       const lastId = readLastLocationId(provider.id);
       const lastCountry = locations.find((location) => location.id === lastId)?.country.toLowerCase();
       const geo = getGeoIndex();

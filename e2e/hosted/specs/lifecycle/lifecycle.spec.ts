@@ -1,11 +1,12 @@
 // 責務: hosted Compose lifecycle と永続データの保持・明示削除を実スタックで検証する。
+// 段コンテナ（ベンダーのランナー）は Compose のサービスではなく、常駐処理が作る。保存状態は段コンテナの保存領域に残る。
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { test, expect } from "@playwright/test";
 import { composeBuildAndUp, composeConfig, composeDown, composeDownVolumes, composeRecreate, composeUp, HOSTED_COMPOSE_FRAGMENTS, runCompose } from "../../fixtures/compose.js";
 import { ensureAdminLogin, loginVpn } from "../../fixtures/gateway.js";
-import { apiClient, loadAdmin } from "../../fixtures/stack.js";
+import { apiClient, loadAdmin, mockStateDir, removeSlotContainers, runnerContainer } from "../../fixtures/stack.js";
 
 const run = promisify(execFile);
 const DETACHED_FRAGMENTS = [
@@ -56,7 +57,7 @@ async function assertPersistedData(): Promise<void> {
   const audit = await docker(["exec", "vpngwgui-api-1", "cat", "/var/lib/vpngwgui/audit.log"]);
   expect(audit, "監査イベントが保持されていない").toContain('"action":"switch-provider"');
 
-  const vendorState = JSON.parse(await docker(["exec", "vpngwgui-runner-protonvpn-1", "cat", "/var/lib/mockvpn/protonvpn.json"])) as { loggedIn?: boolean };
+  const vendorState = JSON.parse(await docker(["exec", runnerContainer("protonvpn"), "cat", `${mockStateDir("protonvpn")}/protonvpn.json`])) as { loggedIn?: boolean };
   expect(vendorState.loggedIn, "ベンダーのログイン状態が保持されていない").toBe(true);
 }
 
@@ -70,7 +71,9 @@ test.describe("hosted lifecycle と永続データ", () => {
   test.describe.configure({ timeout: 30 * 60 * 1000 });
 
   test.afterAll(async () => {
-    // 明示削除を含む全ケースの後に、後続 project 用の clean slate を保証する。
+    // 明示削除を含む全ケースの後に、後続 project 用の clean slate を保証する。段コンテナは保存領域を使うため先に消す。
+    composeDown(HOSTED_COMPOSE_FRAGMENTS);
+    await removeSlotContainers();
     composeDownVolumes(HOSTED_COMPOSE_FRAGMENTS);
   });
 
@@ -114,7 +117,7 @@ test.describe("hosted lifecycle と永続データ", () => {
       await assertPersistedData();
     });
 
-    await test.step("通常 down 後に fragment を外して orphan を識別し、回復する", async () => {
+    await test.step("通常 down 後に fragment を外しても、段コンテナの保存状態は残り、回復する", async () => {
       const allVolumeNames = Object.values(composeConfig(HOSTED_COMPOSE_FRAGMENTS).volumes)
         .map(({ name }) => name);
       const protonVolumeNames = ["proton-config", "proton-keyrings", "proton-cache"]
@@ -126,60 +129,23 @@ test.describe("hosted lifecycle と永続データ", () => {
       composeUp(HOSTED_COMPOSE_FRAGMENTS);
       await assertPersistedData();
 
-      const adguardState = await docker(["exec", "vpngwgui-runner-adguardvpn-1", "cat", "/var/lib/mockvpn/adguardvpn.json"]);
-      const savedAdguardState = JSON.parse(adguardState) as Record<string, unknown>;
+      const adguardStatePath = `${mockStateDir("adguardvpn")}/adguardvpn.json`;
+      const savedAdguardState = JSON.parse(await docker(["exec", runnerContainer("adguardvpn"), "cat", adguardStatePath])) as Record<string, unknown>;
       expect(savedAdguardState).toMatchObject({ loggedIn: true });
 
-      // AdGuard fragment を残して Proton fragment だけを構成から外し、up 後の Proton を orphan として識別する。
+      // AdGuard fragment を残して Proton fragment だけを構成から外す。
+      // 段コンテナは Compose のサービスではないため、構成から外しても常駐処理の管理下で残り、保存状態も残る。
       runCompose(["up", "-d"], DETACHED_FRAGMENTS);
       const detachedConfig = composeConfig(DETACHED_FRAGMENTS);
       expect(detachedConfig.services["runner-protonvpn"]).toBeUndefined();
       expect(detachedConfig.services["runner-adguardvpn"]).toBeDefined();
-      const composeContainers = runCompose(["ps", "-a"], DETACHED_FRAGMENTS);
-      expect(composeContainers).toContain("runner-adguardvpn");
-      const names = (await docker(["ps", "-a", "--filter", "label=com.docker.compose.project=vpngwgui", "--format", "{{.Names}}"])).split("\n");
-      expect(names).toContain("vpngwgui-runner-protonvpn-1");
-      expect(names).toContain("vpngwgui-runner-adguardvpn-1");
-      const runnerContainers = names.filter((name) => name.startsWith("vpngwgui-runner-"));
-      expect(runnerContainers).toHaveLength(2);
-      const labels = await Promise.all(runnerContainers.map(async (name) => {
-        const result = await docker(["inspect", "--format", "{{json .Config.Labels}}", name]);
-        return { name, labels: JSON.parse(result) as Record<string, string> };
-      }));
-      expect(labels).toEqual(expect.arrayContaining([
-        expect.objectContaining({
-          name: "vpngwgui-runner-protonvpn-1",
-          labels: expect.objectContaining({
-            "com.docker.compose.project": "vpngwgui",
-            "com.docker.compose.service": "runner-protonvpn",
-          }),
-        }),
-        expect.objectContaining({
-          name: "vpngwgui-runner-adguardvpn-1",
-          labels: expect.objectContaining({
-            "com.docker.compose.project": "vpngwgui",
-            "com.docker.compose.service": "runner-adguardvpn",
-          }),
-        }),
-      ]));
-      const orphanServices = labels
-        .map(({ labels: containerLabels }) => containerLabels["com.docker.compose.service"])
-        .filter((service): service is string => service !== undefined && detachedConfig.services[service] === undefined);
-      expect(orphanServices).toEqual(["runner-protonvpn"]);
-      const adguardInspect = JSON.parse(await docker(["inspect", "--format", "{{json .State}}", "vpngwgui-runner-adguardvpn-1"])) as { Status: string };
-      expect(adguardInspect.Status).toBe("running");
       const existingVolumes = (await docker(["volume", "ls", "--filter", "label=com.docker.compose.project=vpngwgui", "--format", "{{.Name}}"])).split("\n");
       for (const name of allVolumeNames) expect(existingVolumes).toContain(name);
       await assertPersistedData();
 
-      // 固定 project の orphan が実在する場合だけ --remove-orphans を使用する。
-      runCompose(["up", "-d", "--remove-orphans"], DETACHED_FRAGMENTS);
-      const afterRecovery = (await docker(["ps", "-a", "--filter", "label=com.docker.compose.project=vpngwgui", "--format", "{{.Names}}"])).split("\n");
-      expect(afterRecovery).not.toContain("vpngwgui-runner-protonvpn-1");
-      expect(afterRecovery).toContain("vpngwgui-runner-adguardvpn-1");
-      const adguardAfterRecovery = JSON.parse(await docker(["exec", "vpngwgui-runner-adguardvpn-1", "cat", "/var/lib/mockvpn/adguardvpn.json"])) as { loggedIn?: boolean };
-      expect(adguardAfterRecovery).toEqual(savedAdguardState);
-      const adguardStatus = JSON.parse(await docker(["inspect", "--format", "{{json .State}}", "vpngwgui-runner-adguardvpn-1"])) as { Status: string };
+      const adguardAfter = JSON.parse(await docker(["exec", runnerContainer("adguardvpn"), "cat", adguardStatePath])) as Record<string, unknown>;
+      expect(adguardAfter).toEqual(savedAdguardState);
+      const adguardStatus = JSON.parse(await docker(["inspect", "--format", "{{json .State}}", runnerContainer("adguardvpn")])) as { Status: string };
       expect(adguardStatus.Status).toBe("running");
       await waitForApi();
       const remainingVolumes = (await docker(["volume", "ls", "--filter", "label=com.docker.compose.project=vpngwgui", "--format", "{{.Name}}"])).split("\n");
@@ -192,13 +158,16 @@ test.describe("hosted lifecycle と永続データ", () => {
       const audit = await docker(["exec", "vpngwgui-api-1", "cat", "/var/lib/vpngwgui/audit.log"]);
       expect(audit).toContain('"action":"switch-provider"');
 
-      // vendor fragment を戻すと同じ named volume 上の runner 状態へ再接続する。
+      // vendor fragment を戻すと同じ named volume 上の状態へ再接続する。
       expect(composeConfig(HOSTED_COMPOSE_FRAGMENTS).volumes["proton-config"]?.name).toBe(protonVolumeNames[0]);
       composeUp(HOSTED_COMPOSE_FRAGMENTS);
       await assertPersistedData();
     });
 
     await test.step("down -v が固定 project の named volume を削除する", async () => {
+      // 段コンテナは compose の外で作られ、保存領域を使用中にする。停止の後に消し（停止中に作り直されないように）、それから down -v する
+      composeDown(HOSTED_COMPOSE_FRAGMENTS);
+      await removeSlotContainers();
       composeDownVolumes(HOSTED_COMPOSE_FRAGMENTS);
       const volumes = await docker(["volume", "ls", "--filter", "label=com.docker.compose.project=vpngwgui", "--format", "{{.Name}}"]);
       expect(volumes).toBe("");

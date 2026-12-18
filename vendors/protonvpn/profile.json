@@ -2,6 +2,16 @@
   "vendor": "protonvpn",
   "displayName": "Proton VPN",
   "binary": "/usr/bin/protonvpn",
+  "slotRuntime": {
+    "image": "vpngwgui-runner-protonvpn",
+    "volumes": [
+      { "name": "proton-config", "path": "/home/vpngwgui/.config/Proton" },
+      { "name": "proton-keyrings", "path": "/home/vpngwgui/.local/share/keyrings" },
+      { "name": "proton-cache", "path": "/home/vpngwgui/.cache/Proton" }
+    ],
+    "cacheDir": "/home/vpngwgui/.cache/Proton",
+    "devices": []
+  },
   "locationTarget": { "city": "fastestServer", "unavailableFavorite": "error", "errorProvider": "proton" },
   "outputFormat": "text",
   "loginMethod": "credentials",

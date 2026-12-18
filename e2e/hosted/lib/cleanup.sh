@@ -11,6 +11,8 @@ hosted_cleanup() {
   docker compose -p vpngwgui -f docker-compose.yml \
     -f vendors/protonvpn/compose.yml -f vendors/adguardvpn/compose.yml \
     -f docker-compose.e2e-mock.yml down --remove-orphans >/dev/null 2>&1 || true
+  # 段コンテナ（常駐処理が作る。compose の外）は、保存領域（named volume）を使用中にするため先に消す
+  docker ps -aq --filter label=vpngwgui.slot | xargs -r docker rm -f >/dev/null 2>&1 || true
   sudo sh compose/host-preparation.sh remove >/dev/null 2>&1 || true
   if command -v provision_restore_host_env >/dev/null 2>&1; then provision_restore_host_env || true; fi
   topology_down || true

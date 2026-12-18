@@ -11,6 +11,7 @@ import { GatewayStatusSchema, type GatewayStatus } from "../schemas/gateway.js";
 import { GatewaySettingsResultSchema, type GatewaySettingsResult } from "../schemas/settings.js";
 import { ProxyUnavailableError, ProxyTimeoutError, GatewayProtectionMismatchError, HostControlUnavailableError, RebootAlreadyRequestedError } from "../errors.js";
 import { loadGatewayTransportOptions } from "./gateway-tls-options.js";
+import { getActiveProvider } from "../providers/active-provider-store.js";
 
 const gatewayTransport = loadGatewayTransportOptions();
 
@@ -181,12 +182,15 @@ export interface ExecResult {
  * 失敗時の方針: ゲートウェイへの接続失敗（証明書未配置・未起動等）はProxyUnavailableError、
  *              応答タイムアウトはProxyTimeoutErrorへ変換して投げる（呼び出し元で502/504にマッピングする）。
  */
-export async function executeVendorCommand(providerId: string, input: ExecInput): Promise<ExecResult> {
+export async function executeVendorCommand(providerId: string, input: ExecInput, runnerSlot?: string): Promise<ExecResult> {
   const bodyTimeout = input.timeoutMs + 2000;
+  if (runnerSlot !== undefined && !/^[a-z0-9-]+$/.test(runnerSlot)) {
+    throw new Error("runner slot の形式が不正です");
+  }
 
   try {
     const response = await requestGateway({
-      path: `/runners/${providerId}/exec`,
+      path: runnerSlot === undefined ? `/runners/${providerId}/exec` : `/runners/${providerId}/${runnerSlot}/exec`,
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(input),
@@ -207,6 +211,68 @@ export async function executeVendorCommand(providerId: string, input: ExecInput)
       throw new Error(`unexpected response shape from proxy: ${JSON.stringify(errors)}`);
     }
     return body;
+  } catch (error) {
+    throw toProxyClientError(error);
+  }
+}
+
+/** 段 runner に allowlist 検証済みのネットワーク規則を投入する。 */
+export async function applyStageRules(providerId: string, runnerSlot: string, input: { teardownCommands: string[]; nftRules: string; ipCommands: string[] }): Promise<void> {
+  if (!/^[a-z0-9-]+$/.test(providerId) || !/^[a-z0-9-]+$/.test(runnerSlot)) throw new Error("runner identity is invalid");
+  try {
+    const response = await requestGateway({ path: `/runners/${providerId}/${runnerSlot}/stage-rules`, method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input), bodyTimeout: 30_000, headersTimeout: 30_000 });
+    if (response.statusCode !== 200) { await response.body.text().catch(() => undefined); throw new Error(`stage rules rejected: ${response.statusCode}`); }
+    await response.body.json();
+  } catch (error) { throw toProxyClientError(error); }
+}
+
+// 経路の通信の扱い（PUT /net/chain の traffic）。
+export type ChainTrafficMode = "open" | "blocked" | "off";
+
+// 経路の適用の要求。stages は入口から出口の順に、配置済みの段だけを入れる。
+export interface ChainApplyInput {
+  stages: Array<{ deviceId: string; provider: string }>;
+  length: number;
+  traffic: ChainTrafficMode;
+}
+
+// 経路の適用の結果。成功なら通信の最大サイズ（open のときだけ）。失敗なら、遮断を確認できたか。
+// 失敗の理由（reason）は proxy が返した語（例: nft_apply_failed）。監査ログに残すため、返せるときだけ付ける。
+export type ChainApplyOutcome = { ok: true; mtu?: number } | { ok: false; blocked: boolean; reason?: string };
+
+const ChainApplyOkSchema = Type.Object({
+  stages: Type.Array(Type.Object({ deviceId: Type.String(), tunnelInterface: Type.Union([Type.String(), Type.Null()]) })),
+  traffic: Type.Union([Type.Literal("open"), Type.Literal("blocked"), Type.Literal("off")]),
+  mtu: Type.Optional(Type.Number()),
+});
+
+/**
+ * 目的: 経路の内容（段の一覧・段数・通信の扱い）をネットワークコンテナの `PUT /net/chain` へ送り、実物に合わせてもらう。
+ * 入力: input（段・段数・通信の扱い）。
+ * 出力: 成功は { ok: true, mtu? }、失敗（409 など）は { ok: false, blocked }。blocked は遮断を確認できたか。
+ * 失敗時の方針: 応答の形が合わない・通信の失敗・時間切れは例外に変換して投げる（呼び出し元が失敗として扱う）。
+ */
+export async function applyChain(input: ChainApplyInput): Promise<ChainApplyOutcome> {
+  try {
+    const response = await requestGateway({
+      path: "/net/chain",
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
+      bodyTimeout: 30_000,
+      headersTimeout: 30_000,
+    });
+    if (response.statusCode === 200) {
+      const body: unknown = await response.body.json();
+      if (!Value.Check(ChainApplyOkSchema, body)) {
+        throw new Error("unexpected chain response shape");
+      }
+      return body.mtu === undefined ? { ok: true } : { ok: true, mtu: body.mtu };
+    }
+    const failure: unknown = await response.body.json().catch(() => undefined);
+    const blocked = typeof failure === "object" && failure !== null && (failure as { blocked?: unknown }).blocked === true;
+    const reason = typeof failure === "object" && failure !== null ? (failure as { reason?: unknown }).reason : undefined;
+    return typeof reason === "string" ? { ok: false, blocked, reason } : { ok: false, blocked };
   } catch (error) {
     throw toProxyClientError(error);
   }
@@ -235,7 +301,7 @@ export async function notifySettings(settings: Record<string, unknown>): Promise
       path: "/net/settings",
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(settings),
+      body: JSON.stringify({ ...settings, activeProviderId: (() => { try { return getActiveProvider().id; } catch { return undefined; } })() }),
       bodyTimeout: 5000,
       headersTimeout: 5000,
     }, deadline);
@@ -284,17 +350,17 @@ export async function fetchProxyStatus(): Promise<GatewayStatus> {
 }
 
 /**
- * 目的: ベンダーのランナーが応答するか（利用可能か）を、`/runners/<ID>/health`で確認する。
- * 入力: providerId(確認するベンダーID)。
+ * 目的: ベンダーのランナーが応答するか（利用可能か）を確認する。段（デバイス）を指定すると、その段のランナーを確かめる。
+ * 入力: providerId(確認するベンダーID)、runnerSlot(段の番号。省略時は既存のランナー）。
  * 出力: 200で応答すればtrue。ソケットが無い・接続拒否・タイムアウト・証明書未配置・想定外の応答はfalse
  *      （例外にしない）。
  * 副作用: なし（ランナー内でCLIは起動されない）。一覧表示を遅くしないよう短いタイムアウトにする。
- * 例: await checkRunnerHealth("vendorb") // => false（ランナー未起動）
+ * 例: await checkRunnerHealth("vendorb", "a1b2c3") // => false（ランナー未起動）
  */
-export async function checkRunnerHealth(providerId: string): Promise<boolean> {
+export async function checkRunnerHealth(providerId: string, runnerSlot?: string): Promise<boolean> {
   try {
     const response = await requestGateway({
-      path: `/runners/${providerId}/health`,
+      path: runnerSlot === undefined ? `/runners/${providerId}/health` : `/runners/${providerId}/${runnerSlot}/health`,
       method: "GET",
       bodyTimeout: 2000,
       headersTimeout: 2000,
@@ -304,6 +370,54 @@ export async function checkRunnerHealth(providerId: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * 目的: 段のトンネルの実状態を、段ランナーの GET /stage/status で確かめる（CLI の報告とは別に、実際のトンネルの有無を見る）。
+ * 入力: providerId（提供元）、runnerSlot（段の番号。英小文字・数字・ハイフンのみ）。
+ * 出力: トンネルの名前（tunnelIface）。トンネルが無ければ null。
+ * 失敗時の方針: 通信失敗・想定外の応答・段の番号の形の不正は例外（呼び出し側が確かめられなかったこととして数える）。
+ */
+export async function requestStageTunnel(providerId: string, runnerSlot: string): Promise<string | null> {
+  if (!/^[a-z0-9-]+$/.test(runnerSlot)) throw new Error("runner slot の形式が不正です");
+  const response = await requestGateway({
+    path: `/runners/${providerId}/${runnerSlot}/stage/status`,
+    method: "GET",
+    bodyTimeout: 5000,
+    headersTimeout: 5000,
+  });
+  if (response.statusCode !== 200) {
+    await response.body.text().catch(() => undefined);
+    throw new Error(`unexpected status from proxy: ${response.statusCode}`);
+  }
+  const body: unknown = await response.body.json();
+  const tunnel = typeof body === "object" && body !== null ? (body as { tunnelIface?: unknown }).tunnelIface : undefined;
+  if (tunnel === null) return null;
+  if (typeof tunnel === "string") return tunnel;
+  throw new Error("unexpected stage status shape");
+}
+
+/**
+ * 目的: 段コンテナの宣言された一覧キャッシュ（置き場の下のファイル）を、段ランナーの POST /stage/cache-file で読む。
+ * 入力: providerId（提供元）、runnerSlot（段の番号。英小文字・数字・ハイフンのみ）、path（置き場の下の相対パス）。
+ * 出力: ファイルの中身（文字列）。
+ * 失敗時の方針: 404（置き場の宣言なし・読めない）や想定外の状態コードは例外にする。段の番号の形の不正も例外。
+ */
+export async function readStageCacheFile(providerId: string, runnerSlot: string, path: string): Promise<string> {
+  if (!/^[a-z0-9-]+$/.test(runnerSlot)) throw new Error("runner slot の形式が不正です");
+  const response = await requestGateway({
+    path: `/runners/${providerId}/${runnerSlot}/stage/cache-file`,
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ path }),
+    bodyTimeout: 10_000,
+    headersTimeout: 10_000,
+  });
+  if (response.statusCode !== 200) {
+    await response.body.text().catch(() => undefined);
+    throw new Error(`unexpected status from proxy: ${response.statusCode}`);
+  }
+  return response.body.text();
 }
 
 /**

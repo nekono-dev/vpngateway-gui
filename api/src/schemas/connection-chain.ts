@@ -1,0 +1,61 @@
+// 責務: 多段経路 API の要求・応答を TypeBox で定義する。設計の ChainStatus（位置は入口が 1、通信の扱いを含む）に合わせる。
+
+import { Type, type Static } from "@sinclair/typebox";
+import { ChainSpecSchema, HopFailurePolicySchema, HopProviderSchema } from "../multihop/chain-spec.js";
+
+const SelectionSchema = Type.Union([Type.Literal("random"), Type.Literal("provider"), Type.Literal("manual")]);
+const StateSchema = Type.Union([Type.Literal("connected"), Type.Literal("disconnected"), Type.Literal("unknown")]);
+
+export const ChainHopStatusSchema = Type.Object({
+  position: Type.Integer({ minimum: 1, description: "入口から出口の順の段の位置（1 が最も外側、出口が最後）" }),
+  hopId: Type.String({ description: "段の名前。出口は exit" }),
+  deviceId: Type.String({ description: "段のデバイスの番号" }),
+  provider: Type.String(),
+  selection: SelectionSchema,
+  onFailure: Type.Union([Type.Literal("dropHop"), Type.Literal("blockAll")]),
+  locationId: Type.Optional(Type.String()),
+  country: Type.Optional(Type.String()),
+  state: StateSchema,
+});
+
+export const ChainStatusSchema = Type.Object({
+  state: StateSchema,
+  traffic: Type.Union([Type.Literal("open"), Type.Literal("blocked"), Type.Literal("direct")], {
+    description: "通信の扱い。open は経路を通す、blocked は遮断、direct は VPN を通さず通す",
+  }),
+  hops: Type.Array(ChainHopStatusSchema),
+  lastDrop: Type.Optional(
+    Type.Object({
+      position: Type.Integer({ minimum: 1 }),
+      hopId: Type.String(),
+      action: Type.Union([Type.Literal("blocked"), Type.Literal("continued")]),
+      at: Type.String(),
+    }),
+  ),
+  mtu: Type.Optional(Type.Integer()),
+});
+
+/** 経路の失敗の応答。error は固定の理由の語、position は段の位置（ChainStatus と同じ数え方。入口が 1、出口が最後）で、段に紐づく失敗のときだけ付く。 */
+export const ChainErrorResponseSchema = Type.Object({
+  error: Type.String(),
+  message: Type.Optional(Type.String()),
+  position: Type.Optional(Type.Integer({ minimum: 1 })),
+});
+
+export const ChainRequestSchema = ChainSpecSchema;
+export const ChainPositionParamsSchema = Type.Object({ position: Type.Integer({ minimum: 1 }) });
+// 入口 1 段の指定の置き換え。接続先（manualLocationId）は、手動選択のときだけ使う。ランダム・プロバイダ選択に付けた場合はサービスが hop-read-only で拒否する。
+export const ChainChangeSchema = Type.Object(
+  {
+    selection: SelectionSchema,
+    provider: HopProviderSchema,
+    onFailure: HopFailurePolicySchema,
+    manualLocationId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+  },
+  { additionalProperties: false },
+);
+
+export type ChainRequest = Static<typeof ChainRequestSchema>;
+export type ChainChange = Static<typeof ChainChangeSchema>;
+export type ChainStatus = Static<typeof ChainStatusSchema>;
+export type ChainHopStatus = Static<typeof ChainHopStatusSchema>;

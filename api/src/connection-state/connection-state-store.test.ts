@@ -8,15 +8,28 @@ import { tmpdir } from "node:os";
 const stateDir = mkdtempSync(join(tmpdir(), "vpngwgui-state-"));
 process.env.STATE_DIR = stateDir;
 const P = "adguardvpn";
-const stateFile = join(stateDir, "providers", P, "connection-state.json");
+const stateFile = join(stateDir, "multihop", "route.json");
 
-const { clearConnectedLocation, reconcileLocation, saveConnectedLocation } = await import("./connection-state-store.js");
+const { clearConnectedLocation, getStoredConnection, reconcileLocation, saveConnectedLocation } = await import("./connection-state-store.js");
+const { loadRoute } = await import("../multihop/route-store.js");
 
 const JP = { locationId: "jp-tokyo", country: "jp" };
 
 describe("connection-state-store", () => {
   beforeEach(() => {
     clearConnectedLocation(P);
+  });
+
+  it("接続先の保存は経路（route.json）に 1 段の接続中の経路として書き、旧ファイル（chain-status.json）は作らない", () => {
+    saveConnectedLocation(P, JP, "TOKYO");
+    expect(loadRoute().route).toMatchObject({
+      intent: "connected",
+      multiHop: false,
+      stageCount: 1,
+      spec: { exit: { provider: P, locationId: "jp-tokyo" }, hops: [] },
+      plan: { hops: [], exit: { position: 1, hopId: "exit", provider: P, locationId: "jp-tokyo", country: "jp", name: "TOKYO" } },
+    });
+    expect(existsSync(join(stateDir, "multihop", "chain-status.json"))).toBe(false);
   });
 
   it("保存した国は、接続先が一致する接続中の観測に付与される（プロセスをまたぐリロード相当）", () => {
@@ -31,6 +44,13 @@ describe("connection-state-store", () => {
     expect(reconcileLocation(P, { status: "connected", location: "TOKYO" }).country).toBe("jp");
   });
 
+  it("遮断の意図は、接続状態の観測（切断）で消されない（遮断は利用者の切断で解く）", async () => {
+    const { saveRoute } = await import("../multihop/route-store.js");
+    saveRoute({ version: 1, intent: "blocked", multiHop: false, stageCount: 1, spec: { exit: { provider: P }, hops: [] }, plan: { hops: [], exit: { position: 1, provider: P, hopId: "exit", deviceId: "0a1b2c3d4e5", selection: "random", onFailure: "blockAll" } } });
+    expect(reconcileLocation(P, { status: "disconnected" })).toEqual({ status: "disconnected" });
+    expect(loadRoute().route.intent).toBe("blocked");
+  });
+
   it("未保存なら国を付与しない", () => {
     expect(reconcileLocation(P, { status: "connected", location: "TOKYO" })).toEqual({
       status: "connected",
@@ -38,17 +58,16 @@ describe("connection-state-store", () => {
     });
   });
 
-  it("切断を観測したら保存内容を消し、以降の接続中観測にも古い国を付与しない", () => {
+  it("切断を観測しても保存内容（計画）は消さず、切断の状態をそのまま返す（切断の処理は監視と状態取得の出口の処理が行う）", () => {
     saveConnectedLocation(P, JP, "TOKYO");
     expect(reconcileLocation(P, { status: "disconnected" })).toEqual({ status: "disconnected" });
-    expect(existsSync(stateFile)).toBe(false);
-    expect(reconcileLocation(P, { status: "connected", location: "TOKYO" }).country).toBeUndefined();
+    expect(getStoredConnection(P)).toEqual({ country: "jp", location: "TOKYO", locationId: "jp-tokyo" });
   });
 
   it("接続先の都市名が保存時と異なる（別経路で再接続された）場合は国を付与せず保存内容を消す", () => {
     saveConnectedLocation(P, JP, "TOKYO");
     expect(reconcileLocation(P, { status: "connected", location: "BRUSSELS" }).country).toBeUndefined();
-    expect(existsSync(stateFile)).toBe(false);
+    expect(getStoredConnection(P)).toBeUndefined();
   });
 
   it("都市名がどちらかで不明な場合は判定できないため保存内容を信頼する", () => {
@@ -59,7 +78,7 @@ describe("connection-state-store", () => {
   });
 
   it("Phase 8より前に保存されたファイル（locationIdなし）でも国を付与し、locationIdは付与しない", () => {
-    writeFileSync(stateFile, JSON.stringify({ country: "jp", location: "TOKYO" }));
+    saveConnectedLocation(P, { country: "jp" }, "TOKYO");
     expect(reconcileLocation(P, { status: "connected", location: "TOKYO" })).toEqual({
       status: "connected",
       location: "TOKYO",
@@ -74,11 +93,10 @@ describe("connection-state-store", () => {
     expect(reconcileLocation(P, { status: "connected" }).country).toBeUndefined();
   });
 
-  it("ベンダーごとに独立に保存され、あるベンダーの切断観測が別のベンダーの保存内容を消さない", () => {
+  it("単一の経路状態を保存し、別の提供元の状態を同時に保持しない", () => {
     saveConnectedLocation(P, JP, "TOKYO");
     saveConnectedLocation("mockproton", { locationId: "us-united-states", country: "us" }, "NEW YORK");
-    reconcileLocation("mockproton", { status: "disconnected" });
-    expect(reconcileLocation(P, { status: "connected", location: "TOKYO" }).country).toBe("jp");
-    expect(reconcileLocation("mockproton", { status: "connected", location: "NEW YORK" }).country).toBeUndefined();
+    expect(reconcileLocation(P, { status: "connected", location: "TOKYO" })).toEqual({ status: "connected", location: "TOKYO" });
+    expect(reconcileLocation("mockproton", { status: "connected", location: "NEW YORK" }).country).toBe("us");
   });
 });

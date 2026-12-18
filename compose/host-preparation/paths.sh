@@ -16,3 +16,5 @@ hp_host_reboot_service_unit_path=/etc/systemd/system/vpngwgui-host-reboot.servic
 hp_host_reboot_exec_path=/usr/local/libexec/vpngwgui-host-reboot
 hp_host_reboot_enable_link_path=/etc/systemd/system/multi-user.target.wants/vpngwgui-host-reboot.path
 hp_host_reboot_spool_dir=/var/lib/vpngwgui-host-reboot-spool
+hp_slot_worker_unit_path=/etc/systemd/system/vpngwgui-slot-worker.service
+hp_slot_worker_unit_name=vpngwgui-slot-worker.service

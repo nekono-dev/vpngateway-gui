@@ -2,6 +2,11 @@
   "vendor": "adguardvpn",
   "displayName": "AdGuard VPN",
   "binary": "/usr/local/bin/adguardvpn-cli",
+  "slotRuntime": {
+    "image": "vpngwgui-runner-adguardvpn",
+    "volumes": [{ "name": "adguard-data", "path": "/home/vpngwgui/.local/share/adguardvpn-cli" }],
+    "devices": ["/dev/net/tun"]
+  },
   "locationTarget": { "city": "cityName", "unavailableFavorite": "countryFallback", "fallbackProvider": "adguard" },
   "outputFormat": "text",
   "loginMethod": "deviceUrl",
@@ -30,7 +35,8 @@
         "disconnect"
       ],
       "placeholders": {},
-      "timeoutMs": 15000
+      "timeoutMs": 15000,
+      "successPattern": "Process is not running"
     },
     "status": {
       "argv": [

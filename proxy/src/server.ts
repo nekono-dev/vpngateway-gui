@@ -2,11 +2,12 @@
 // ベンダーCLIは実行しない（Phase 11でランナー`runner.ts`へ分離）。
 //   POST /net/settings         : ユーザ向け設定の反映
 //   GET  /net/status           : 稼働状況の取得
-//   POST /net/connection-checks: 接続状態の即時再確認（接続・切断・ベンダー切替の直後にAPIが呼ぶ）
+//   POST /net/connection-checks: 今の内容の再適用（接続・切断・ベンダー切替の直後にAPIが呼ぶ。ホストの既定経路は書き換えない）
 //   POST /net/checks           : 設定の動作検証の1項目を実行（L1・L2）
 //   POST /net/check-nonces     : 設定の動作検証で使う検証名の登録
 //   GET  /net/check-nonces/<名前>: 検証名の受信の記録と、53番リダイレクトで誘導した送信元の数
-//   /runners/<ベンダーID>/*    : 対応するランナーのUDS（runner-<ベンダーID>.sock）へ転送（gateway-channel/runner-forward.ts）
+//   /runners/<ベンダーID>/*    : 既存ランナーのUDSへ転送（gateway-channel/runner-forward.ts）
+//   /runners/<ベンダーID>/<段ID>/* : 段ランナーのUDSへ転送
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { logAuditEvent } from "./lib/audit-event.js";
@@ -18,13 +19,15 @@ import { matchRunnerPath, forwardToRunner } from "./gateway-channel/runner-forwa
 import { ensureIpForwardEnabled, isIpForwardEnabled } from "./network/ip-forward.js";
 import { GatewayController } from "./network/gateway-controller.js";
 import { GatewayGuard } from "./network/gateway-guard.js";
+import { createBlockedMarkerStore } from "./network/blocked-marker.js";
 import { installGatewayStopHandlers } from "./network/gateway-stop-guard.js";
-import { checkConnectionOnce, startConnectionMonitor } from "./network/connection-monitor.js";
 import { getLanIpv4Address, getLanSubnetCidr } from "./network/lan-subnet.js";
 import { PolicyRouting } from "./network/policy-routing.js";
 import { DnsRelayController } from "./dns-relay/dns-relay-controller.js";
+import { createProductionChainGateway, holdDnsRouteIfMarked } from "./network/chain-wiring.js";
 import { SettingsRequestQueue } from "./settings-request-queue.js";
 import { createGatewayRequestHandler } from "./gateway-channel/gateway-routes.js";
+import { handleConnectionCheck } from "./gateway-channel/connection-check.js";
 import { ExplicitProxyController } from "./explicit-proxy/explicit-proxy-controller.js";
 import { REDIRECTED_SET_NAME } from "./network/ruleset.js";
 import { CheckNonceRegistry } from "./verification/check-nonces.js";
@@ -40,7 +43,6 @@ const GATEWAY_SOCKET_PATH = process.env.GATEWAY_SOCKET_PATH ?? "/run/vpngw-gatew
 const LAN_IFACE = process.env.LAN_IFACE || undefined;
 // フェイルオープン時の送出インターフェース名。単一NIC構成が対象ターゲットのため未設定時はLAN_IFACEを流用する。
 const WAN_IFACE = process.env.WAN_IFACE || LAN_IFACE;
-const CONNECTION_POLL_INTERVAL_MS = Number(process.env.CONNECTION_POLL_INTERVAL_MS ?? 10_000);
 
 // LAN側のネットワークCIDR（例: 192.168.3.0/24）。起動時に一度だけ検出する（実行中にLAN側のIPアドレスが
 // 変わる運用は想定しないため、`GET /status`のたびに`ip`を実行しない）。Web UIの設定ダイアログで、
@@ -60,16 +62,34 @@ const dnsRelayListenAddresses = [...(lanAddress !== undefined ? [lanAddress] : [
 const checkNonces = new CheckNonceRegistry();
 const settingsRequestQueue = new SettingsRequestQueue();
 
+// 遮断中の印の保存先（proxy 専用の永続ボリューム）。再起動の後も、遮断中なら設定に関わらず遮断を保つために読む。
+const blockedMarker = createBlockedMarkerStore(process.env.PROXY_STATE_DIR ?? "/var/lib/vpngwgui-proxy");
 const gatewayGuard = new GatewayGuard(LAN_IFACE ?? "", undefined, {
   listenerAvailable: false,
   onEvent: (event) => logAuditEvent(event),
+  blockedMarker,
 });
+// 起動時に印があれば、API の設定を待たずに遮断する（設定の反映より先の操作として直列化される）。
+// 制御ソケットを公開する（下の listenOnGatewaySocket）より前に、確認が終わるまで待つ。
+// 失敗しても起動は止めない（LAN_IFACE 未設定などは監査ログに残す）。
+await gatewayGuard.holdBlockedIfMarked().catch((error: unknown) => logAuditEvent({
+  event: "gateway_guard_hold_failed",
+  message: error instanceof Error ? error.message : String(error),
+}));
 const gatewayController = new GatewayController(LAN_IFACE, WAN_IFACE, undefined, {
   policyRouting: new PolicyRouting(LAN_IFACE),
   // 3proxyはこのプロセスから起動するため、実行ユーザーが同じ。迂回の対象にするホスト自身の発信の判定に使う。
   explicitProxyUid: process.getuid?.(),
   onEvent: (event) => logAuditEvent(event),
   onReconcileResult: ({ ok, error }) => gatewayGuard.handleGatewayReconcileResult(ok, error),
+});
+// 経路の内容を段とホストに合わせる ChainGateway（PUT /net/chain）。LAN の設定が無い環境では作らず、そのルートは残りへ回す。
+const chainGateway = createProductionChainGateway({
+  lanIface: LAN_IFACE,
+  lanSubnet: lanCidr,
+  blockedMarker,
+  guard: gatewayGuard,
+  hostExit: gatewayController,
 });
 const dnsRelayController = new DnsRelayController({
   port: DNS_RELAY_PORT,
@@ -94,30 +114,15 @@ const explicitProxyController = new ExplicitProxyController({
   onEvent: (event) => logAuditEvent(event),
 });
 
-/**
- * 目的: `POST /connection-checks`を処理する。トンネル検出→ゲートウェイルールの再構成を即時に1回行う
- *      （接続監視ループの次回ポーリングを待たない）。
- * 入力: res(応答)。ボディは使わない。
- * 出力: なし。`200 { checked: boolean }`を返す。再構成に失敗しても200（checked: false）で、監視ループが追従する。
- * 副作用: 監視ループと同じ再構成（冪等）。失敗は監査ログへ記録する。
- */
-async function handleConnectionCheck(res: ServerResponse): Promise<void> {
-  try {
-    await checkConnectionOnce(gatewayController, LAN_IFACE);
-    sendJson(res, 200, { checked: true });
-  } catch (error) {
-    logAuditEvent({
-      event: "gateway_reconcile_error",
-      message: error instanceof Error ? error.message : String(error),
-    });
-    sendJson(res, 200, { checked: false });
-  }
-}
+// 起動時に遮断中の印が残っていれば、DNS 中継も遮断にする（API が経路を送り直すまで）。
+// 制御ソケットを公開する（下の listenOnGatewaySocket）より前に、確認が終わるまで待つ。
+await holdDnsRouteIfMarked(blockedMarker, dnsRelayController);
 
 const verificationRuntime = createVerificationRuntime({
   gatewayController,
   dnsRelayController,
   explicitProxyController,
+  chainGateway,
   dnsRelayPort: DNS_RELAY_PORT,
   dnsRelayListenAddresses,
   lanAddress,
@@ -187,6 +192,7 @@ const handleGatewayRequest = createGatewayRequestHandler({
   gatewayGuard,
   dnsRelayController,
   explicitProxyController,
+  chainGateway,
   settingsRequestQueue,
   lanAddress,
   lanCidr,
@@ -194,7 +200,7 @@ const handleGatewayRequest = createGatewayRequestHandler({
   logAuditEvent,
 }, (req, res) => {
   if (req.method === "POST" && req.url === "/net/connection-checks") {
-    handleConnectionCheck(res).catch((error: unknown) => {
+    handleConnectionCheck(gatewayController, res, logAuditEvent).catch((error: unknown) => {
       logAuditEvent({ event: "connection_check_error", message: error instanceof Error ? error.message : String(error) });
       sendJson(res, 500, { error: "internal_error" });
     });
@@ -223,7 +229,7 @@ const handleGatewayRequest = createGatewayRequestHandler({
   }
   const runnerTarget = matchRunnerPath(req.url);
   if (runnerTarget) {
-    forwardToRunner(runnerTarget.vendorId, runnerTarget.runnerPath, req, res);
+    forwardToRunner(runnerTarget.vendorId, runnerTarget.runnerPath, req, res, runnerTarget.slot);
     return;
   }
   sendJson(res, 404, { error: "not_found" });
@@ -251,8 +257,6 @@ if (await ensureIpForwardEnabled()) {
 // VPNを迂回してリークする（実機検証で確認）。既存ルールは最初の`POST /settings`受信時の全撤去→再適用で
 // 置き換わり、その際に前回異常終了時の残骸も同時に掃除される。APIサーバが設定を定期的に再通知する
 // ため（api/src/server.ts）、この空白期間は最大でその周期に収まる。
-const stopConnectionMonitor = startConnectionMonitor(gatewayController, LAN_IFACE, CONNECTION_POLL_INTERVAL_MS);
-
 const gatewaySocketListener: GatewaySocketListener = await listenOnGatewaySocket(
   gatewaySocketServer,
   GATEWAY_SOCKET_PATH,
@@ -274,7 +278,6 @@ installGatewayStopHandlers({
   beginShutdown: () => gatewayGuard.beginShutdown(),
   expireLease: () => gatewayGuard.expireLeaseForShutdown(),
   stopControllers: [
-    () => stopConnectionMonitor(),
     () => explicitProxyController.stop(),
     () => dnsRelayController.stop(),
   ],

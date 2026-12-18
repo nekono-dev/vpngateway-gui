@@ -28,11 +28,17 @@ hp_host_reboot_enable_link_path='$temporary/reboot.enabled'
 hp_host_reboot_spool_dir='$temporary/spool'
 EOF
 
-for command in awk cat chmod chown cmp dirname grep head id ip ln mkdir mktemp mv nft readlink rm rmdir sed sleep sort stat sysctl systemctl tr sha256sum; do
+for command in awk cat chmod chown cmp dirname flock grep head id ip iptables jq ln mkdir mktemp mv nft readlink rm rmdir sed sleep sort stat sysctl systemctl tr sha256sum; do
   command_path=$(command -v "$command")
   ln -s "$command_path" "$base/$command"
 done
-rm -f "$base/id" "$base/ip" "$base/nft" "$base/getent" "$base/dpkg-query"
+rm -f "$base/id" "$base/ip" "$base/nft" "$base/getent" "$base/dpkg-query" "$base/iptables"
+# DOCKER-USER の確認（Docker が動いているときだけ呼ばれる）は、常に存在する偽の iptables で通す。
+cat > "$base/iptables" <<'STUB'
+#!/bin/sh
+exit 0
+STUB
+chmod +x "$base/iptables"
 cat > "$base/id" <<'STUB'
 #!/bin/sh
 [ "$1" = -u ] && { printf '%s\n' "${FIX_UID:-0}"; exit 0; }
@@ -119,7 +125,7 @@ run_check() (
 run_check satisfied ''
 run_check unsupported-os 'NG: Debian 12+ または Ubuntu 22.04+ が必要です'
 run_check non-root 'NG: root で実行してください'
-for command in awk cat chmod chown cmp dirname getent grep head id ip ln mkdir mv nft readlink rm rmdir sed sleep sort stat sysctl systemctl tr; do
+for command in awk cat chmod chown cmp dirname flock getent grep head id ip iptables jq ln mkdir mv nft readlink rm rmdir sed sleep sort stat sysctl systemctl tr; do
   run_check "missing:$command" "NG: 必要コマンドがありません: $command"
 done
 run_check nft-fails 'NG: nft -c による構文検査ができません'

@@ -11,7 +11,7 @@
 | `<app>/src/<domain>/` | API、proxy、Web の機能処理・型・テスト |
 | `vendors/<ID>/` | `profile.json`、runner Dockerfile、Compose fragment と任意の起動資材 |
 | `compose/` | root Compose の override fragment とホスト準備 CLI・処理 |
-| `scripts/` | bundle 作成、配布物・文書の検査などの開発支援 |
+| `scripts/` | bundle 作成、配布物・文書の検査、同梱データの生成などの開発支援 |
 | `e2e/` | hosted E2E、vendor-live E2E、共有クライアント |
 | `.github/workflows/` | bundle 検査、リリース、hosted E2E の CI |
 | `docs/` | 開発の運用規則（ブランチ運用など） |

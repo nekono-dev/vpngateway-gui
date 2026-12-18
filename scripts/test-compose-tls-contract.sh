@@ -65,7 +65,15 @@ for vendor_set in none proton adguard both; do
         for (const name of ["api-data", "gateway-socket", "ctl-socket"]) if (!config.volumes?.[name]) throw new Error(`root volume ${name} missing`);
         if (proxy.network_mode !== "host" || !(proxy.cap_add ?? []).includes("NET_ADMIN")) throw new Error("proxy host networking or NET_ADMIN contract changed");
         const expectedVendors = { none: [], proton: ["runner-protonvpn"], adguard: ["runner-adguardvpn"], both: ["runner-protonvpn", "runner-adguardvpn"] }[process.env.VENDOR_SET];
-        for (const runner of ["runner-protonvpn", "runner-adguardvpn"]) if (Boolean(config.services[runner]) !== expectedVendors.includes(runner)) throw new Error(`unexpected runner ${runner}`);
+        for (const runner of ["runner-protonvpn", "runner-adguardvpn"]) {
+          if (Boolean(config.services[runner]) !== expectedVendors.includes(runner)) throw new Error(`unexpected runner ${runner}`);
+          if (expectedVendors.includes(runner)) {
+            if (config.services[runner].scale !== 0) throw new Error(`${runner} must be scaled to 0 (compose up must not start it)`);
+            if (config.services[runner].mac_address !== undefined) throw new Error(`${runner} must not keep a fixed MAC`);
+            if (Object.keys(config.services[runner].networks ?? {}).some((name) => name !== "default")) throw new Error(`${runner} must not join a dedicated network`);
+            if (Object.keys(config.networks ?? {}).some((name) => name.startsWith("runner-"))) throw new Error(`${runner} dedicated network definition must be removed`);
+          }
+        }
         const webTls = process.env.WEB_TLS === "true";
         const gatewayTls = process.env.GATEWAY_TLS === "true";
         if (enabled(web, "WEB_HTTPS_ENABLED") !== String(webTls)) throw new Error("web flag mismatch");

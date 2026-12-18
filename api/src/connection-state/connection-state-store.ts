@@ -1,4 +1,4 @@
-// 責務: 「接続時に要求した接続先（接続先IDと国コード）」の永続化と、実際の接続状態との突き合わせ。
+// 責務: 既存接続状態の読み書きを経路の保存（route.json）へ委譲し、既存形式への互換変換を行う。
 // 実CLIの`status`は国コードではなく都市名しか出力しないため（例: "Connected to TOKYO in TUN mode"）、
 // APIが接続成功時に要求した接続先を保存し、`GET /v1/connection`で返す。
 // Web UIのリロード・別端末からの閲覧でも接続先を表示できるよう、クライアントではなくAPI側（データボリューム）に保存する。
@@ -8,14 +8,20 @@
 // （`{}`）で保存する。「接続中であったこと自体」が、起動時の接続復元（restore-connection.ts）が
 // 再接続すべきかを判定する唯一の手がかりになるため。
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
-import { providerStatePath } from "../providers/provider-state-paths.js";
+import { deviceIdFor } from "../multihop/device-service.js";
+import { loadRoute, saveRoute, singleExitRoute, type RouteRecord } from "../multihop/route-store.js";
 import type { ConnectionStatus } from "../schemas/connection.js";
 
-/** ベンダー別の保存先（Phase 11: `$STATE_DIR/providers/<ベンダーID>/connection-state.json`）。 */
-function stateFile(providerId: string): string {
-  return providerStatePath(providerId, "connection-state.json");
+type ExitPlan = NonNullable<RouteRecord["plan"]>["exit"];
+
+/** 接続中の出口の段を返す。deviceId を指定したときは、その番号の段だけ。接続中でなければ undefined。 */
+function storedExit(providerId: string, deviceId?: string): ExitPlan | undefined {
+  const { route } = loadRoute();
+  if (route.intent !== "connected" || route.plan === undefined) return undefined;
+  const exit = route.plan.exit;
+  if (exit.provider !== providerId) return undefined;
+  if (deviceId !== undefined && exit.deviceId !== deviceId) return undefined;
+  return exit;
 }
 
 export interface StoredConnection {
@@ -35,20 +41,9 @@ export interface StoredConnection {
  *      「直前のプロセス終了時点で接続中だった接続先」を読み出すために使う。
  */
 export function getStoredConnection(providerId: string): StoredConnection | undefined {
-  const file = stateFile(providerId);
-  if (!existsSync(file)) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
-    if (typeof parsed !== "object" || parsed === null) return undefined;
-    const { country, location, locationId } = parsed as Record<string, unknown>;
-    return {
-      country: typeof country === "string" && country.length > 0 ? country : undefined,
-      location: typeof location === "string" ? location : undefined,
-      locationId: typeof locationId === "string" ? locationId : undefined,
-    };
-  } catch {
-    return undefined;
-  }
+  const exit = storedExit(providerId);
+  if (!exit) return undefined;
+  return { country: exit.country, location: exit.name, locationId: exit.locationId };
 }
 
 /**
@@ -63,10 +58,15 @@ export function saveConnectedLocation(
   providerId: string,
   requested: { locationId?: string; country?: string },
   location: string | undefined,
+  deviceId?: string,
 ): void {
-  const file = stateFile(providerId);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify({ ...requested, location }));
+  saveRoute(singleExitRoute("connected", {
+    provider: providerId,
+    deviceId: deviceId ?? deviceIdFor({ provider: providerId, role: "exit" }),
+    ...(requested.locationId ? { locationId: requested.locationId } : {}),
+    ...(requested.country ? { country: requested.country } : {}),
+    ...(location ? { name: location } : {}),
+  }));
 }
 
 /**
@@ -75,7 +75,10 @@ export function saveConnectedLocation(
  * 副作用: ベンダー別の保存ファイルを削除する。無ければ何もしない。
  */
 export function clearConnectedLocation(providerId: string): void {
-  rmSync(stateFile(providerId), { force: true });
+  const { route } = loadRoute();
+  // 遮断の意図は消さない（接続状態の観測で遮断を解かないため。遮断を解くのは利用者の切断）。
+  if (route.intent !== "connected" || route.plan?.exit.provider !== providerId) return;
+  saveRoute({ version: 1, intent: "disconnected" });
 }
 
 /**
@@ -83,19 +86,18 @@ export function clearConnectedLocation(providerId: string): void {
  * 入力: providerId(対象のベンダーID), observed(`status`コマンド出力から得た接続状態)。
  * 出力: 接続中かつ保存済みの接続先と整合すれば`country`（と、保存されていれば`locationId`）を付与した状態。
  *       それ以外は付与なし。
- * 副作用（整合性維持）: 切断を観測した場合、または接続先の都市名が保存時と異なる（別経路で再接続された）
- *   場合は、古い接続先を返し続けないよう保存内容を消去する。都市名がどちらかで不明な場合は判定できないため
+ * 副作用（整合性維持）: 接続先の都市名が保存時と異なる（別経路で再接続された）場合は、古い接続先を返し続けないよう
+ *   保存内容を消去する（切断の観測では消さない）。都市名がどちらかで不明な場合は判定できないため
  *   保存内容を信頼する。
  * 例: reconcileLocation("vendora", { status: "connected", location: "TOKYO" })
  *     // => { status: "connected", location: "TOKYO", country: "jp", locationId: "jp-tokyo" }
  */
-export function reconcileLocation(providerId: string, observed: ConnectionStatus): ConnectionStatus {
-  if (observed.status !== "connected") {
-    clearConnectedLocation(providerId);
-    return observed;
-  }
-  const stored = getStoredConnection(providerId);
-  if (!stored) return observed;
+export function reconcileLocation(providerId: string, observed: ConnectionStatus, deviceId?: string): ConnectionStatus {
+  // 切断の観測では保存内容（経路の計画）を消さない。切断した段の位置を状態に返すため、切断の処理は出口の切断の処理（監視・状態取得と共通）が行う。
+  if (observed.status !== "connected") return observed;
+  const exit = storedExit(providerId, deviceId);
+  if (!exit) return observed;
+  const stored = { country: exit.country, location: exit.name, locationId: exit.locationId };
   if (stored.location && observed.location && stored.location !== observed.location) {
     clearConnectedLocation(providerId);
     return observed;

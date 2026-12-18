@@ -72,6 +72,8 @@ VPN_PROVIDERS=adguardvpn
 
 複数の fragment を使う場合は、root の `docker-compose.yml` を先頭にし、選択する `vendors/<ID>/compose.yml` を後ろへ追加します。`COMPOSE_FILE` の代わりに、すべての Compose command で `-f docker-compose.yml -f vendors/<ID>/compose.yml` のように指定することもできます。Compose の file 指定は root を先に、vendor fragment を後に並べてください。
 
+`proxy` は host network で動作し、選択した VPN runner は専用 bridge network 上で動作します。proxy と runner は共有 UDS volume を通じて制御し、runner 内のトンネルと出口・中継用の nftables 規則は runner のネットワーク名前空間で扱います。AdGuard runner は CLI が必要とする既存のパスワードなし sudo で `ip` を実行し、Proton runner も `vpngwgui` として動作し、規則適用に必要な `ip` と `nft` だけを sudo で実行します。両 runner に `iproute2`・`nftables` を含め、runner ごとに固定したローカル管理 MAC を割り当てます。
+
 `check` は前提条件、Docker version、daemon 設定、実効 FORWARD policy を読むだけの検査です。Docker 28 未満では必要な daemon option が使えないため失敗します。LAN interface が未設定なら既定ルートの interface を候補として表示しますが、`.env` は作成・変更しません。候補を確認して `.env` に `LAN_IFACE` を明記してから再実行してください。`apply` は sysctl、boot guard、Docker forwarding 設定を適用し、Docker 再起動後に FORWARD policy を再確認します。Docker の再起動では稼働中の他のコンテナも再起動されます。
 
 | daemon.json の状態 | `apply` の動作 |
@@ -81,6 +83,15 @@ VPN_PROVIDERS=adguardvpn
 | 設定キーなしの既存ファイル | 変更せず失敗。運用者がキーを追加して Docker を再起動 |
 
 `remove` は製品が作成した内容と完全一致する daemon.json だけを削除します。削除後の設定を反映する Docker 再起動は運用者が行ってください。Docker Engine、Compose plugin、追加した Docker 公式配布元は撤去しません。必要なら運用者が手動で撤去してください。
+
+VPN の経路の各段は、段コンテナ（その段を動かす Docker コンテナ）として動きます。段コンテナを使うため、`check` と `apply` は次の条件も確かめ、満たさないと失敗します。
+
+- `jq` と `iptables` が入っていること。
+- Docker Engine が 28 以上であること。28 未満は `check` で失敗し、`apply` で 28 以上へ更新します。
+- Docker の規則の方式が iptables であること。`daemon.json` の `firewall-backend` が `nftables` の場合は失敗します。
+- `.env` の `SLOT_DNS` が IP アドレスの表記を 1 つだけ指定していること。段コンテナが名前解決に使う DNS で、指定がなければ `1.1.1.1` を使います。
+
+`status` は段コンテナ、段の網、DOCKER-USER に入れる段コンテナ用の規則 4 行を読み取り専用で表示します。`remove` は段コンテナを止めてから、段コンテナ、段の網、この 4 行を削除します。利用者が入れた DOCKER-USER の規則と、Docker の保存領域は残ります。
 
 | コマンド | 効果 |
 |---|---|
@@ -159,7 +170,7 @@ sudo docker compose -p vpngwgui config --quiet
 sudo docker compose -p vpngwgui up -d --build
 ```
 
-`apply` はホスト準備を現在の `.env` と新しい資材に合わせます。`config --quiet` が成功した後に `up -d --build` を実行すると、新しい `api/`・`web/`・`proxy/`・選択した runner からイメージを再構築します。更新時にレジストリからイメージを取得する必要はありません。Compose project 名 `vpngwgui` の named volume は更新後も使われ、管理者設定、監査ログ、runner の認証状態が保持されます。更新のために `down -v` を実行しないでください。これは保存データを削除する操作です。
+`apply` はホスト準備を現在の `.env` と新しい資材に合わせます。この版への更新では、上の `apply` によるホスト準備の再実行が必要です（段コンテナの網と規則を入れるため）。更新後は VPN の出口サービス（AdGuard VPN など）へ一度ログインし直してください。`config --quiet` が成功した後に `up -d --build` を実行すると、新しい `api/`・`web/`・`proxy/`・選択した runner からイメージを再構築します。更新時にレジストリからイメージを取得する必要はありません。Compose project 名 `vpngwgui` の named volume は更新後も使われ、管理者設定、監査ログ、runner の認証状態が保持されます。更新のために `down -v` を実行しないでください。これは保存データを削除する操作です。
 
 ## 停止と削除
 
@@ -188,7 +199,7 @@ sudo docker compose -p vpngwgui down -v
 
 ## 通信保護と Kill Switch
 
-Kill Switch は透過ゲートウェイのみを対象とし、VPN が利用できない間の LAN 転送を boot guard で遮断します。起動時は nftables.service の後、network-pre.target と Docker socket/service の前に BLOCK を適用します。boot guard が失敗した場合は Docker も起動しません。明示的プロキシだけを使う場合、停止時の通信遮断は保証されません。
+Kill Switch は透過ゲートウェイのみを対象とし、VPN が利用できない間の LAN 転送を boot guard で遮断します。起動時は nftables.service の後、network-pre.target と Docker socket/service の前に BLOCK を適用します。boot guard が失敗した場合は Docker も起動しません。明示的プロキシ（SOCKS5/HTTP）は multihop-backend の出口コンテナ方式では無効で、設定されても起動しません。
 
 Web UI の設定にあるゲートウェイ再起動操作は、認証済み要求をホストの固定 systemd 処理へ渡して OS を再起動します。再起動中は Gateway と Web UI が利用できません。
 

@@ -25,10 +25,11 @@ vi.mock("../proxy-client/proxy-client.js", () => ({
 
 const { buildApp: buildRawApp } = await import("../app.js");
 const { withAuthenticatedInject } = await import("../auth/test-support.js");
+const { createTestChainService } = await import("../multihop/chain-test-support.js");
 // Phase 25で追加した/v1/*の認可により、認証無しのapp.injectは401になるため、
 // 既存の統合テストはログイン済みCookie付きのinjectへ差し替えて呼び出す。
 function buildApp() {
-  return withAuthenticatedInject(buildRawApp());
+  return withAuthenticatedInject(buildRawApp({ connectionService: createTestChainService() }));
 }
 const { addFavoriteLocationItem, readFavoriteLocations } = await import("../locations/favorite-locations-store.js");
 
@@ -75,7 +76,9 @@ describe("/v1/connection の接続先", () => {
     for (const [country, cities] of Object.entries({ jp: ["Tokyo"], cn: ["Shanghai (Virtual)"], us: ["Las Vegas"] })) {
       writeFileSync(join(dir, "providers", "adguardvpn", "cities", `${country}.json`), JSON.stringify({ country, cities }));
     }
-    await app.inject({ method: "GET", url: "/v1/connection" }); // 切断観測で保存内容を初期化
+    // 保存された経路（route.json）を消して初期化する。切断の観測は計画を残すため、GET では消えない。
+    rmSync(join(dir, "multihop", "route.json"), { force: true });
+    await app.inject({ method: "GET", url: "/v1/connection" });
   });
 
   it("接続後、PUTの応答とその後のGET（リロード後の取得相当）が要求した接続先ID・国を返す", async () => {

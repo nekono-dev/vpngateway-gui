@@ -41,7 +41,7 @@ SYSTEM_SHA256SUM=$(command -v sha256sum)
 SYSTEM_STAT=$(command -v stat)
 SYSTEM_CP=$(command -v cp)
 export SYSTEM_SH SYSTEM_LN SYSTEM_SHA256SUM SYSTEM_STAT SYSTEM_CP
-for command in awk cat chmod cmp cp dirname find getent grep head ln mkdir mktemp mv readlink rm rmdir sed sleep sort touch tr; do
+for command in awk cat chmod cmp cp dirname find flock getent grep head jq ln mkdir mktemp mv readlink rm rmdir sed sleep sort touch tr; do
   ln -s "$(command -v "$command")" "$bin/$command"
 done
 cat > "$bin/id" <<'STUB'
@@ -118,6 +118,12 @@ cat > "$bin/chown" <<'STUB'
 #!/bin/sh
 exit 0
 STUB
+# DOCKER-USER の存在だけを確かめる偽の iptables（規則の方式の確認を通す）。それ以外は失敗させ、従来どおり確認不能として扱う。
+cat > "$bin/iptables" <<'STUB'
+#!/bin/sh
+case "$*" in '-w -S DOCKER-USER') printf '%s\n' '-N DOCKER-USER'; exit 0 ;; esac
+exit 1
+STUB
 cat > "$bin/dpkg-query" <<'STUB'
 #!/bin/sh
 [ "${HP_SCENARIO:-}" = ready ] || [ -f "$HP_TEST_INSTALL_MARKER" ] || exit 1
@@ -171,7 +177,7 @@ cat > "$bin/apt-get" <<'STUB'
 #!/bin/sh
 exit 0
 STUB
-chmod +x "$bin"/id "$bin"/ip "$bin"/nft "$bin"/sysctl "$bin"/systemctl "$bin"/stat "$bin"/chown "$bin"/dpkg-query "$bin"/docker "$bin"/dockerd "$bin"/curl "$bin"/wget "$bin"/sha256sum "$bin"/sh "$bin"/apt-get
+chmod +x "$bin"/id "$bin"/ip "$bin"/nft "$bin"/iptables "$bin"/sysctl "$bin"/systemctl "$bin"/stat "$bin"/chown "$bin"/dpkg-query "$bin"/docker "$bin"/dockerd "$bin"/curl "$bin"/wget "$bin"/sha256sum "$bin"/sh "$bin"/apt-get
 cp "$bin/docker" "$temporary/docker.stub"
 cp "$bin/dockerd" "$temporary/dockerd.stub"
 
