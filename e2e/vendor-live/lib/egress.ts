@@ -1,4 +1,4 @@
-// 責務: 出口 IP の観測。動作検証を実行し、完了後に tunnel-egress の観測値を読んで区分に分類する（要件 4.2・4.3）。
+// 責務: 出口 IP の観測。動作検証を実行し、完了後に tunnel-egress の観測値を読んで区分に分類する。
 
 import type { ApiClient } from "../../common/api-client";
 
@@ -17,7 +17,7 @@ export interface VerificationLike {
   readonly checks: readonly CheckLike[];
 }
 
-/** tunnel-egress の観測値の区分。unconfirmed は要件 4.3（切断中）の判定に使う。 */
+/** tunnel-egress の観測値の区分。unconfirmed は切断中の判定に使う。 */
 export type EgressObservation =
   | { kind: "observed"; ip: string }
   | { kind: "unconfirmed"; reason: string }
@@ -52,7 +52,7 @@ export function classifyTunnelEgress(check: CheckLike | undefined): EgressObserv
   }
 }
 
-/** 検証の上限と間隔（要件 4.2 の設計値）。 */
+/** 検証の上限と間隔。 */
 const OBSERVE_TIMEOUT_MS = 180_000;
 const POLL_INTERVAL_MS = 2_000;
 

@@ -1,4 +1,4 @@
-// 責務: 端末の入力と表示。資格情報と 2FA のコードは入力中の文字を表示しない（要件 1.3・2.2）。承認の案内を表示する（要件 3.1）。
+// 責務: 端末の入力と表示。資格情報と 2FA のコードは入力中の文字を表示しない。承認の案内を表示する。
 
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
@@ -38,7 +38,7 @@ export function promptHidden(label: string): Promise<string> {
 }
 
 /**
- * 目的: 承認の URL と確認コードを端末に表示する（AdGuard の device 認証）。検証サーバの画面は開かない（要件 3.5）。
+ * 目的: 承認の URL と確認コードを端末に表示する（AdGuard の device 認証）。検証サーバの画面は開かない。
  * 入力: url(承認の URL)、code(確認コード。表示のみ)。
  */
 export function showDeviceLogin(url: string, code: string | undefined): void {

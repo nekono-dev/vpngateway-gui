@@ -54,7 +54,7 @@ export interface OperatorDeps {
 }
 
 /**
- * 目的: 管理者のユーザー名とパスワードを端末で入力させ、API にログインする（要件 1.9・1.10）。
+ * 目的: 管理者のユーザー名とパスワードを端末で入力させ、API にログインする。
  * 入力: api(Cookie を保持する)、io(入力と表示)。
  * 出力: 成功なら true。失敗なら operator-auth-failed または api-unreachable。
  * 失敗時の方針: 認証の失敗は直ちに中止する。パスワードは表示も保存もしない。

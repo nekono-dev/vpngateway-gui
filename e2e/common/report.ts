@@ -1,5 +1,5 @@
 // 責務: 試験の結果（TestResult）の型と、成果物（results.json・summary.txt）への書き出し。
-// 秘密の除外（要件 5.4）の規則は、このファイルの writeReport だけで実装する。hosted と vendor-live の両方が使う。
+// 秘密の除外の規則は、このファイルの writeReport だけで実装する。vendor-live が使う。
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -7,7 +7,6 @@ import { join } from "node:path";
 /** 1 件の試験の結果。observed には秘密（資格情報・Cookie・承認コード）を含めないこと。 */
 export interface TestResult {
   readonly name: string;          // 試験名
-  readonly requirement: string;   // 要件 ID（例: 1.1）
   readonly outcome: "pass" | "fail";
   readonly expected?: string;
   readonly observed?: string;     // 秘密は含めない
@@ -26,10 +25,10 @@ export function countForbidden(content: string, forbidden: readonly string[]): n
 /**
  * 目的: 試験の結果を人が読める一覧（グループごとの合否の確認用）へ整形する。
  * 入力: results(試験の結果)。
- * 出力: 1 行 1 件の文字列（`pass|fail  要件ID  試験名`）と、末尾に合否の件数。
+ * 出力: 1 行 1 件の文字列（`pass|fail  試験名`）と、末尾に合否の件数。
  */
 export function formatSummary(results: readonly TestResult[]): string {
-  const lines = results.map((r) => `${r.outcome.padEnd(4)}  ${r.requirement.padEnd(6)}  ${r.name}`);
+  const lines = results.map((r) => `${r.outcome.padEnd(4)}  ${r.name}`);
   const passed = results.filter((r) => r.outcome === "pass").length;
   lines.push("", `合計 ${results.length} 件 / 合格 ${passed} 件 / 不合格 ${results.length - passed} 件`);
   return `${lines.join("\n")}\n`;

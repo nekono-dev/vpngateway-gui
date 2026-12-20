@@ -1,4 +1,4 @@
-// 責務: ISP の HTTPS（echo と DoH）を模擬する（要件 5.1・6.1・8.5）。
+// 責務: ISP の HTTPS（echo と DoH）を模擬する。
 // echo は要求元の IPv4 を text で返す（verifyEchoUrl と egress-probe が使う）。DoH は RFC 8484 の POST に答える。
 
 import { createServer as createHttpsServer, type Server } from "node:https";

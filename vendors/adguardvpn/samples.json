@@ -1,5 +1,5 @@
 {
-  "description": "AdGuard VPN CLI 1.7.12の実出力（status・list-locations・license）。適合テスト（api/src/profile/vendor-samples.test.ts）が共通処理へ流す。",
+  "description": "AdGuard VPN CLI 1.7.12の実出力（status・list-locations・license）。結合テストのモック CLI（e2e/hosted/vendors/mock-cli）が出力に使う。",
   "cases": [
     {
       "name": "status: 接続中（ANSI付き・接続先の都市名）",

@@ -1,4 +1,4 @@
-// 責務: ISP の平文 DNS（UDP・TCP の 53 番）を模擬する。DoH と同じ対応表を参照する（要件 6.2・6.4）。
+// 責務: ISP の平文 DNS（UDP・TCP の 53 番）を模擬する。DoH と同じ対応表を参照する。
 
 import { createSocket } from "node:dgram";
 import { createServer as createTcpServer, type Server as TcpServer } from "node:net";
@@ -52,7 +52,7 @@ export interface IspDns {
 export async function startIspDns(host: string, zone: Zone, port = 53): Promise<IspDns> {
   const udp = createSocket("udp4");
   udp.on("message", (msg, rinfo) => {
-    // 平文 DNS は直接の応答（directAnswers）を返す。中継（DoH）経由との違いで、53 番リダイレクトの通過を判定する（6.2）
+    // 平文 DNS は直接の応答（directAnswers）を返す。中継（DoH）経由との違いで、53 番リダイレクトの通過を判定する
     const reply = answerQuery(zone, msg, true);
     if (reply !== null) udp.send(reply, rinfo.port, rinfo.address);
   });

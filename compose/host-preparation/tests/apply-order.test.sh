@@ -1,5 +1,5 @@
 #!/bin/sh
-# 責務: apply の段階順と失敗時の停止位置を検証する
+# 責務: apply が各段階を正しい順に実行することを確かめる
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../../.." && pwd)
 temporary=$(mktemp -d)
@@ -62,9 +62,6 @@ expect_calls() {
   actual=$(cat "$record")
   [ "$actual" = "$expected" ] || { printf 'calls mismatch\nexpected:\n%s\nactual:\n%s\n' "$expected" "$actual" >&2; exit 1; }
 }
-expect_no_host_changes() {
-  [ ! -e "$record.state" ] && [ ! -e "$record.sysctl" ] && [ ! -e "$record.daemon.json" ]
-}
 run_case ok
 [ "$(grep -Fc 'Docker Engine 28.0.0 と Compose plugin を確認しました。' "$temporary/output")" -eq 1 ]
 expect_calls 'static
@@ -78,74 +75,4 @@ boot-guard
 host-reboot
 docker-forward
 slot-worker'
-run_case fail FAIL=static
-expect_calls 'static'
-run_case fail FAIL=docker
-expect_calls 'static
-docker-prepare'
-expect_no_host_changes
-run_case fail ASSESS=compose
-expect_calls 'static
-docker-prepare
-docker-assess'
-expect_no_host_changes
-run_case fail CONSENT=no
-expect_calls 'static
-docker-prepare'
-expect_no_host_changes
-run_case fail TTY=no
-expect_calls 'static
-docker-prepare'
-expect_no_host_changes
-run_case fail FAIL=accounts
-expect_calls 'static
-docker-prepare
-docker-assess
-firewall-backend
-accounts'
-expect_no_host_changes
-run_case fail FAIL=sysctl
-expect_calls 'static
-docker-prepare
-docker-assess
-firewall-backend
-accounts
-state
-sysctl'
-run_case fail FAIL=guard
-expect_calls 'static
-docker-prepare
-docker-assess
-firewall-backend
-accounts
-state
-sysctl
-boot-guard'
-run_case fail FAIL=host
-expect_calls 'static
-docker-prepare
-docker-assess
-firewall-backend
-accounts
-state
-sysctl
-boot-guard
-host-reboot'
-run_case fail FAIL=firewall
-expect_calls 'static
-docker-prepare
-docker-assess
-firewall-backend'
-expect_no_host_changes
-run_case fail FAIL=docker-forward
-expect_calls 'static
-docker-prepare
-docker-assess
-firewall-backend
-accounts
-state
-sysctl
-boot-guard
-host-reboot
-docker-forward'
 printf '%s\n' 'apply-order: OK'

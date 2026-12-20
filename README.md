@@ -213,7 +213,18 @@ Web UI の設定にあるゲートウェイ再起動操作は、認証済み要�
 
 ```sh
 npm ci
+npx playwright install --with-deps chromium
+sudo sh compose/host-preparation.sh apply --yes
 npm test
 npm run build
-npm run test:e2e-unit
 ```
+
+`npm test` は API クライアントを生成してから、単体テスト、シェルのテスト、画面のテスト、結合テスト（hosted E2E）を順に実行します。結合テストは Docker でサービスを起動し、ネットワーク名前空間とホストの経路・nftables を変更します。検証専用のホストで、sudo を使える一般ユーザーとして実行してください。Docker と Compose plugin は事前に `apply --yes` で導入しておきます。
+
+| コマンド | 実行するテスト |
+|---|---|
+| `npm run test:unit` | proxy・API・Web の単体テスト |
+| `npm run test:shell` | ホスト準備スクリプトのテストと、Compose bundle の作成・展開 |
+| `npm run test:screens -w web` | 画面のテスト（実ブラウザ。API はモック） |
+| `npm run test:e2e` | 結合テスト（hosted E2E） |
+| `npm run test:vendor-live` | 実ベンダーでの接続・切断の確認。`npm test` には含まれず、手動で実行します（[e2e/vendor-live/README.md](e2e/vendor-live/README.md)） |

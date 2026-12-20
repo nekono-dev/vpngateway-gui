@@ -1,4 +1,4 @@
-// 責務: 両ベンダーの CLI の代替（モック）。呼び出し名でベンダーを決め、プロファイルの argv と samples.json の出力に従う（要件 3.1〜3.7・4.1）。
+// 責務: 両ベンダーの CLI の代替（モック）。呼び出し名でベンダーを決め、プロファイルの argv と samples.json の出力に従う。
 // 出力は samples.json の該当ケースの stdout をそのまま使う（出力の契約をずらさないため）。
 // ネットワークの変更（vpn0 の作成・既定経路の移動）は Network の実装に任せ、単体テストでは差し替える。
 
@@ -65,13 +65,13 @@ export interface Network {
 }
 
 /**
- * 試験からの制御（障害の注入）。disconnectFails は切断を失敗させ、responseDelayMs は応答を遅らせる（要件 4.9・4.8 の模擬）。
+ * 試験からの制御（障害の注入）。disconnectFails は切断を失敗させ、responseDelayMs は応答を遅らせる。
  * 状態ファイルの control の項目として保存し、試験が書き換える。
  */
 export interface MockControl {
   readonly disconnectFails?: boolean;
   readonly responseDelayMs?: number;
-  // ログインを失敗させる（資格情報の誤り。要件 3.7 の模擬）
+  // ログインを失敗させる（資格情報の誤りの模擬）
   readonly loginFails?: boolean;
 }
 

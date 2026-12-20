@@ -1,4 +1,4 @@
-// 責務: 出口 IP の検証に必要な設定（透過ゲートウェイまたは明示的プロキシ）を有効にし、変更の前の値を記録し、試験の後に戻す（要件 8.1〜8.4）。
+// 責務: 出口 IP の検証に必要な設定（透過ゲートウェイまたは明示的プロキシ）を有効にし、変更の前の値を記録し、試験の後に戻す。
 
 import type { ApiClient } from "../../common/api-client";
 
@@ -13,7 +13,7 @@ export type EnsureResult =
   | { ok: true; snapshot: SettingsSnapshot; changed: readonly (keyof SettingsSnapshot)[] }
   | { ok: false; reason: string };
 
-/** 復元の結果。戻せなかったキーの名前と、記録していた値を返す（要件 8.4）。 */
+/** 復元の結果。戻せなかったキーの名前と、記録していた値を返す。 */
 export type RestoreResult = { ok: true } | { ok: false; failed: { name: keyof SettingsSnapshot; recorded: boolean }[] };
 
 /** API の /v1/connection/config のうち、本ツールが読む部分。 */

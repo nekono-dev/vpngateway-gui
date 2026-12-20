@@ -1,6 +1,5 @@
 #!/bin/sh
 # 責務: hosted E2E の定数（ブリッジ名、IP 計画、ポート、名前空間の名前）。他のスクリプトは、この値だけを参照する。
-# 値を変える場合は design の IP 計画と合わせる（e2e-tests/design.md の Topology）。
 
 E2E_BRIDGE="e2eseg"
 E2E_HOST_IP="192.168.50.1"            # ホスト（ブリッジ側）。LAN クライアントの既定の次ホップ

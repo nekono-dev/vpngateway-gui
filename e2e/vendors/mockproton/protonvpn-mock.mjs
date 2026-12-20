@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 責務: Proton VPN公式CLI（proton-vpn-cli 1.0.3）の挙動を模擬するモックCLI。Phase 9のE2E（プロバイダ抽象化基盤の検証）専用。
+// 責務: Proton VPN公式CLI（proton-vpn-cli 1.0.3）の挙動を模擬するモックCLI。E2E 専用。
 // 実CLIのソース（github.com/ProtonVPN/proton-vpn-cli）で確認した出力文言・終了コード・無料版の制限を再現する:
 //   - 未ログイン: connect/config list/countries list は「Authentication required...」で終了コード2（statusは未ログインでも
 //     "Status: Disconnected"・終了コード0）
@@ -193,7 +193,7 @@ switch (command) {
     break;
   }
   case "disconnect": {
-    // 実CLI（1.0.3）は、実際の接続を切断したときだけ終了コード1で終わる（メッセージは成功）。未接続なら0。
+    // 実CLIは、実際の接続を切断したときだけ終了コード1で終わる（メッセージは成功）。未接続なら0。
     const wasConnected = Boolean(state.connectedTo);
     saveState({ ...state, connectedTo: null });
     console.log("Disconnected.");
