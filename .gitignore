@@ -20,25 +20,9 @@ web/src/generated/
 test-results/
 playwright-report/
 
-.claude/skills/kiro-*/
-.agents/skills/kiro-*/
-# cc-sdd が Codex 向けに生成するレビュー担当エージェント
-.codex/agents/spec-reviewer.toml
 # E2E（hosted・vendor-live）の成果物（スクリーンショット・トレース・診断・結果の JSON）
 e2e/artifacts/
 
 # hosted E2E の証明書・秘密鍵の作業場所（実行ごとに作り直す。git の対象外）
 e2e/hosted/.work/
 .worktree/
-/.claude/skills/kiro-*/
-/.claude/agents/cc-sdd-*.md
-/CLAUDE.md
-/.agents/skills/kiro-*/
-/.codex/agents/cc_sdd_*.toml
-/.codex/config.toml
-/AGENTS.md
-/.kiro/settings/
-/.cc-sdd-bootstrap/*
-!/.cc-sdd-bootstrap/settings.json
-!/.cc-sdd-bootstrap/install.mjs
-!/.cc-sdd-bootstrap/require-cc-sdd-agent.mjs
