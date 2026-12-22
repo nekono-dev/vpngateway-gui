@@ -3,8 +3,8 @@
 # 終了コード: 全て合格 0、試験の失敗 1、準備（導入・経路）の失敗 2。
 # 群ごとに、前回の残りを消してから実行する。準備に失敗した群は全試験を失敗として記録し、残りの群を実行する。
 #
-# 使い方: npm run test:e2e   （リポジトリルートで。npm test からも呼ばれる）
-# 前提: sudo が使える一般ユーザー（root では経路規則が試験の通信を巻き込む）で実行し、Docker は事前に `sudo sh compose/host-preparation.sh apply --yes` で導入しておく（provision は導入に同意しない）。
+# 使い方: 通常は npm run test:e2e から、試験用ホストのコンテナの中で呼ばれる（e2e/hosted/container/run.sh）。
+# 前提: ホストの経路・設定を書き換えるため、使い捨てのホストで、sudo が使える一般ユーザー（root では経路規則が試験の通信を巻き込む）として実行する。Docker は導入済みであること。
 
 set -u
 cd "$(dirname "$0")/../.." || exit 2

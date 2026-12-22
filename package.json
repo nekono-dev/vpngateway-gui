@@ -15,7 +15,7 @@
     "test:shell": "sh compose/host-preparation/tests/run.sh && sh scripts/test-compose-bundle.sh",
     "export-openapi": "npm run export-openapi -w api",
     "generate:api-client": "npm run export-openapi && npm run generate:api-client -w web",
-    "test:e2e": "sh e2e/hosted/run.sh",
+    "test:e2e": "sh e2e/hosted/container/run.sh",
     "test:vendor-live": "tsx e2e/vendor-live/main.ts"
   },
   "devDependencies": {

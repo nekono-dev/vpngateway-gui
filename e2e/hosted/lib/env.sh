@@ -35,5 +35,5 @@ E2E_ROUTE_FILE="$E2E_WORK_DIR/default-route.txt"
 # ISP の模擬サービスの PID（provision_isp_start が書き、topology_down が止める）
 E2E_ISP_PID_FILE="$E2E_WORK_DIR/isp.pid"
 
-# ランナー自身の通信（GitHub との接続）を守る経路表。既定経路を移しても、ホスト発の通信はこの表で元の回線へ出る
+# 試験を駆動するユーザー自身の通信を守る経路表。既定経路を移しても、ホスト発の通信はこの表で元の回線へ出る
 E2E_RUNNER_TABLE="200"   # 製品の迂回の規則（fwmark 0x100 → 表 100）と衝突させない
