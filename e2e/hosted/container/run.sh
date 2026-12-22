@@ -1,7 +1,7 @@
 #!/bin/sh
 # 責務: hosted E2E を、使い捨てのコンテナ（試験用ホスト）の中で流す。手元のマシンの経路・設定は変えない。
 # 流れ: イメージを作る → 強い権限（privileged）で起動して systemd と Docker を待つ → リポジトリを複写して npm ci →
-#       e2e/hosted/run.sh を実行 → 成果物を e2e/artifacts/hosted へ取り出す → コンテナを消す。
+#       アプリのイメージを作る → e2e/hosted/run.sh を実行 → 成果物を e2e/artifacts/hosted へ取り出す → コンテナを消す。
 # 終了コード: e2e/hosted/run.sh の終了コード。準備に失敗したときは 2。
 # 使い方: npm run test:e2e（リポジトリルートで。npm test からも呼ばれる）。必要なのは手元の Docker だけ。
 
@@ -45,6 +45,16 @@ git ls-files -z -co --exclude-standard | tar -cf - --null -T - | docker exec -i 
 
 echo "依存を導入します（ホスト準備は e2e/hosted/run.sh が群ごとに適用する）"
 as_runner npm ci --no-audit --no-fund --loglevel=error || exit 2
+
+# アプリのイメージを先に作っておく（試験中の `up --build` は、作ったものを使い回す）。
+# 1 つずつ作り、通信の失敗に備えて 3 回まで試す（並列の npm ci は、遅い回線で取得に失敗しやすい）。
+echo "アプリのイメージを作ります"
+n=0
+until as_runner env COMPOSE_BAKE=false COMPOSE_PARALLEL_LIMIT=1 npx tsx e2e/hosted/fixtures/compose-cli.ts build >/dev/null; do
+  n=$((n + 1))
+  if [ "$n" -ge 3 ]; then echo "アプリのイメージを作れませんでした" >&2; exit 2; fi
+  echo "イメージの作成に失敗しました。もう一度試します（${n} 回目）" >&2
+done
 
 as_runner sh e2e/hosted/run.sh
 rc=$?

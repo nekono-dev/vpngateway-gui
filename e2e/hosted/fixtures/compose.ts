@@ -11,16 +11,6 @@ export const HOSTED_COMPOSE_FRAGMENTS = [
   "e2e/hosted/vendors/adguardvpn/compose.yml",
 ] as const;
 
-export interface ComposeConfig {
-  readonly name: string;
-  readonly services: Record<string, {
-    readonly environment: Record<string, string>;
-    readonly ports?: readonly unknown[];
-    readonly volumes?: readonly { readonly target?: string; readonly source?: string; readonly type?: string }[];
-  }>;
-  readonly volumes: Record<string, { readonly name: string }>;
-}
-
 export type ComposeRunner = (file: string, args: readonly string[], env?: NodeJS.ProcessEnv) => string;
 
 const defaultRunner: ComposeRunner = (file, args, env) => execFileSync(file, [...args], {
@@ -43,15 +33,6 @@ export function runCompose(command: readonly string[], fragments: readonly strin
   }
 }
 
-/** 設定だけを解決し、コンテナや volume を作らず Compose の契約を検証する。 */
-export function composeConfig(fragments: readonly string[] = [], env: NodeJS.ProcessEnv = {}, project = COMPOSE_PROJECT): ComposeConfig {
-  const output = execFileSync("docker", composeArgs(["config", "--format", "json"], fragments, project), {
-    encoding: "utf8",
-    env: { ...process.env, ...env },
-  });
-  return JSON.parse(output) as ComposeConfig;
-}
-
 /** TLS fragment を指定しない HTTP 既定の構成を検査する。 */
 export function validateComposeConfig(fragments: readonly string[] = [], runner: ComposeRunner = defaultRunner): void {
   runCompose(["config", "--quiet"], fragments, COMPOSE_PROJECT, runner);
@@ -63,17 +44,9 @@ export function composeUp(fragments: readonly string[] = [], runner: ComposeRunn
   return runCompose(["up", "-d", "--build"], fragments, COMPOSE_PROJECT, runner);
 }
 
-/** 資材更新を模擬し、同じ project で build 後にサービスを起動する。 */
-export function composeBuildAndUp(fragments: readonly string[] = [], runner: ComposeRunner = defaultRunner): string {
-  validateComposeConfig(fragments, runner);
-  runCompose(["build"], fragments, COMPOSE_PROJECT, runner);
-  return runCompose(["up", "-d"], fragments, COMPOSE_PROJECT, runner);
-}
-
-/** named volume を保持したまま全サービスを再作成する。 */
-export function composeRecreate(fragments: readonly string[] = [], runner: ComposeRunner = defaultRunner): string {
-  validateComposeConfig(fragments, runner);
-  return runCompose(["up", "-d", "--force-recreate"], fragments, COMPOSE_PROJECT, runner);
+/** イメージだけを作る（試験用ホストが、試験の前に作っておくために使う）。 */
+export function composeBuild(fragments: readonly string[] = [], runner: ComposeRunner = defaultRunner): string {
+  return runCompose(["build"], fragments, COMPOSE_PROJECT, runner);
 }
 
 /** volume を保持して Compose を停止する。 */
