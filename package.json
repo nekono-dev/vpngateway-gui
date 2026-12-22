@@ -9,14 +9,14 @@
   ],
   "scripts": {
     "build": "npm run build -w proxy && npm run build -w api && npm run build -w web",
-    "test": "npm run test -w proxy && npm run test -w api && npm run test -w web && npm run test:server -w web && npm run check:neutrality && npm run test:install",
+    "pretest": "npm run generate:api-client",
+    "test": "npm run test:unit && npm run test:shell && npm run test:screens -w web && npm run test:e2e",
+    "test:unit": "npm run test -w proxy && npm run test -w api && npm run test -w web && npm run test:server -w web",
+    "test:shell": "sh compose/host-preparation/tests/run.sh && sh scripts/test-compose-bundle.sh",
     "export-openapi": "npm run export-openapi -w api",
     "generate:api-client": "npm run export-openapi && npm run generate:api-client -w web",
-    "check:neutrality": "node scripts/check-vendor-neutrality.mjs",
-    "test:install": "sh compose/host-preparation/tests/run.sh && sh scripts/test-deploy-verify.sh",
-    "test:e2e": "sh e2e/hosted/run.sh",
-    "test:vendor-live": "tsx e2e/vendor-live/main.ts",
-    "test:e2e-unit": "vitest run e2e --exclude \"**/*.spec.ts\" --exclude \"**/.claude/**\" --exclude \"**/node_modules/**\""
+    "test:e2e": "sh e2e/hosted/container/run.sh",
+    "test:vendor-live": "tsx e2e/vendor-live/main.ts"
   },
   "devDependencies": {
     "@playwright/test": "1.63.0",

@@ -1,9 +1,9 @@
 // 責務: Web 公開 URL・任意の Web CA・成果物の場所を読む。秘密は受け付けない。
-// 手動起動の検査（CI 環境からの起動の拒否）もここで行う（要件 8.6・8.7）。
+// 手動起動の検査（CI 環境からの起動の拒否）もここで行う。
 
 import { readFileSync } from "node:fs";
 
-/** 本ツールの設定。秘密を含まない（要件 1.7）。 */
+/** 本ツールの設定。秘密を含まない。 */
 export interface LiveConfig {
   readonly webBaseUrl: string; // 例: https://192.168.3.240:8443 または http://192.168.3.240:8080
   readonly webCaPath?: string; // HTTPS 時に指定する Web 証明書の CA（開発サーバへ取り込んだ PEM）
@@ -20,7 +20,7 @@ const ALLOWED_KEYS = ["webBaseUrl", "webCaPath", "artifactsDir"] as const;
 const CI_ENV_NAMES = ["CI", "GITHUB_ACTIONS", "GITLAB_CI", "JENKINS_URL", "BUILDKITE"] as const;
 
 /**
- * 目的: CI 環境からの起動を拒否する（要件 7.2）。本試験は開発者が端末で手動で起動する。
+ * 目的: CI 環境からの起動を拒否する。本試験は開発者が端末で手動で起動する。
  * 入力: env(環境変数。通常は process.env)。
  * 出力: なし。CI 環境なら例外を投げる。
  * 例: assertNotCi({ CI: "true" }) // => 例外

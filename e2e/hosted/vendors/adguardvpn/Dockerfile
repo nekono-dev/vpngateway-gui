@@ -1,4 +1,4 @@
-# AdGuard VPN 用ランナー（runner-adguardvpn）のモック版。E2E（hosted）専用で、本番のイメージ（vendors/adguardvpn/Dockerfile）の代わりに使う（e2e-tests 1.10）。
+# AdGuard VPN 用ランナー（runner-adguardvpn）のモック版。E2E（hosted）専用で、本番のイメージ（vendors/adguardvpn/Dockerfile）の代わりに使う。
 # 本番のランナー本体（dist/runner.js）と同じ受け口を持ち、公式 CLI の代わりに mock-cli（mockvpn.mjs）を /usr/local/bin/adguardvpn-cli に置く。
 # 公式 CLI の依存（D-Bus・NetworkManager・keyring）は持たない。経路の操作（vpn0・既定経路）は、コンテナ内の ip と wg（WireGuard。トンネルの相手は出口役）で行う。
 

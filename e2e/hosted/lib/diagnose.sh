@@ -1,5 +1,5 @@
 #!/bin/sh
-# 責務: 失敗時の診断を集める（経路・nftables・compose のログ）。e2e/artifacts/hosted/<group>/diag/ へ保存する（要件 1.4・1.5）。
+# 責務: 失敗時の診断を集める（経路・nftables・compose のログ）。e2e/artifacts/hosted/<group>/diag/ へ保存する。
 # 秘密（資格情報・Cookie）を含みうるログは保存しない（compose のログは API・ランナーの出力のみ。環境変数は出さない）。
 # shellcheck disable=SC2024 # 診断ファイルは実行ユーザーが書ける artifact directory に保存する。
 # 使い方: sh diagnose.sh <group>

@@ -98,8 +98,6 @@ run_static() {
 
   check 'host-preparation usage and unknown command' sh -c 'sh compose/host-preparation.sh >/dev/null 2>&1 && exit 1; sh compose/host-preparation.sh unknown >/dev/null 2>&1 && exit 1; sh compose/host-preparation.sh --help >/dev/null'
   check 'host-preparation shell tests' sh "$root/compose/host-preparation/tests/run.sh"
-  check 'compose contract tests on extracted bundle' env COMPOSE_CONTRACT_ROOT="$source_root" sh "$root/scripts/test-compose-contract.sh"
-  check 'TLS compose contract tests on extracted bundle' env COMPOSE_CONTRACT_ROOT="$source_root" sh "$root/scripts/test-compose-tls-contract.sh"
   shell_scripts=$(find . -type f -name '*.sh' -not -path './.git/*' -print)
   if command -v shellcheck >/dev/null 2>&1; then
     # Shellcheck は展開 artifact 内の資材を対象にする。

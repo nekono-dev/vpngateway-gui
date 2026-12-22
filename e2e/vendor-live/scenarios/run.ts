@@ -1,4 +1,4 @@
-// 責務: 試験の順序・検証サーバへの到達の確認・ログインの失効の確認・中断の扱い（要件 4.7, 6.1〜6.3）。
+// 責務: 試験の順序・検証サーバへの到達の確認・ログインの失効の確認・中断の扱い。
 // 試験は渡された順に 1 件ずつ実行する。試験の前後で API に届くかを確かめ、届かなくなったら、その試験を失敗として
 // 記録し、後続の試験を中止する。
 
@@ -10,10 +10,9 @@ export type Verdict =
   | { readonly ok: true; readonly observed?: string }
   | { readonly ok: false; readonly expected: string; readonly observed: string; readonly reason?: string };
 
-/** 試験 1 件。name は `proton/…` の形、requirement は要件 ID（例: 4.2）。 */
+/** 試験 1 件。name は `proton/…` の形。 */
 export interface ScenarioCase {
   readonly name: string;
-  readonly requirement: string;
   readonly run: () => Promise<Verdict>;
 }
 
@@ -56,15 +55,14 @@ export async function probeSession(api: ApiClient): Promise<Reachability> {
 
 /** 試験の結果を、失敗として記録する（理由のみ）。 */
 function failure(scenario: ScenarioCase, reason: string): TestResult {
-  return { name: scenario.name, requirement: scenario.requirement, outcome: "fail", reason };
+  return { name: scenario.name, outcome: "fail", reason };
 }
 
 /** 判定を、報告の 1 件の結果にする。 */
 function toResult(scenario: ScenarioCase, verdict: Verdict): TestResult {
-  if (verdict.ok) return { name: scenario.name, requirement: scenario.requirement, outcome: "pass", observed: verdict.observed };
+  if (verdict.ok) return { name: scenario.name, outcome: "pass", observed: verdict.observed };
   return {
     name: scenario.name,
-    requirement: scenario.requirement,
     outcome: "fail",
     expected: verdict.expected,
     observed: verdict.observed,
@@ -90,8 +88,8 @@ async function runOne(scenario: ScenarioCase): Promise<Verdict> {
  * 目的: 試験を渡された順に 1 件ずつ実行し、結果の一覧を返す。
  * 入力: cases(試験の順序どおりの一覧)、options(API と中断の信号)。
  * 出力: TestResult の一覧（試験と同じ順序）。
- * 失敗時の方針: 試験の前後で GET /v1/session が届かなければ、その試験を失敗として記録し、後続を中止する（6.2・6.3）。
- *   ログインが失効していれば、その試験を失敗として記録する（4.7）。中断の信号が立っていれば、残りを実行せずに記録する。
+ * 失敗時の方針: 試験の前後で GET /v1/session が届かなければ、その試験を失敗として記録し、後続を中止する。
+ *   ログインが失効していれば、その試験を失敗として記録する。中断の信号が立っていれば、残りを実行せずに記録する。
  */
 export async function runCases(cases: readonly ScenarioCase[], options: RunOptions): Promise<TestResult[]> {
   const results: TestResult[] = [];

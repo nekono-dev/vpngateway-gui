@@ -1,10 +1,10 @@
 #!/bin/sh
-# 責務: 本番と同じ単一 NIC の構成を、ブリッジ 1 本とネットワーク名前空間で再現する（要件 5.1・6.1・7.1）。
+# 責務: 本番と同じ単一 NIC の構成を、ブリッジ 1 本とネットワーク名前空間で再現する。
 # topology_up は、ブリッジ e2eseg に lan・isp・vpnexit を接続し、ホストの既定経路を isp へ向ける。
 # topology_down は、名前空間・ブリッジ・既定経路を元に戻す。何度呼んでも同じ結果になる（冪等）。
 #
 # 注意: 既定経路を変えるため、ssh などのホストの通信は、topology_down まで届かなくなる。
-#       開発サーバ（devSrv）では実行しない。hosted runner（使い捨て）でだけ実行する。
+#       試験用ホストのコンテナ（e2e/hosted/container）のような使い捨ての環境でだけ実行する。
 
 # 呼び出し側が先に env.sh を読むこと（. e2e/hosted/lib/env.sh）。ここでは読み直さない（source 時の $0 が呼び出し元を指すため）
 
@@ -24,7 +24,7 @@ topology_restore_route() {
   fi
 }
 
-# LAN クライアント側でコマンドを実行する（要件 5.1・6.1）
+# LAN クライアント側でコマンドを実行する
 lan_exec() {
   sudo ip netns exec "$E2E_NS_LAN" "$@"
 }
@@ -104,7 +104,7 @@ topology_links() {
   printf "nameserver %s\n" "$E2E_HOST_IP" | sudo tee /etc/netns/"$E2E_NS_LAN"/resolv.conf >/dev/null
 }
 
-# ホストの既定経路を ISP（上位ルータ）へ向ける。ランナーの通信は元の回線の経路表で出す（GitHub との接続を保つ）
+# ホストの既定経路を ISP（上位ルータ）へ向ける。ランナーの通信は元の回線の経路表で出す（試験の駆動自身の通信を保つ）
 topology_route_isp() {
   topology_keep_runner_route
   sudo ip route replace default via "$E2E_ISP_IP" dev "$E2E_BRIDGE"

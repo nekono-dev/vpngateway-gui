@@ -1,5 +1,5 @@
 {
-  "description": "Proton VPN CLIの出力サンプル（status・connect・countries list・config list。実アカウント（無料）で確認した書式）。適合テスト（api/src/profile/vendor-samples.test.ts）が共通処理へ流す。",
+  "description": "Proton VPN CLIの出力サンプル（status・connect・countries list・config list。実アカウント（無料）で確認した書式）。結合テストのモック CLI（e2e/hosted/vendors/mock-cli）が出力に使う。",
   "cases": [
     {
       "name": "status: 切断中（未ログインでも同じ）",

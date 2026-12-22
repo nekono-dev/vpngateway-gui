@@ -1,6 +1,6 @@
-// 責務: 手動の入口。準備処理の後に試験を続けて実行し、終了コードを返す（要件 4.1・7.1・7.2）。
+// 責務: 手動の入口。準備処理の後に試験を続けて実行し、終了コードを返す。
 // 終了コード: 全て合格で 0、試験の失敗（設定の復元の失敗・中断を含む）で 1、準備の中止（CI からの起動を含む）で 2。
-// 設定の復元は、試験の結果や中断によらず、試験の後に必ず行う（要件 4.2・8.3）。
+// 設定の復元は、試験の結果や中断によらず、試験の後に必ず行う。
 
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -34,7 +34,7 @@ async function chooseVendor(): Promise<VendorId> {
 }
 
 /**
- * 目的: 結果の一覧を端末に表示する。失敗は、期待・観測・理由を続けて表示する（要件 4.1・5.1・5.2）。
+ * 目的: 結果の一覧を端末に表示する。失敗は、期待・観測・理由を続けて表示する。
  */
 function printResults(results: readonly TestResult[]): void {
   print(formatSummary(results));
@@ -47,7 +47,7 @@ function printResults(results: readonly TestResult[]): void {
 }
 
 /**
- * 目的: 失敗したときの接続とベンダーの状態を得る（要件 5.3）。秘密の値を含む項目は取らない。
+ * 目的: 失敗したときの接続とベンダーの状態を得る。秘密の値を含む項目は取らない。
  * 入力: api(管理者の Cookie を保持する API クライアント)。
  * 出力: 接続の状態と、ベンダーのログイン状態・プランの ID。
  */
@@ -71,7 +71,7 @@ interface ArtifactInput {
 }
 
 /**
- * 目的: 成果物（results.json・summary.txt・run.json）を書き出す。秘密の値を含むときは書き出さない（要件 5.4）。
+ * 目的: 成果物（results.json・summary.txt・run.json）を書き出す。秘密の値を含むときは書き出さない。
  * 入力: input(結果・設定の記録・秘密の値)。
  * 出力: 書き出し先のディレクトリ。
  * 失敗時の方針: 秘密の値が含まれていれば、例外を投げて書き出さない。
@@ -139,8 +139,8 @@ async function runVendorTests(config: LiveConfig, session: LiveSession, forbidde
     const baselineIp = session.baseline.publicIp;
     const base =
       session.vendor.vendor === "protonvpn"
-        ? protonCases({ api: session.api, baselineIp, planId: session.vendor.planId })
-        : adguardCases({ api: session.api, baselineIp, planId: session.vendor.planId });
+        ? protonCases({ api: session.api, baselineIp })
+        : adguardCases({ api: session.api, baselineIp });
     // 中断（Ctrl-C）の確認用: 各試験の前に表示して待つ。待っている間の Ctrl-C は、その試験を実行せずに中断として記録する
     const cases =
       holdSeconds > 0
@@ -160,7 +160,7 @@ async function runVendorTests(config: LiveConfig, session: LiveSession, forbidde
     try {
       results = await runCases(cases, { api: session.api, signal: controller.signal });
     } finally {
-      // 中断のときは終了時の切断（4.8）が実行されないため、接続が残っていれば、ここで切断する
+      // 中断のときは終了時の切断が実行されないため、接続が残っていれば、ここで切断する
       if (controller.signal.aborted) await disconnectIfConnected(session.api);
       restore = await restoreSettings(session.api, prerequisite.snapshot, prerequisite.changed);
     }

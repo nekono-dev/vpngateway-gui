@@ -1,4 +1,4 @@
-// 責務: Proton VPN のログイン（資格情報と 2FA の入力、ログイン、プランの確認）。要件 2.1〜2.5。
+// 責務: Proton VPN のログイン（資格情報と 2FA の入力、ログイン、プランの確認）。
 
 import type { ApiClient } from "../../../common/api-client";
 import type { AbortReason, PrepareIo, VendorSessionState } from "../prepare-types";

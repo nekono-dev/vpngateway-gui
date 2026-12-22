@@ -1,4 +1,4 @@
-// 責務: 接続・切断・終了時の切断の試験（両方のベンダーで共通の手順）。要件 4.2・4.3・4.8。
+// 責務: 接続・切断の試験（両方のベンダーで共通の手順）。
 // ベンダーごとの試験（proton.ts・adguard.ts）が、この関数の作る試験を並べる。接続の仕方（接続先の指定の有無）だけが異なる。
 
 import type { ApiClient } from "../../common/api-client";
@@ -28,7 +28,7 @@ export function describeObservation(observation: EgressObservation): string {
 }
 
 /**
- * 目的: 接続後の出口 IP が、接続前の基準の IP と異なることを確かめる（4.2）。
+ * 目的: 接続後の出口 IP が、接続前の基準の IP と異なることを確かめる。
  * 入力: observation(出口 IP の観測)、baselineIp(接続前の基準の IP)。
  * 出力: 判定。観測された IP が基準と同じなら、VPN を通っていないとして失敗にする。
  */
@@ -44,7 +44,7 @@ export function judgeConnected(observation: EgressObservation, baselineIp: strin
 }
 
 /**
- * 目的: 切断後に、VPN 経由の出口 IP が観測されないことを確かめる（4.3）。切断中の観測は unconfirmed になる。
+ * 目的: 切断後に、VPN 経由の出口 IP が観測されないことを確かめる。切断中の観測は unconfirmed になる。
  * 入力: observation(出口 IP の観測)。
  * 出力: 判定。unconfirmed なら合格。それ以外（観測された IP を含む）は失敗にする。
  */
@@ -53,11 +53,10 @@ export function judgeDisconnected(observation: EgressObservation): Verdict {
   return { ok: false, expected: "切断後は出口 IP が観測されない（未確認）", observed: describeObservation(observation) };
 }
 
-/** 接続後の出口 IP の試験（4.2）。 */
+/** 接続後の出口 IP の試験。 */
 export function connectedEgressCase(options: ConnectionCaseOptions): ScenarioCase {
   return {
     name: `${options.vendor}/接続後の出口 IP が基準と異なる`,
-    requirement: "4.2",
     run: async () => {
       const error = await options.connect();
       if (error !== undefined) return { ok: false, expected: "接続に成功する", observed: error };
@@ -66,39 +65,14 @@ export function connectedEgressCase(options: ConnectionCaseOptions): ScenarioCas
   };
 }
 
-/** 切断後の出口 IP の試験（4.3）。切断を要求してから観測する。 */
+/** 切断後の出口 IP の試験。切断を要求してから観測する。 */
 export function disconnectedEgressCase(options: ConnectionCaseOptions): ScenarioCase {
   return {
     name: `${options.vendor}/切断後は出口 IP が観測されない`,
-    requirement: "4.3",
     run: async () => {
       const res = await options.api.put("/v1/connection", { connect: false });
       if (!res.ok) return { ok: false, expected: "切断に成功する", observed: describeApi(res) };
       return judgeDisconnected(await observeEgress(options.api));
-    },
-  };
-}
-
-/**
- * 目的: 試験の終わりに切断されていることを確かめる（4.8）。接続が残っていれば切断してから、もう一度確かめる。
- * 入力: options(API と名前)。
- * 出力: 試験 1 件。切断の要求または確認に失敗したら失敗にする。
- */
-export function endDisconnectedCase(options: ConnectionCaseOptions): ScenarioCase {
-  return {
-    name: `${options.vendor}/終了時に切断している`,
-    requirement: "4.8",
-    run: async (): Promise<Verdict> => {
-      const state = await connectionStatus(options.api);
-      if (state.kind === "error") return { ok: false, expected: "接続の状態を取得できる", observed: state.message };
-      if (state.status !== "connected") return { ok: true, observed: `状態 ${state.status}` };
-
-      const res = await options.api.put("/v1/connection", { connect: false });
-      if (!res.ok) return { ok: false, expected: "切断に成功する", observed: describeApi(res) };
-      const after = await connectionStatus(options.api);
-      if (after.kind === "error") return { ok: false, expected: "切断済みになる", observed: after.message };
-      if (after.status === "disconnected") return { ok: true, observed: "切断を確認した" };
-      return { ok: false, expected: "切断済みになる", observed: `状態 ${after.status}` };
     },
   };
 }

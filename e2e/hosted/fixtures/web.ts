@@ -1,4 +1,4 @@
-// 責務: UI 試験の共通の仕組み。未処理の例外と JavaScript の error を集め、1 件でもあれば試験を失敗にする（要件 12.x）。
+// 責務: UI 試験の共通の仕組み。未処理の例外と JavaScript の error を集め、1 件でもあれば試験を失敗にする。
 // 試験が意図して起こす error（誤った資格情報の 401 など）は、allow で明示した場合だけ除く。
 
 import { test as base, expect, type Page } from "@playwright/test";

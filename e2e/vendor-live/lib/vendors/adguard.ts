@@ -1,5 +1,5 @@
-// 責務: AdGuard VPN の device 認証（承認の URL とコードの表示、承認の待ち）。要件 3.1〜3.5。
-// 承認は開発者の別の端末で行う。検証サーバの画面は開かない（要件 3.5）。
+// 責務: AdGuard VPN の device 認証（承認の URL とコードの表示、承認の待ち）。
+// 承認は開発者の別の端末で行う。検証サーバの画面は開かない。
 
 import type { ApiClient } from "../../../common/api-client";
 import type { AbortReason, PrepareIo, VendorSessionState } from "../prepare-types";
@@ -11,7 +11,7 @@ interface SessionBody {
   readonly plan?: { readonly id: string; readonly label: string };
 }
 
-/** 承認の確認の間隔と上限（要件 3.4）。 */
+/** 承認の確認の間隔と上限。 */
 export const APPROVAL_POLL_MS = 5_000;
 export const APPROVAL_TIMEOUT_MS = 300_000;
 

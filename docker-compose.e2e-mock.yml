@@ -1,9 +1,9 @@
-# 責務: E2E（hosted）専用の compose の上書き。ランナーのビルドを、モック CLI のイメージ（e2e/hosted/vendors/<ID>/Dockerfile）へ差し替える（e2e-tests 1.11）。
+# 責務: E2E（hosted）専用の compose の上書き。ランナーのビルドを、モック CLI のイメージ（e2e/hosted/vendors/<ID>/Dockerfile）へ差し替える。
 # 本番では使わない。hosted fixture が root Compose と一緒に `-f` で選択する（e2e/hosted/lib/provision.sh）。
 # composeの合成では build の dockerfile の値が、この上書きで置き換わる（context・ユーザー・ネットワークは本番と同じ）。
 services:
   proxy:
-    # 検証の IP 確認（ISP の echo）は、テスト CA で検証する（要件 8.6）。curl の既定の信頼の束を、テスト CA を含む束へ差し替える
+    # 検証の IP 確認（ISP の echo）は、テスト CA で検証する。curl の既定の信頼の束を、テスト CA を含む束へ差し替える
     environment:
       CURL_CA_BUNDLE: /etc/vpngwgui/e2e-ca-bundle.crt
     volumes:

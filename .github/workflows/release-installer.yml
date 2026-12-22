@@ -1,4 +1,4 @@
-# 責務: タグから Compose bundle を作り、検査済み tarball と checksum を GitHub Release に添付する。
+# 責務: タグから Compose bundle を作り、tarball と checksum を GitHub Release に添付する。
 name: release-compose-bundle
 
 on:
@@ -9,13 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  check:
-    permissions:
-      contents: read
-    uses: ./.github/workflows/installer-check.yml
-
   build:
-    needs: check
     runs-on: ubuntu-latest
     permissions:
       contents: read

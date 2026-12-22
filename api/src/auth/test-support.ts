@@ -1,6 +1,6 @@
 // 責務: テスト専用。Web UI利用者アカウントの作成・ログイン済みセッションCookieの発行を1ステップで行う。
-// Phase 25で全`/v1/*`ルートに認可（require-operator-session.ts）を追加したため、既存の
-// `app.inject`を使うルート統合テストは、このヘルパーで取得したCookieを`headers.cookie`へ渡す必要がある。
+// 全`/v1/*`ルートに認可（require-operator-session.ts）があるため、`app.inject`を使うルート統合テストは、
+// このヘルパーで取得したCookieを`headers.cookie`へ渡す必要がある。
 
 import { createOperatorAccount, isOperatorConfigured } from "./operator-account-store.js";
 import { createSession, SESSION_COOKIE_NAME } from "./session-store.js";
@@ -21,7 +21,7 @@ export function setUpAuthenticatedOperator(username = "test-admin", password = "
 }
 
 /**
- * 目的: Phase 25で追加した全`/v1/*`ルートの認可により401になってしまう既存ルート統合テストのために、
+ * 目的: 全`/v1/*`ルートの認可により401になってしまうルート統合テストのために、
  *      `buildApp()`が返すFastifyインスタンスの`inject`を、常にログイン済みCookieを付与するようラップする。
  * 入力: app(buildApp()の戻り値そのもの)。
  * 出力: 同じappインスタンス（`inject`のみ差し替え済み）。

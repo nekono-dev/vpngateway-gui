@@ -7,7 +7,7 @@ const PORT = 4173;
 
 export default defineConfig({
   testDir: "./tests/screens",
-  // 画面確認はテーマごとのスクリーンショットを残す（CI の e2e/hosted とは別の成果物の置き場）。
+  // 画面確認はテーマごとのスクリーンショットを残す（e2e/hosted とは別の成果物の置き場）。
   outputDir: "../e2e/artifacts/screens/test-results",
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),

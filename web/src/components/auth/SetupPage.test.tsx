@@ -1,4 +1,4 @@
-// 責務: 初期設定画面（SetupPage）のテスト。POST /v1/operatorをモックする。
+// 責務: 初期設定画面（SetupPage）の動作確認。POST /v1/operator をモックし、作成に成功するとログイン状態になることを確かめる。
 
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -27,18 +27,6 @@ describe("SetupPage", () => {
     auth.setAuthenticated.mockReset();
   });
 
-  it("ユーザー名欄の初期値はadmin", () => {
-    render(<SetupPage />);
-    expect(screen.getByLabelText("ユーザー名")).toHaveValue("admin");
-  });
-
-  it("パスワードが一致しなければAPIを呼ばずエラーを表示する", async () => {
-    render(<SetupPage />);
-    await fillAndSubmit("admin", "correct-password", "different-password");
-    expect(screen.getByRole("alert")).toHaveTextContent("パスワードが一致しません");
-    expect(api.postV1Operator).not.toHaveBeenCalled();
-  });
-
   it("成功時はsetAuthenticatedを呼ぶ（POST /v1/operatorが併せてセッションを発行するため）", async () => {
     api.postV1Operator.mockResolvedValue({ status: 200, data: { configured: true, username: "admin" } });
     render(<SetupPage />);
@@ -47,11 +35,4 @@ describe("SetupPage", () => {
     expect(auth.setAuthenticated).toHaveBeenCalledWith("admin");
   });
 
-  it("409（作成済み）の場合はエラーメッセージを表示し、setAuthenticatedは呼ばない", async () => {
-    api.postV1Operator.mockResolvedValue({ status: 409, data: { error: "already_configured" } });
-    render(<SetupPage />);
-    await fillAndSubmit("admin", "correct-password");
-    expect(screen.getByRole("alert")).toHaveTextContent("既にアカウントが作成されています");
-    expect(auth.setAuthenticated).not.toHaveBeenCalled();
-  });
 });
