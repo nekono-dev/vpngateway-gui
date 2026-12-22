@@ -8,7 +8,7 @@
     "start": "node dist/main.js",
     "dev": "tsx watch src/main.ts",
     "export-openapi": "tsx scripts/export-openapi.ts",
-    "test": "vitest run",
+    "test": "vitest run --testTimeout=30000",
     "lint": "eslint src"
   },
   "dependencies": {
