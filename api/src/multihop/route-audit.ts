@@ -1,4 +1,4 @@
-// 責務: 経路の接続・切断・遮断の 1 件を、段の位置と端末の番号つきで監査ログへ書く。ベンダーの出力は書かない。
+// 責務: 経路の接続・切断・遮断と、段の状態の変化の 1 件を、段の位置と端末の番号つきで監査ログへ書く。ベンダーの出力は書かない。
 
 import { appendAuditLog } from "../audit-log/audit-log-store.js";
 import type { RouteAuditEntry } from "./route-controller.js";
@@ -10,4 +10,9 @@ export function appendRouteAudit(entry: RouteAuditEntry): void {
     input: { position: entry.position, deviceId: entry.deviceId },
     ...(entry.result === "failed" ? { error: "failed" } : {}),
   });
+}
+
+/** 監視が検知した段の切断を監査ログへ追記する。段の位置（切断の前の並び。入口が 1）と新しい状態を残す。 */
+export function appendStageDropAudit(position: number, deviceId: string): void {
+  appendAuditLog({ action: "route-drop", input: { position, deviceId, state: "disconnected" } });
 }

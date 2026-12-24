@@ -19,20 +19,26 @@ const ACTION_LABELS: Record<string, string> = {
   logout: "ログアウト",
   login: "ログイン",
   gateway_reboot: "ゲートウェイ再起動",
+  "route-connect": "経路の段の接続",
+  "route-disconnect": "経路の段の切断",
+  "route-drop": "経路の段の切断を検知",
+  "route-block": "経路の遮断",
+  "route-continue": "段を外して継続",
 };
 
 /**
  * 目的: 監査ログ1件の`input`から接続先を表示用に取り出す。connect時は`{ connect, locationId }`
  *       （Phase 8以降。例 "us-las-vegas"）、Phase 8より前の履歴は`{ connect, country }`が入る。
  * 入力: input(APIレスポンスのinputフィールド。unknown)。
- * 期待する入力形状: `{ locationId?: string, country?: string }`。それ以外（undefined等）は接続先なしとして扱う。
- * 出力: locationIdがあれば「国コード大文字 / 都市（slugのハイフンを空白へ）」、無ければ大文字化した国コード。取り出せなければundefined。
+ * 期待する入力形状: `{ locationId?: string, country?: string }`、経路の段の記録は`{ position: number }`。それ以外（undefined等）は接続先なしとして扱う。
+ * 出力: locationIdがあれば「国コード大文字 / 都市（slugのハイフンを空白へ）」、無ければ大文字化した国コード。段の記録は「N段目」。取り出せなければundefined。
  * 例: extractLocation({ connect: true, locationId: "us-las-vegas" }) // => "US / las vegas"
  *     extractLocation({ connect: true, country: "jp" }) // => "JP"
  */
 function extractLocation(input: unknown): string | undefined {
   if (typeof input !== "object" || input === null) return undefined;
-  const { locationId, country } = input as Record<string, unknown>;
+  const { locationId, country, position } = input as Record<string, unknown>;
+  if (typeof position === "number") return `${position}段目`;
   if (typeof locationId === "string" && locationId.length > 0) {
     const [iso, ...cityParts] = locationId.split("-");
     return cityParts.length > 0 ? `${iso.toUpperCase()} / ${cityParts.join(" ")}` : iso.toUpperCase();
