@@ -43,7 +43,7 @@ export function LocationBackBar({ screen, parentName, onBack, children }: Props)
 
   return (
     <div
-      className="location-back-bar flex items-center justify-start gap-0 m-0 p-0"
+      className="location-back-bar"
       style={{ touchAction: "pan-y" }}
       onClickCapture={(event) => {
         // スワイプ直後の合成 click で二階層戻ることを防ぐ。キーボード操作は通す。
@@ -62,7 +62,7 @@ export function LocationBackBar({ screen, parentName, onBack, children }: Props)
       }}
     >
       {label ? (
-        <button type="button" className="m-0 p-0" onClick={onBack}>
+        <button type="button" onClick={onBack}>
           {label}
         </button>
       ) : null}

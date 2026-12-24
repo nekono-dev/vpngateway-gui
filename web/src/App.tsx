@@ -314,7 +314,10 @@ export function App({ onLogout }: Props) {
               favorites={favorites}
               cities={cityList.cities}
               servers={serverList.servers}
+              isCountriesLoading={locations.isLoading}
               isLoading={cityList.isLoading}
+              isServersLoading={serverList.isLoading}
+              serverError={serverList.error}
               isRefreshing={cityList.isRefreshing}
               cityError={cityList.error}
               cityTab={cityTab.tab}

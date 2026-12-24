@@ -9,6 +9,7 @@ import { LocationBackBar } from "../../locations/LocationBackBar";
 import { formatDistance } from "../../locations/format-distance";
 import { createLocationBrowserState, locationBrowserReducer } from "../../locations/location-browser-state";
 import { CityList } from "./CityList";
+import { ListLoading } from "./ListLoading";
 import { ServerList } from "./ServerList";
 import type { ErrorContent } from "../../notifications/describe-api-error";
 
@@ -17,7 +18,12 @@ interface Props {
   favorites: GetV1ConnectionFavorites200Item[];
   cities: GetV1ConnectionLocationsCountryCities200Item[];
   servers: GetV1ConnectionLocationsCityIdServers200Item[];
+  // 国の一覧の取得中。
+  isCountriesLoading: boolean;
+  // 都市の一覧の取得中。
   isLoading: boolean;
+  isServersLoading: boolean;
+  serverError?: ErrorContent;
   isRefreshing: boolean;
   cityError: ErrorContent | undefined;
   cityTab: "fastest" | "select";
@@ -40,7 +46,7 @@ interface Props {
 }
 
 /** 国・都市・サーバを切り替える。取得と接続要求は親から受け取る。 */
-export function LocationBrowser({ countries, favorites, cities, servers, isLoading, isRefreshing, cityError, cityTab, hasServerSelection, disabled, onSelect, selectedId, currentId, onToggleCityFavorite, onToggleServerFavorite, onRefresh, onCityTabChange, onCountryChange, onCityChange }: Props) {
+export function LocationBrowser({ countries, favorites, cities, servers, isCountriesLoading, isLoading, isServersLoading, serverError, isRefreshing, cityError, cityTab, hasServerSelection, disabled, onSelect, selectedId, currentId, onToggleCityFavorite, onToggleServerFavorite, onRefresh, onCityTabChange, onCountryChange, onCityChange }: Props) {
   const [state, dispatch] = useReducer(locationBrowserReducer, undefined, () => createLocationBrowserState("server-selection", cityTab));
   const [query, setQuery] = useState("");
   const countryId = state.screen.type === "cities" || state.screen.type === "servers" ? state.screen.countryId : undefined;
@@ -61,6 +67,10 @@ export function LocationBrowser({ countries, favorites, cities, servers, isLoadi
       </LocationBackBar>
       <input type="search" aria-label="国を絞り込み" placeholder="国名で絞り込み" value={query} onChange={(event) => setQuery(event.target.value)} />
       <div className="location-scroll">
+        {showingFavorites
+          ? visibleFavorites.length === 0 ? <p className="hint">お気に入りはまだありません。</p> : null
+          : isCountriesLoading ? <ListLoading label="接続先を取得中..." />
+          : visibleCountries.length === 0 ? <p className="hint">{query ? "該当する国がありません。" : "接続先がありません。"}</p> : null}
         {showingFavorites ? <ul role="radiogroup" aria-label="お気に入り" className="location-items">
           {visibleFavorites.map((favorite) => <li className="location-item" key={`${favorite.kind}:${favorite.id}`}>
             <label className="location-row">
@@ -73,7 +83,7 @@ export function LocationBrowser({ countries, favorites, cities, servers, isLoadi
         </ul> : <ul role="radiogroup" aria-label="国" className="location-items">
           {visibleCountries.map((item) => <li key={item.id} className="location-item">
             <label className="location-row">
-              <input type="radio" name="country" className="visually-hidden" checked={state.screen.type !== "countries" && state.screen.countryId === item.id} disabled={disabled} onChange={() => { onCountryChange(item.country); dispatch({ type: "select-country", countryId: item.id }); }} />
+              <input type="radio" name="country" className="visually-hidden" checked={state.screen.type !== "countries" && state.screen.countryId === item.id} disabled={disabled} onChange={() => { setQuery(""); onCountryChange(item.country); dispatch({ type: "select-country", countryId: item.id }); }} />
               <span className="location-iso">{item.country.toUpperCase()}</span>
               <span className="location-name"><span className="location-title"><strong>{item.countryName}</strong>{item.lastConnected ? <span className="badge badge-muted">前回</span> : null}</span></span>
               {item.distanceKm === undefined ? null : <span className="location-distance">約 {formatDistance(item.distanceKm)}</span>}
@@ -88,7 +98,7 @@ export function LocationBrowser({ countries, favorites, cities, servers, isLoadi
     <CityList
       cities={cities.filter((item) => `${item.city} ${item.countryName}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()))}
       isLoading={isLoading} isRefreshing={isRefreshing} error={cityError} tab={cityTab}
-      hasServerSelection={hasServerSelection} countryId={countryId} onBack={() => { onCountryChange(undefined); onCityChange(undefined); dispatch({ type: "back" }); }}
+      hasServerSelection={hasServerSelection} countryId={countryId} onBack={() => { setQuery(""); onCountryChange(undefined); onCityChange(undefined); dispatch({ type: "back" }); }}
       disabled={disabled} onTabChange={onCityTabChange} onSelect={onSelect}
       onSelectCity={(selectedCityId) => { onCityChange(selectedCityId); dispatch({ type: "select-city", cityId: selectedCityId }); }}
       onToggleFavorite={onToggleCityFavorite} onRefresh={onRefresh} selectedId={selectedId} currentId={currentId}
@@ -98,6 +108,6 @@ export function LocationBrowser({ countries, favorites, cities, servers, isLoadi
 
   return <div className="location-list">
     <LocationBackBar screen={state.screen} parentName={city?.city} onBack={() => { onCityChange(undefined); dispatch({ type: "back" }); }} />
-    <ServerList servers={servers} disabled={disabled} onSelect={onSelect} onToggleFavorite={onToggleServerFavorite} selectedId={selectedId} />
+    <ServerList servers={servers} isLoading={isServersLoading} error={serverError} disabled={disabled} onSelect={onSelect} onToggleFavorite={onToggleServerFavorite} selectedId={selectedId} />
   </div>;
 }
