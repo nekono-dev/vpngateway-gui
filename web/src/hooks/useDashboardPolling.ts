@@ -34,7 +34,7 @@ export interface DashboardState {
   session: SessionState | undefined;
   // 操作ごとの実行可否。取得失敗時はundefined（判定できないことを理由に操作を塞がない）。
   capabilities: CapabilitiesState | undefined;
-  // 有効なVPNベンダーの一覧（選択中・利用可否つき。Phase 11）。取得失敗時はundefined（選択部品を出さず従来どおり動作する）。
+  // 有効なVPNベンダーの一覧（選択中・利用可否つき）。取得失敗時はundefined（選択部品を出さず従来どおり動作する）。
   providers: ProviderItem[] | undefined;
 }
 

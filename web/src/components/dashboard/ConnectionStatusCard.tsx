@@ -1,5 +1,5 @@
 // 責務: 現在の接続状態（接続中/切断/取得中/エラー）の表示のみを行う。業務ロジックは持たない。
-// 【Phase 21】外枠（.card）は持たず、内容のみを返す。稼働状況・接続/切断ボタンと同じカードに
+// 外枠（.card）は持たず、内容のみを返す。稼働状況・接続/切断ボタンと同じカードに
 // まとめるため、外枠はApp側で1つにまとめて持つ。枠色の判定は`connectionCardClassName`を使う。
 import type { ConnectionState } from "../../hooks/useDashboardPolling";
 
@@ -7,7 +7,7 @@ interface Props {
   connection: ConnectionState | undefined;
   isLoading: boolean;
   error: string | undefined;
-  // 選択中のベンダー名。有効なベンダーが複数あるときだけ渡し、「接続中（<ベンダー名>）」の形で示す（Phase 11）。
+  // 選択中のベンダー名。有効なベンダーが複数あるときだけ渡し、「接続中（<ベンダー名>）」の形で示す。
   providerName?: string;
 }
 

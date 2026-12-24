@@ -1,6 +1,6 @@
 // 責務: ランナーの`POST /exec`（解決済みコマンドの実行要求）の検証・許可判定・実行・応答。
-// 許可判定は自ベンダーのバイナリ1つだけ（allowlist.ts）。ネットワークの状態は持たない（Phase 11でネットワーク
-// コンテナから分離。接続・切断後のゲートウェイルール再構成はAPIがネットワークコンテナへ通知する）。
+// 許可判定は自ベンダーのバイナリ1つだけ（allowlist.ts）。ネットワークの状態は持たない（ネットワーク
+// コンテナが担う。接続・切断後のゲートウェイルール再構成はAPIがネットワークコンテナへ通知する）。
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isAllowedBinary } from "../allowlist.js";

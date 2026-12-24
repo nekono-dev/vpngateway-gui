@@ -1,5 +1,5 @@
 // 責務: Gateway のネットワーク機能と、API専用UDS制御listenerの起動・停止を管理する。
-// ベンダーCLIは実行しない（Phase 11でランナー`runner.ts`へ分離）。
+// ベンダーCLIは実行しない（ランナー`runner.ts`が担う）。
 //   POST /net/settings         : ユーザ向け設定の反映
 //   GET  /net/status           : 稼働状況の取得
 //   POST /net/connection-checks: 今の内容の再適用（接続・切断・ベンダー切替の直後にAPIが呼ぶ。ホストの既定経路は書き換えない）

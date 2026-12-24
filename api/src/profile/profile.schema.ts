@@ -6,10 +6,10 @@ import { Type, type Static } from "@sinclair/typebox";
 import { OPERATION_KEYS } from "../capabilities/operations.js";
 
 // 許可値の出典。
-// - "locations": 直前に`listLocations`アクションで取得した接続先から導出した値のみ許可する（Phase 8。
+// - "locations": 直前に`listLocations`アクションで取得した接続先から導出した値のみ許可する（
 //   許可値は実行時に決まるため、resolveArgvの呼び出し元が渡す）。
-// - "input": 利用者入力を`pattern`のみで検証して使う（Phase 9。ログインのユーザー名。許可値の列挙が意味を持たない入力用）。
-// - "secret": 秘密の入力（Phase 12。パスワード・2FAコード）。`pattern`のみで検証し、argvには置けず、標準入力（`stdin`）にだけ使う。
+// - "input": 利用者入力を`pattern`のみで検証して使う（ログインのユーザー名。許可値の列挙が意味を持たない入力用）。
+// - "secret": 秘密の入力（パスワード・2FAコード）。`pattern`のみで検証し、argvには置けず、標準入力（`stdin`）にだけ使う。
 export const PlaceholderDefSchema = Type.Object({
   pattern: Type.String(),
   source: Type.Union([Type.Literal("locations"), Type.Literal("input"), Type.Literal("secret")]),
@@ -26,18 +26,18 @@ export const ActionDefSchema = Type.Object({
   // ログイン代行（`login`アクション）のように、ブラウザでの認証完了まで数分かかる長時間プロセスに対応するための拡張点
   completionPattern: Type.Optional(Type.String()),
   // コマンドが失敗したとき、標準出力・標準エラーがこの正規表現に一致すればプラン制限による失敗とみなす
-  // （Phase 9。403 operation_restrictedで通知し、対応するオペレーションを制限として学習する）。
+  // （403 operation_restrictedで通知し、対応するオペレーションを制限として学習する）。
   restrictedPattern: Type.Optional(Type.String()),
   // 終了コードが0以外でも、標準出力・標準エラーがこの正規表現に一致すれば成功とみなす。
   // 成功しても非ゼロの終了コードを返すCLIの操作向け。
   successPattern: Type.Optional(Type.String()),
-  // 子プロセスの標準入力へ渡す行のテンプレート（Phase 12。`login`の入力型で使う）。各要素は固定の文字列か、
+  // 子プロセスの標準入力へ渡す行のテンプレート（`login`の入力型で使う）。各要素は固定の文字列か、
   // `source: "secret"`のプレースホルダー（例 "%PASSWORD%"）。各行の末尾に改行を付けて連結する。
   stdin: Type.Optional(Type.Array(Type.String())),
 });
 export type ActionDef = Static<typeof ActionDefSchema>;
 
-// `listLocations`アクション。出力表の列名と、接続時の指定名の出典を指定する（Phase 9。Phase 12で既定値を廃止し必須にした）。
+// `listLocations`アクション。出力表の列名と、接続時の指定名の出典を指定する（既定値は無く必須）。
 export const ListLocationsActionDefSchema = Type.Composite([
   ActionDefSchema,
   Type.Object({
@@ -99,7 +99,7 @@ export const PlanDefSchema = Type.Object({
   restricts: Type.Array(Type.Union(OPERATION_KEYS.map((key) => Type.Literal(key)))),
   // 制限理由として画面に出す文。省略時は「現在のプラン（<label>）では利用できません」。
   restrictionMessage: Type.Optional(Type.String()),
-  // このプランで接続できる接続先（国・都市）の参考一覧の出典（Phase 14）。CLIが接続先を指定させないプランでも、
+  // このプランで接続できる接続先（国・都市）の参考一覧の出典。CLIが接続先を指定させないプランでも、
   // 「自動接続でどこへ繋がりうるか」を画面に出すため、CLIがキャッシュしたサーバ一覧（JSON）を宣言に従って読む。
   availableLocations: Type.Optional(
     Type.Object({
@@ -117,7 +117,7 @@ export const PlanDefSchema = Type.Object({
       countryAliases: Type.Optional(Type.Record(Type.String(), Type.String())),
     }),
   ),
-  // このプランの利用者向け補足情報（例: 今月分の残りデータ通信量）の出典（Phase 13）。`account`の出力に対して
+  // このプランの利用者向け補足情報（例: 今月分の残りデータ通信量）の出典。`account`の出力に対して
   // `pattern`を評価し、一致すれば第1キャプチャをそのまま`SessionInfo.plan.usageNote`として表示する
   // （意味の解釈・数値変換はしない）。
   usageNote: Type.Optional(
@@ -219,13 +219,13 @@ export type SlotRuntime = Static<typeof SlotRuntimeSchema>;
 
 export const VendorProfileSchema = Type.Object({
   vendor: Type.String(),
-  // 画面に出すベンダー名（Phase 11）。省略時は`vendor`。
+  // 画面に出すベンダー名。省略時は`vendor`。
   displayName: Type.Optional(Type.String()),
   binary: Type.String(),
   outputFormat: OutputFormatSchema,
-  // Phase 12で必須（既定なし）。
+  // 必須（既定なし）。
   loginMethod: LoginMethodSchema,
-  // 接続状態のテキスト出力の解釈（Phase 9・12）。`outputFormat: "text"`のとき、両方とも必須（validateProfileで検証する）。
+  // 接続状態のテキスト出力の解釈。`outputFormat: "text"`のとき、両方とも必須（validateProfileで検証する）。
   output: Type.Optional(
     Type.Object({
       // 標準出力が一致すれば接続中と判定する正規表現（フラグi）。
@@ -234,7 +234,7 @@ export const VendorProfileSchema = Type.Object({
       locationPattern: Type.Optional(Type.String()),
     }),
   ),
-  // プロバイダの機能対応（Phase 9。省略時はtrue）。falseなら該当オペレーションを`unsupported`として扱う。
+  // プロバイダの機能対応（省略時はtrue）。falseなら該当オペレーションを`unsupported`として扱う。
   features: Type.Optional(
     Type.Object({
       changeLocation: Type.Optional(Type.Boolean()),
@@ -253,22 +253,21 @@ export const VendorProfileSchema = Type.Object({
   locationTarget: Type.Optional(LocationTargetSchema),
   actions: Type.Object({
     // 接続先を指定する接続（`%LOCATION%`を含む）。`listLocations`と組で`connectToLocation`になる。
-    // Phase 9で省略可に変更（`connectAuto`のみのプロバイダに対応）。
+    // `connectAuto`のみのプロバイダでは省略する。
     connect: Type.Optional(ActionDefSchema),
-    // 接続先を指定しない接続（プロバイダが最速・既定のサーバを選ぶ。Phase 9で追加）。
+    // 接続先を指定しない接続（プロバイダが最速・既定のサーバを選ぶ）。
     connectAuto: Type.Optional(ActionDefSchema),
     disconnect: ActionDefSchema,
     status: ActionDefSchema,
-    // ログイン代行（`POST /v1/session`）用アクション。Phase 2で追加、Phase 9で省略可に変更。
+    // ログイン代行（`POST /v1/session`）用アクション。省略可。
     login: Type.Optional(ActionDefSchema),
-    // ログアウト（`DELETE /v1/session`）用アクション（Phase 9で追加）。
+    // ログアウト（`DELETE /v1/session`）用アクション。
     logout: Type.Optional(ActionDefSchema),
-    // 接続先一覧（`list-locations`）の取得アクション。Phase 8で追加（静的な`countries`一覧を廃止した代わり）、
-    // Phase 9で省略可に変更。
+    // 接続先一覧（`list-locations`）の取得アクション。省略可。
     listLocations: Type.Optional(ListLocationsActionDefSchema),
     // 国ごとの都市一覧を取得するアクション。
     listCities: Type.Optional(ListCitiesActionDefSchema),
-    // ログイン状態・プランの判定（Phase 9で追加）。
+    // ログイン状態・プランの判定。
     account: Type.Optional(AccountActionDefSchema),
   }),
 });

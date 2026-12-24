@@ -22,9 +22,9 @@
   --scroll-thumb-active: #a8b0b8;
   --overlay: rgba(31, 35, 40, 0.4);
   --shadow: rgba(31, 35, 40, 0.15);
-  /* 入力欄の枠線色（Phase 22）。
-     【Phase 23】紫（#6e40c9）は他のUI（枠線・アクセント色）と系統が異なり一貫性を欠くため、グレー系へ変更した。
-     【Phase 24】そのグレーが濃すぎるという指摘を受け、ボタンの枠線色（--border）と同程度の薄さへ変更する
+  /* 入力欄の枠線色。
+     紫（#6e40c9）は他のUI（枠線・アクセント色）と系統が異なり一貫性を欠くため、グレー系へ変更した。
+     そのグレーが濃すぎるという指摘を受け、ボタンの枠線色（--border）と同程度の薄さへ変更する
    */
   --input-border: #d0d7de;
   font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
@@ -78,11 +78,11 @@ body {
   margin: 0;
   background: var(--page-bg);
   /* iOS Safari等でページ全体を引っ張って伸縮させる挙動（ラバーバンドスクロール）を防ぎ、
-     意図しないスクロールが発生しないようにする（Phase 23）。 */
+     意図しないスクロールが発生しないようにする。 */
   overscroll-behavior-y: none;
 }
 
-/* 画面の縦幅をビューポートに収める（Phase 21）。接続先リストの内部スクロール
+/* 画面の縦幅をビューポートに収める。接続先リストの内部スクロール
    （.location-scroll）以外はページ全体をスクロールしない
    */
 main {
@@ -99,7 +99,7 @@ main {
   overflow: hidden;
 }
 
-/* スマートフォン幅（Phase 23）: カードの余白・行間を詰め、ベンダー選択カードの
+/* スマートフォン幅: カードの余白・行間を詰め、ベンダー選択カードの
    プルダウン＋ボタンの行を縦に積んで、狭い画面でも折り返し・はみ出しでスクロールが
    発生しないようにする。 */
 @media (max-width: 420px) {
@@ -202,7 +202,7 @@ button.primary {
   font-weight: 600;
 }
 
-/* 切断ボタン（Phase 16）: 押しやすい位置（ログイン/ログアウト導線の隣）に置く。
+/* 切断ボタン: 押しやすい位置（ログイン/ログアウト導線の隣）に置く。
    赤背景は誤操作の印象が強すぎるため、他のボタンと同じ白背景にし、文字色のみ強調する。 */
 button.danger {
   background: var(--surface);
@@ -302,7 +302,7 @@ textarea,
 input:not([type="checkbox"]):not([type="radio"]) {
   font: inherit;
   /* スマートフォン（iOS Safari等）はフォーカスした入力欄の文字サイズが16px未満だと
-     ページ全体を自動拡大するため、16px（1rem）以上にする（Phase 22）。 */
+     ページ全体を自動拡大するため、16px（1rem）以上にする。 */
   font-size: 1rem;
   padding: 8px 10px;
   border: 1px solid var(--input-border);
@@ -351,13 +351,13 @@ input:not([type="checkbox"]):not([type="radio"]):focus-visible {
   gap: 12px;
   border-left-width: 1px;
   /* 表示する接続先が無いとき（取得中・0件・制限のみで参考一覧も無いとき）は内容に必要な高さのみを占め、
-     画面の残り高さを不要に確保しない（Phase 22）。表示項目があるときだけ`.controls-expanded`が付き、
-     Phase 21の「残り高さを接続先リストの内部スクロールへ吸収させる」挙動になる。 */
+     画面の残り高さを不要に確保しない。表示項目があるときだけ`.controls-expanded`が付き、
+     残り高さを接続先リストの内部スクロールへ吸収させる。 */
   flex: 0 0 auto;
 }
 
 .controls-expanded {
-  /* 接続先リストの内部スクロールへ残り高さを吸収させるため、このカード自体も縮んでよいようにする（Phase 21）。 */
+  /* 接続先リストの内部スクロールへ残り高さを吸収させるため、このカード自体も縮んでよいようにする。 */
   flex: 1 1 auto;
   min-height: 0;
 }
@@ -368,12 +368,12 @@ input:not([type="checkbox"]):not([type="radio"]):focus-visible {
   gap: 8px;
 }
 
-/* 接続先リスト（Phase 8）: タブ・絞り込み・ping昇順のスクロールリスト */
+/* 接続先リスト: タブ・絞り込み・ping昇順のスクロールリスト */
 .location-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  /* 画面の縦幅をビューポートに収めるため、残り高さを.location-scrollの内部スクロールへ渡す（Phase 21）。 */
+  /* 画面の縦幅をビューポートに収めるため、残り高さを.location-scrollの内部スクロールへ渡す。 */
   flex: 1 1 auto;
   min-height: 0;
 }
@@ -472,7 +472,7 @@ dialog .location-tabs::-webkit-scrollbar {
 }
 
 .location-scroll {
-  /* 固定の上限は持たず、残り高さいっぱいまで伸ばして内部だけをスクロールさせる（Phase 21。狭い画面では
+  /* 固定の上限は持たず、残り高さいっぱいまで伸ばして内部だけをスクロールさせる（狭い画面では
      flexの最小サイズにより縮む。 */
   flex: 1 1 auto;
   min-height: 6rem;
@@ -742,7 +742,7 @@ dialog label:has(> input[type="radio"]) {
   gap: 8px;
 }
 
-/* 設定ダイアログの複数行入力欄（Phase 26）。ログインフォーム（.login-form input）と同様に、
+/* 設定ダイアログの複数行入力欄。ログインフォーム（.login-form input）と同様に、
    幅をラベルいっぱいに揃え（box-sizing込み）、縦方向のみリサイズ可能にする。
    無効の間は背景を薄くして、編集できないことを示す。 */
 dialog textarea {
@@ -914,12 +914,12 @@ dialog [role="alert"] {
   color: inherit;
 }
 
-/* プロバイダの機能差・プラン制限への対応（Phase 9）: ログイン状態・ログインフォーム・制限理由 */
+/* プロバイダの機能差・プラン制限への対応: ログイン状態・ログインフォーム・制限理由 */
 .session-status {
   margin: 0;
 }
 
-/* 接続/切断ボタンの配置（Phase 16・Phase 21で接続状態のカードへ移設）:
+/* 接続/切断ボタンの配置（接続状態のカードの中）:
    接続状態の表示の左に置き、スクロールなしで押せるようにする */
 .status-top-row {
   display: flex;
@@ -958,8 +958,8 @@ dialog [role="alert"] {
   font-size: 0.875rem;
 }
 
-/* プランで接続できる国の参考表示（Phase 12・Phase 16で接続先リストと見た目を統一）。
-   Phase 21: 親（.location-list）から受け取った残り高さを.location-scrollへ渡すため、
+/* プランで接続できる国の参考表示（接続先リストと見た目を揃える）。
+   親（.location-list）から受け取った残り高さを.location-scrollへ渡すため、
    このラッパー自身もflexの縦積みにする（囲まないと国数の多いプラン・ベンダーで
    一覧の高さが伸び切り、ページがビューポートを超える）。 */
 .available-locations {
@@ -978,8 +978,8 @@ dialog [role="alert"] {
   cursor: default;
 }
 
-/* VPNベンダーの選択（Phase 11）。
-   【Phase 23】ラジオボタンの並び（利用不可の分岐を除きベンダー数ぶんの行を必要とし、画面のデッドスペースが
+/* VPNベンダーの選択。
+   ラジオボタンの並び（利用不可の分岐を除きベンダー数ぶんの行を必要とし、画面のデッドスペースが
    目立っていた）からプルダウンへ変更する。プルダウンの隣にログイン/ログアウトボタンを並べ、
    その下にアカウント状態・ログインフォーム等を続けることで、カード内の空白を減らす
    `.provider-card`はCSS Gridで2行（1行目: プルダウンとボタン、2行目: 状態・フォーム）に分け、
@@ -1071,7 +1071,7 @@ dialog [role="alert"] {
   display: none;
 }
 
-/* 画面末尾の小さなフッター（Phase 22）: 本リポジトリのGitHubページへのリンクのみを控えめに表示する。
+/* 画面末尾の小さなフッター: 本リポジトリのGitHubページへのリンクのみを控えめに表示する。
    `.controls`が展開していない（接続操作カードの内容が少ない）ときに画面内へ収まる高さに留める。 */
 .app-footer {
   flex: none;
@@ -1099,7 +1099,7 @@ dialog [role="alert"] {
   fill: currentColor;
 }
 
-/* 初期設定・ログイン画面（Phase 25）: ダッシュボードのmainとは別に、フォーム1つを中央に表示する。 */
+/* 初期設定・ログイン画面: ダッシュボードのmainとは別に、フォーム1つを中央に表示する。 */
 .auth-page {
   height: 100dvh;
   display: flex;
@@ -1161,7 +1161,7 @@ dialog [role="alert"] {
   border-radius: 6px;
 }
 
-/* 設定の動作検証（Phase 27。設定ダイアログの「動作検証」タブ）。状態は文字色・円形のアイコン（実行中は回転表示）・
+/* 設定の動作検証（設定ダイアログの「動作検証」タブ）。状態は文字色・円形のアイコン（実行中は回転表示）・
    状態の文字で示す。項目は3つのグループにまとめ、既定では折りたたむ。 */
 .verify-panel {
   display: flex;
@@ -1495,7 +1495,7 @@ dialog [role="alert"] {
   .verify-icon-running circle:nth-child(8) { opacity: 0.15; }
 }
 
-/* 行リストエディタ（Phase 36）。枠・行の区切り・選択行は、入力欄・接続先リスト（.location-items・.location-selected）の配色に揃える。
+/* 行リストエディタ。枠・行の区切り・選択行は、入力欄・接続先リスト（.location-items・.location-selected）の配色に揃える。
    ボタンは枠の上端のツールバーに置き、行頭の掴み部で並べ替える。 */
 .line-list-field {
   display: flex;

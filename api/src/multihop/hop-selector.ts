@@ -23,7 +23,7 @@ export interface HopSelectionContext {
   rng: () => number;
   // 提供元の選ぶ規則（profile の hopSelection の value）。宣言が無い提供元は undefined。
   ruleFor: (provider: string) => { value: string } | undefined;
-  // 経路の中で使用済みの接続先（destinationKey の形）。自動の選び方（ランダム・プロバイダ選択）はこれを候補から除く（決定 20、要件 2.8）。手動選択は除かない。
+  // 経路の中で使用済みの接続先（destinationKey の形）。自動の選び方（ランダム・プロバイダ選択）はこれを候補から除く。手動選択は除かない。
   used: ReadonlySet<string>;
 }
 

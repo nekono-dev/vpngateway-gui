@@ -1,5 +1,4 @@
 // 責務: ユーザ向け設定（Web UIから変更可能な運用設定）のTypeBoxスキーマ定義。
-// Phase 1ではプロキシへの実反映は行わないが、design.mdの全項目をスキーマとして持たせる。
 
 import { Type, type Static } from "@sinclair/typebox";
 
@@ -9,7 +8,7 @@ export const UserSettingsSchema = Type.Object({
   transparentGatewayEnabled: Type.Boolean(),
   explicitProxyEnabled: Type.Boolean(),
   explicitProxyAllowedCidrs: Type.Array(Type.String()),
-  // DNS中継・ドメイン迂回（Phase 14）。
+  // DNS中継・ドメイン迂回。
   dnsRelayEnabled: Type.Boolean(),
   dnsUpstreamUrl: Type.String(),
   dnsUpstreamCaPem: Type.String(),
@@ -19,7 +18,7 @@ export const UserSettingsSchema = Type.Object({
   dnsClientNameServers: Type.Array(Type.String()),
   dnsRedirectEnabled: Type.Boolean(),
   dnsRedirectExcludedCidrs: Type.Array(Type.String()),
-  // 設定の動作検証（Phase 27）で出口IPを取得するIP確認サービスのURL（ゲートウェイとブラウザの双方が使う）。
+  // 設定の動作検証で出口IPを取得するIP確認サービスのURL（ゲートウェイとブラウザの双方が使う）。
   verifyEchoUrl: Type.String(),
 });
 export type UserSettings = Static<typeof UserSettingsSchema>;

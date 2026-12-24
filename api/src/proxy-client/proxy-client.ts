@@ -281,8 +281,7 @@ export async function applyChain(input: ChainApplyInput): Promise<ChainApplyOutc
 /**
  * 目的: ユーザ向け設定の最新値をネットワークコンテナの`/net/settings`へ通知し、nftables等への実反映を要求する。
  *      `executeVendorCommand`（VPNベンダーCLI実行系）とは別の内部プロトコルのため、最初から関数を分離する
- * 入力: settings(UserSettings全体。プロキシ側が実際に用いるのはkillSwitch/transparentGatewayEnabledのみだが、
- *      将来のPhase 4（explicitProxyEnabled等）に備え全体を送信する)。
+ * 入力: settings(UserSettings全体)。
  * 出力: succeededは設定処理の成功、appliedは透過ゲートウェイの実効状態。
  *       旧proxyはsucceededを返さないため、HTTP 200なら成功として扱う。
  * 失敗時の方針: executeVendorCommandと同じ分類でProxyUnavailableError/ProxyTimeoutErrorへ変換して投げる
@@ -443,7 +442,7 @@ export async function requestConnectionCheck(): Promise<boolean> {
   }
 }
 
-// 設定の動作検証（Phase 27）: ゲートウェイで実行する1項目の結果（内部エンドポイント）。
+// 設定の動作検証: ゲートウェイで実行する1項目の結果（内部エンドポイント）。
 const GatewayCheckResultSchema = Type.Object({
   id: Type.String(),
   status: Type.Union([Type.Literal("pass"), Type.Literal("fail"), Type.Literal("unconfirmed")]),

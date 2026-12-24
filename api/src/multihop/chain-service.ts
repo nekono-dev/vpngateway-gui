@@ -237,8 +237,8 @@ export class ChainService {
   }
 
   /**
-   * 入口 1 段の指定を置き換え、接続中なら変わった位置から出口まで張り直す（要件 2.7）。
-   * ランダム・プロバイダ選択の段に接続先を指定した要求は hop-read-only で拒否する（要件 2.5）。他の段は既存の接続先を保つ。
+   * 入口 1 段の指定を置き換え、接続中なら変わった位置から出口まで張り直す。
+   * ランダム・プロバイダ選択の段に接続先を指定した要求は hop-read-only で拒否する。他の段は既存の接続先を保つ。
    * 接続中でない経路への変更は、route-not-connected で拒否する。
    */
   async changeHop(position: number, change: ChainChange): Promise<ChainStatus> {

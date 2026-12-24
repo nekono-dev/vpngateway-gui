@@ -1,7 +1,7 @@
 # 責務: network_mode host で Gateway 制御とネットワーク機能を動かすコンテナイメージを構成する。
 # ネットワークコンテナ（`proxy`）のイメージ。透過ゲートウェイ（nftables）・Kill Switch・明示的プロキシ（3proxy）・
-# トンネル検出・接続監視のみを担い、**ベンダーCLIを含まない**（Phase 11でランナーへ分離。
-#ベンダーCLIの実行環境は`Dockerfile.runner-<ベンダー>`。
+# トンネル検出・接続監視のみを担い、**ベンダーCLIを含まない**（ランナーが担う。
+# ベンダーCLIの実行環境は`Dockerfile.runner-<ベンダー>`。
 
 # ビルドステージ: npm workspacesの依存解決のためリポジトリルートをbuild contextとする
 FROM node:22-alpine AS build
@@ -15,7 +15,7 @@ COPY proxy proxy
 COPY tsconfig.base.json tsconfig.base.json
 RUN npm run build -w proxy
 
-# ビルドステージ: 明示的プロキシ用の3proxyをソースからビルドする（Phase 4）。
+# ビルドステージ: 明示的プロキシ用の3proxyをソースからビルドする。
 # Alpineの安定版リポジトリ（main/community）に3proxyパッケージが無く、edge/testingのバイナリは
 # 実行ステージのlibcと版が食い違いうるため、公式リリースのソースを固定バージョンでビルドする
 # （動的リンクはmuslのみ。ビルド時のみネットワークアクセスが必要で、実行イメージにはバイナリ1つだけを渡す）。

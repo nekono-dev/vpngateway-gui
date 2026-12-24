@@ -134,7 +134,7 @@ export class RouteController {
   }
 
   /**
-   * 位置 from から出口までを張り直す（要件 2.7・4.8・10.2）。位置 from より入口側の段は、接続を保つ前提でそのまま使う（配置・確認・切断はしない）。
+   * 位置 from から出口までを張り直す。位置 from より入口側の段は、接続を保つ前提でそのまま使う（配置・確認・切断はしない）。
    * 張り直し中は、前か後が多段なら遮断（段の一覧つき blocked）を送り、全段がそろったら open にする（全体の Kill Switch の設定に関わらず遮断）。段数 1 だけの前後なら、今と同じく off を送る。
    * 張り直しの後は open の応答の通信サイズを返す（出口の接続先を変えたときも測り直す）。
    */
@@ -147,9 +147,9 @@ export class RouteController {
   }
 
   /**
-   * 段の切断を受けて、遮断か段を外して継続かを実行する（要件 4.1〜4.6）。route は接続中の保存の経路（計画あり）、detected は監視が切断と判定した段の位置。戻り値は保存し直す経路（呼び出し側が保存して送る）。
+   * 段の切断を受けて、遮断か段を外して継続かを実行する。route は接続中の保存の経路（計画あり）、detected は監視が切断と判定した段の位置。戻り値は保存し直す経路（呼び出し側が保存して送る）。
    * 出口・遮断指定の入口の切断は、全段を待機に戻して遮断する（意図は blocked）。段を外して継続の入口は、その段を指定と計画から外し、切れた位置のうち最も小さい位置 p から同じ接続先で張り直す。張り直せなければ遮断する（意図は blocked、直近の切断の動作は blocked）。
-   * 段を外した後も多段の要求のままにする（段数 1 になっても multiHop は残す）。段数 1 の経路の切断は、通信を Kill Switch の設定に任せ、意図を切断にする（要件 4.7）。
+   * 段を外した後も多段の要求のままにする（段数 1 になっても multiHop は残す）。段数 1 の経路の切断は、通信を Kill Switch の設定に任せ、意図を切断にする。
    */
   async handleDrop(route: RouteRecord, detected: number[], at: string): Promise<RouteRecord> {
     if (route.intent !== "connected" || route.plan === undefined || route.spec === undefined) return route;
@@ -164,13 +164,13 @@ export class RouteController {
     const restart = lost.map((hop) => hop.deviceId);
     const stageList = allHops.map(toStage);
 
-    // 段数 1 の経路（出口だけ）の切断は、通信を Kill Switch の設定に任せる（要件 4.7）。
+    // 段数 1 の経路（出口だけ）の切断は、通信を Kill Switch の設定に任せる。
     if (route.multiHop !== true) {
       const teardown = await this.teardown(stageList, stageList, "off", restart);
       return { ...route, intent: teardown.blocked ? "blocked" : "disconnected" };
     }
 
-    // 出口、または遮断指定の入口が切れたら、全段を待機に戻して遮断する（要件 4.1・4.4）。
+    // 出口、または遮断指定の入口が切れたら、全段を待機に戻して遮断する。
     const blockCause = lost.find((hop) => hop.position === allHops.length || hop.onFailure === "blockAll");
     if (blockCause !== undefined) {
       // 全段の切断処理に入る前に遮断を送る（切断の間も、開いたままの通信を止めるため）。送れなくても、後始末の中で再び遮断を送る。
@@ -180,7 +180,7 @@ export class RouteController {
       return { ...route, intent: "blocked", lastDrop: { position: blockCause.position, hopId: blockCause.hopId, action: "blocked", at } };
     }
 
-    // 段を外して継続（dropHop）の入口だけが切れた。指定と計画から外し、残りの段を位置 p から張り直す（要件 4.2・4.5・4.6）。
+    // 段を外して継続（dropHop）の入口だけが切れた。指定と計画から外し、残りの段を位置 p から張り直す。
     const lostPositions = new Set(lost.map((hop) => hop.position));
     const nextHops = plan.hops.filter((hop) => !lostPositions.has(hop.position)).map((hop, index) => ({ ...hop, position: index + 1 }));
     const nextPlan = { hops: nextHops, exit: { ...plan.exit, position: nextHops.length + 1 } };

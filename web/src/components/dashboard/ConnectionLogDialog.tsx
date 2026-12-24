@@ -23,7 +23,7 @@ const ACTION_LABELS: Record<string, string> = {
 
 /**
  * 目的: 監査ログ1件の`input`から接続先を表示用に取り出す。connect時は`{ connect, locationId }`
- *       （Phase 8以降。例 "us-las-vegas"）、Phase 8より前の履歴は`{ connect, country }`が入る。
+ *       （例 "us-las-vegas"）、接続先IDの導入前の履歴は`{ connect, country }`が入る。
  * 入力: input(APIレスポンスのinputフィールド。unknown)。
  * 期待する入力形状: `{ locationId?: string, country?: string }`。それ以外（undefined等）は接続先なしとして扱う。
  * 出力: locationIdがあれば「国コード大文字 / 都市（slugのハイフンを空白へ）」、無ければ大文字化した国コード。取り出せなければundefined。

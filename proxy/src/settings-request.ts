@@ -32,7 +32,7 @@ function isStringArray(value: unknown): value is string[] {
  * 入力: value(JSON.parse()の戻り値)。
  * 出力: 検証済みのボディ。形状が不正ならundefined。
  * 期待する入力形状: killSwitch/transparentGatewayEnabled/explicitProxyEnabledがboolean、explicitProxyAllowedCidrsが
- *                文字列配列。Phase 14で加わったexcludedDomains・dns*は省略可（省略時は無効・空）で、指定されていれば型が一致すること。
+ *                文字列配列。excludedDomains・dns*は省略可（省略時は無効・空）で、指定されていれば型が一致すること。
  *                個々のCIDR・ドメインの形式はここでは検証しない（利用側で検証する）。
  */
 export function parseSettingsRequest(value: unknown): SettingsRequestBody | undefined {

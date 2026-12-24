@@ -1,5 +1,5 @@
 // 責務: プロファイルからアクション定義を取り出す。定義が無い（プロバイダ非対応）場合は
-// OperationUnsupportedError（501）を投げる。Phase 9で多くのアクションが省略可になったため、
+// OperationUnsupportedError（501）を投げる。多くのアクションが省略可であるため、
 // 各ルートが未定義チェックを重複して書かずに済むよう一箇所にまとめる。
 
 import { OperationUnsupportedError } from "../errors.js";
