@@ -4,7 +4,7 @@
 // Web UIのリロード・別端末からの閲覧でも接続先を表示できるよう、クライアントではなくAPI側（データボリューム）に保存する。
 // 切断で消える「現在の接続先」であり、切断後も残る「最後に接続した接続先」は locations/last-location-store.ts が担う。
 // 単一JSONファイルへのread-modify-write（低頻度更新のため。settings-store.tsと同方針で競合は考慮しない）。
-// 【Phase 16】接続先を指定しない接続（自動接続。接続先を選べないプラン等）でも、国・接続先IDを持たない空の内容
+// 接続先を指定しない接続（自動接続。接続先を選べないプラン等）でも、国・接続先IDを持たない空の内容
 // （`{}`）で保存する。「接続中であったこと自体」が、起動時の接続復元（restore-connection.ts）が
 // 再接続すべきかを判定する唯一の手がかりになるため。
 
@@ -27,7 +27,7 @@ function storedExit(providerId: string, deviceId?: string): ExitPlan | undefined
 export interface StoredConnection {
   // 接続時に要求した国コード。自動接続（接続先を指定しない）で保存した場合はundefined。
   country?: string;
-  // 接続先ID（locations/location-id.ts）。Phase 8より前に保存されたファイル・自動接続には無い。
+  // 接続先ID（locations/location-id.ts）。接続先IDの導入前に保存されたファイル・自動接続には無い。
   locationId?: string;
   // 接続成功時にCLIが報告した接続先の都市名。読み取れなかった場合はundefined。
   location?: string;
@@ -37,7 +37,7 @@ export interface StoredConnection {
  * 目的: 保存済みの接続情報を読み出す。
  * 入力: providerId(対象のベンダーID)。
  * 出力: 保存内容。未保存・破損（JSON不正・形状不正）の場合はundefined（国を表示しないだけで動作は継続する）。
- * 用途: `reconcileLocation`（このファイル内）に加え、起動時の接続復元（restore-connection.ts、Phase 16）が
+ * 用途: `reconcileLocation`（このファイル内）に加え、起動時の接続復元（restore-connection.ts）が
  *      「直前のプロセス終了時点で接続中だった接続先」を読み出すために使う。
  */
 export function getStoredConnection(providerId: string): StoredConnection | undefined {

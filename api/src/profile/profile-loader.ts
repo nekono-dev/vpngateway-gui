@@ -1,6 +1,6 @@
 // 責務: 管理者向け設定「VPNクライアント操作プロファイル」JSONファイル1つの読み込み・検証。
 // 複数ベンダーのプロファイルの管理（有効なものの読み込み・選択中のベンダー）は providers/provider-registry.ts が担う
-// （Phase 11。ここはファイル1つの解釈だけを行う）。
+// （ここはファイル1つの解釈だけを行う）。
 
 import { readFileSync } from "node:fs";
 import { Value } from "@sinclair/typebox/value";

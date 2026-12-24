@@ -1,4 +1,4 @@
-// 責務: 最後に接続に成功した接続先ID（location-id.ts）の永続化。次回の既定選択に使う（Phase 8で廃止した
+// 責務: 最後に接続に成功した接続先ID（location-id.ts）の永続化。次回の既定選択に使う（廃止した
 // `defaultCountry`設定の代替）。
 // 接続状態（connection-state-store.ts）と異なり、切断しても消さない（「最後に接続した先」であるため）。
 // 単一JSONファイルへの上書き保存。ファイルが無い・壊れている場合は未保存として扱い例外にしない。
@@ -9,7 +9,7 @@ import { matchesPattern } from "../lib/regex-match.js";
 import { providerStatePath } from "../providers/provider-state-paths.js";
 import { LOCATION_ID_PATTERN } from "./location-id.js";
 
-/** ベンダー別の保存先（Phase 11: `$STATE_DIR/providers/<ベンダーID>/last-location.json`）。 */
+/** ベンダー別の保存先（`$STATE_DIR/providers/<ベンダーID>/last-location.json`）。 */
 function lastLocationFile(providerId: string): string {
   return providerStatePath(providerId, "last-location.json");
 }

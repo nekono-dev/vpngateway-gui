@@ -2,12 +2,12 @@
 // （`loginMethod`で切替: URL提示型のボタン／ユーザー名・パスワード入力型のフォーム）、ログアウトの組み立てのみを行う。
 // ログイン完了後の状態反映は、ダッシュボードの状態ポーリング（useDashboardPolling）を即時再取得させて行う
 // （従来の`VpnLoginButton`を置換）。
-// 【Phase 21】ログイン導線はVPNベンダーを選ぶカードにまとめる（接続操作カードとは分離する）ため、
+// ログイン導線はVPNベンダーを選ぶカードにまとめる（接続操作カードとは分離する）ため、
 // 接続・切断ボタンはApp側で別カード（接続状態のカード）へ組み立て、ここでは扱わない
-// 【Phase 23】ベンダー選択のプルダウンの隣に置けるよう、ログイン/ログアウトの単発ボタン（`session-action`）と
+// ベンダー選択のプルダウンの隣に置けるよう、ログイン/ログアウトの単発ボタン（`session-action`）と
 // それ以外の状態表示・フォーム（`session-extra`）を別要素として返す。親（App）がCSS Gridで
 // `session-action`をプルダウンと同じ行に、`session-extra`をその下の行に配置する
-// 【Phase 24】資格情報入力型（`loginMethod: "credentials"`）も、フォームをいきなり表示するのではなく、
+// 資格情報入力型（`loginMethod: "credentials"`）も、フォームをいきなり表示するのではなく、
 // URL提示型と同様に「ログイン」ボタンをプルダウンの隣に置き、押したときだけ下の行へフォームを開く
 // フォームを開いたあとはこのボタンを
 // 隠す（フォーム自身の送信ボタンと表示名が重複するため）。
@@ -32,7 +32,7 @@ export function SessionCard({ session, capabilities, onChanged }: Props) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   // URL提示型のログインで返されたURL・メッセージ。
   const [result, setResult] = useState<{ loginUrl?: string; message: string }>();
-  // 資格情報入力型ログインで、「ログイン」ボタンを押してフォームを開いたか（Phase 24）。
+  // 資格情報入力型ログインで、「ログイン」ボタンを押してフォームを開いたか。
   const [showCredentialsForm, setShowCredentialsForm] = useState(false);
   const { notifyError, notifySuccess } = useToast();
   const loginMethod = session?.loginMethod ?? "deviceUrl";
@@ -88,7 +88,7 @@ export function SessionCard({ session, capabilities, onChanged }: Props) {
     }
   }
 
-  // プラン名の直後に補足情報（例: 今月分の残りデータ通信量）があれば括弧書きで併記する（Phase 13）。
+  // プラン名の直後に補足情報（例: 今月分の残りデータ通信量）があれば括弧書きで併記する。
   // CLIの文言をそのまま出し、意味の解釈・翻訳はしない。
   const planText = session?.plan ? `${session.plan.label}${session.plan.usageNote ? `・${session.plan.usageNote}` : ""}` : undefined;
 
@@ -125,7 +125,7 @@ export function SessionCard({ session, capabilities, onChanged }: Props) {
         ) : null}
       </div>
       <div className="session-extra">
-        {/* ログイン状態は接続状態の表示と同様に色で分かるようにする（Phase 22）。未ログインはログインフォーム・
+        {/* ログイン状態は接続状態の表示と同様に色で分かるようにする。未ログインはログインフォーム・
             ログインボタン自体が示すため、「未ログイン」の文言は表示しない。 */}
         {loggedIn === true ? (
           <p className="session-status">

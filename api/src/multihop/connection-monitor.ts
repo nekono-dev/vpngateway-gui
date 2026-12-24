@@ -35,7 +35,7 @@ export function planPositions(route: RouteRecord): number[] {
 
 /**
  * 今の意図から、proxy へ送る内容を決める。
- * 接続中は全段を段数つきで open。遮断の意図は、多段（入口のある計画）なら段なしの blocked、段数 1（出口だけ）なら段なしの off（通信の扱いは全体の Kill Switch の設定で決まる。要件 4.7・9.4、設計の表どおり）。切断は段なしの off。
+ * 接続中は全段を段数つきで open。遮断の意図は、多段（入口のある計画）なら段なしの blocked、段数 1（出口だけ）なら段なしの off（通信の扱いは全体の Kill Switch の設定で決まる）。切断は段なしの off。
  */
 export function routeContent(route: RouteRecord): RouteChainRequest {
   if (route.intent === "connected" && route.plan !== undefined) {

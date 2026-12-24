@@ -442,7 +442,7 @@ process_request() {
 # 一覧の読み取りから置き換えまでを 1 回の iptables-restore（--noflush）で行うため、途中で規則 1 が無い状態は外から見えない。
 # 古い自前の規則（LAN 名が変わったものを含む）は、置き換えで消える。引数: LAN_IFACE（検査済み）。失敗したら reason を入れて 1 を返す。
 # 規則の中身は common.sh の hp_slot_fixed_rule_lines（状態表示・削除と共有）。
-# 受け入れ済みの限界: 読み取り（-S）と復元の間に第三者が DOCKER-USER を更新すると、その更新は失われる（同時編集の排他は範囲外）。
+# 既知の限界: 読み取り（-S）と復元の間に第三者が DOCKER-USER を更新すると、その更新は失われる（同時編集の排他は範囲外）。
 install_fixed_rules() {
   fixed_lan=$1
   if ! listing=$(iptables -w -S DOCKER-USER 2>/dev/null); then reason='DOCKER-USER chain is not available'; return 1; fi

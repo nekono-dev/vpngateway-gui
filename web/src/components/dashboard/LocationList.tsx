@@ -29,7 +29,7 @@ interface Props {
   unavailableReason?: string;
   // 一覧が使えないプランで接続できる国の参考一覧（理由文の下に表示する。空・未指定なら何も出さない）。
   availableLocations?: AvailableLocation[];
-  // 参考一覧の中で現在接続中の国（Phase 16）。特定できないときはundefined。
+  // 参考一覧の中で現在接続中の国。特定できないときはundefined。
   currentAvailableLocation?: CurrentAvailableLocation;
   // 参考一覧にping列を出すか（CLIがping計測に対応しているか）。
   availableLocationsShowPing?: boolean;

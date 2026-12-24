@@ -1,5 +1,5 @@
 // 責務: 接続/切断の実行そのもの（接続先の解決・CLI実行・成否判定・永続化）を行う。
-// `PUT /v1/connection`ルートと、起動時の接続復元（restore-connection.ts、Phase 16）の両方から呼ばれるため、
+// `PUT /v1/connection`ルートと、起動時の接続復元（restore-connection.ts）の両方から呼ばれるため、
 // 元々ルートハンドラに書かれていたこの処理を切り出した。
 
 import { isCommandSuccess } from "../profile/command-success.js";
@@ -164,7 +164,7 @@ export async function applyConnectionChange(provider: Provider, body: Connection
   const persist = options?.persist !== false;
   if (status.status === "connected") {
     // 接続先を指定した接続に加え、自動接続（target無し。接続先を選べないプラン等）でも空の内容で保存する
-    // （Phase 16: 「接続中であったこと自体」が起動時の接続復元の手がかりになるため）。
+    // （「接続中であったこと自体」が起動時の接続復元の手がかりになるため）。
     if (persist) saveConnectedLocation(provider.id, target ? { locationId: target.id, country: target.country } : {}, status.location, deviceId);
     if (target) {
       if (persist) saveLastLocationId(provider.id, target.id);

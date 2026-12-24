@@ -1,8 +1,7 @@
 // 責務: ［接続先を変更］ボタンの表示と二重送信防止（送信中は無効化）、および操作の実行可否（capability）
 // による無効化・理由表示のみを行う（「操作の制限表示」、
 //何を接続先とするか、自動接続として使うかの決定は親が行う。
-// ［接続］［切断］ボタンはSessionCard側（ログイン/ログアウト導線の隣）に置くため、ここでは扱わない
-// （Phase 16「接続・切断ボタンの配置」）。
+// ［接続］［切断］ボタンはSessionCard側（ログイン/ログアウト導線の隣）に置くため、ここでは扱わない。
 import type { CapabilitiesState, ConnectionState } from "../../hooks/useDashboardPolling";
 import { reasonOf } from "../../capabilities/capability-state";
 import { RestrictionNote } from "./RestrictionNote";
@@ -17,7 +16,7 @@ interface Props {
   canChange: boolean;
   // 操作の実行可否。未取得ならundefined（制限しない）。
   capabilities: CapabilitiesState | undefined;
-  // ベンダーの切替中など、全ての操作を止める（Phase 11）。
+  // ベンダーの切替中など、全ての操作を止める。
   disabled?: boolean;
   onChange: () => void;
 }

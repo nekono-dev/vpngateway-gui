@@ -1,5 +1,5 @@
 // 責務: ユーザ向け設定（Web UIから変更可能な運用設定）の永続化。
-// Phase 1では単一JSONファイルへのread-modify-writeで十分（低頻度更新・単一ユーザーLAN内運用のため）。
+// 単一JSONファイルへのread-modify-writeで十分（低頻度更新・単一ユーザーLAN内運用のため）。
 // 同時書き込み競合の考慮は行わない（見直し候補）。
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
@@ -165,7 +165,7 @@ export function toGatewaySettings(settings: UserSettings): Omit<UserSettings, "v
 /**
  * 目的: 永続化済みのユーザ向け設定を取得する。未作成の場合はデフォルト値を返す。
  * 入力: なし。
- * 出力: UserSettings。保存ファイルに現行スキーマに無い項目（Phase 8で廃止した`defaultCountry`等）が
+ * 出力: UserSettings。保存ファイルに現行スキーマに無い項目（廃止した`defaultCountry`等）が
  *       残っていても無視し、保存ファイルに無い項目はデフォルト値で補う。
  */
 export function getSettings(): UserSettings {

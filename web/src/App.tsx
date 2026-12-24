@@ -37,7 +37,7 @@ import { findCurrentAvailableLocation } from "./locations/current-available-loca
 import { isAvailable, reasonOf, supportsLocationPing, usesAutoConnect } from "./capabilities/capability-state";
 
 interface Props {
-  // ログアウト操作（Phase 25）。認証状態はApp自身が持たず（責務外）、呼び出し元（Root.tsx）から
+  // ログアウト操作。認証状態はApp自身が持たず（責務外）、呼び出し元（Root.tsx）から
   // ハンドラを受け取るだけにする。未指定（既存のApp単体テスト等）ではログアウトボタンを出さない。
   onLogout?: () => void;
 }
@@ -106,7 +106,7 @@ export function App({ onLogout }: Props) {
   const error = pollingError ?? data?.connectionError;
 
   // 接続操作カードは、接続先リストまたは参考一覧に実際に表示する項目があるときだけ画面の残り高さいっぱいに
-  // 広げる。取得中・0件・制限理由のみ（参考一覧も空）のときは、内容に必要な高さのみを占める（Phase 22）。
+  // 広げる。取得中・0件・制限理由のみ（参考一覧も空）のときは、内容に必要な高さのみを占める。
   const hasVisibleList = locations.locations.length > 0 || availableLocations.length > 0;
 
   // 現在の接続先（接続中のみ）。都市名の突き合わせには、開いている国の都市の一覧を使う。

@@ -27,7 +27,7 @@ export interface ChainPlan {
 }
 
 // hopIndex は spec.hops の並び（0 が入口）。出口の失敗は hops の数（出口の位置の 1 つ前の並び）で返す。
-// adjacent-same-location は、隣り合う段（出口を含む）が同じ接続先の組のうち内側の段の位置。内側の段の接続が実機で失敗するため（5.4）、接続の前に拒否する。
+// adjacent-same-location は、隣り合う段（出口を含む）が同じ接続先の組のうち内側の段の位置。内側の段の接続が実機で失敗するため、接続の前に拒否する。
 export type ChainError =
   | { kind: "no-candidate"; hopIndex: number }
   | { kind: "plan-unavailable"; hopIndex: number; reason: "plan" | "rule-missing" | "device" }

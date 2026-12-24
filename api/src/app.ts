@@ -96,17 +96,17 @@ export function buildApp(options: { webHttpsEnabled?: boolean; logger?: FastifyS
       reply.code(400).send({ error: "invalid_input", message: (error as Error).message });
       return;
     }
-    // 【Phase 25】未認証（セッションCookie欠如・不正・期限切れ、またはPUT /v1/operatorの現在パスワード不一致）。
+    // 未認証（セッションCookie欠如・不正・期限切れ、またはPUT /v1/operatorの現在パスワード不一致）。
     if (error instanceof UnauthenticatedError) {
       reply.code(401).send({ error: "unauthenticated", message: error.message });
       return;
     }
-    // 【Phase 25】アカウントが既に作成済みの状態でPOST /v1/operatorが呼ばれた。
+    // アカウントが既に作成済みの状態でPOST /v1/operatorが呼ばれた。
     if (error instanceof OperatorAlreadyConfiguredError) {
       reply.code(409).send({ error: "already_configured", message: error.message });
       return;
     }
-    // 【Phase 25】ログイン試行・パスワード変更のレート制限超過。
+    // ログイン試行・パスワード変更のレート制限超過。
     if (error instanceof RateLimitedError) {
       reply.code(429).send({ error: "too_many_requests", message: error.message });
       return;
@@ -136,7 +136,7 @@ export function buildApp(options: { webHttpsEnabled?: boolean; logger?: FastifyS
       reply.code(501).send({ error: "operation_unsupported", message: error.message });
       return;
     }
-    // 【Phase 27】設定の動作検証の実行中に、別の検証の開始が要求された。
+    // 設定の動作検証の実行中に、別の検証の開始が要求された。
     if (error instanceof VerificationRunningError) {
       reply.code(409).send({ error: "verification_running", message: error.message });
       return;
@@ -164,7 +164,7 @@ export function buildApp(options: { webHttpsEnabled?: boolean; logger?: FastifyS
 
   app.get("/openapi.json", async () => app.swagger());
 
-  // 【Phase 25】全`/v1/*`ルートへのセッションCookie認可（GET/POST /v1/operator・POST /v1/operator/sessionを除く）。
+  // 全`/v1/*`ルートへのセッションCookie認可（GET/POST /v1/operator・POST /v1/operator/sessionを除く）。
   app.addHook("preHandler", requireOperatorSession);
 
   app.register(registerConnectionLocationsRoute);

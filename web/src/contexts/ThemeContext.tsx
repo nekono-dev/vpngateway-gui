@@ -50,7 +50,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   // 連続の切り替えを防ぐため、送信中の判定は state ではなく ref で行う（同じ描画の中の二度押しにも効かせる）。
   const savingRef = useRef(false);
 
-  // 起動時の取得。適用を先に済ませてから状態を変えるため、子要素は正しいテーマで最初に描画される（4.3）。
+  // 起動時の取得。適用を先に済ませてから状態を変えるため、子要素は正しいテーマで最初に描画される。
   useEffect(() => {
     let cancelled = false;
     const finish = (theme: ThemePreference) => {

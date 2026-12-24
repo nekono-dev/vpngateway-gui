@@ -1,4 +1,4 @@
-// 責務: 設定の動作検証（`/v1/verifications`、Phase 27）のTypeBoxスキーマ定義。OpenAPI公開とWeb UIの生成クライアントの唯一の情報源。
+// 責務: 設定の動作検証（`/v1/verifications`）のTypeBoxスキーマ定義。OpenAPI公開とWeb UIの生成クライアントの唯一の情報源。
 // 形状は
 
 import { Type, type Static } from "@sinclair/typebox";

@@ -1,6 +1,6 @@
 // 責務: プロキシから返されたコマンド実行結果(stdout)を、プロファイルの`outputFormat`に応じて
 // 接続状態の構造化データへ変換する。ベンダー非依存のレスポンス整形層で、テキスト出力の書式は
-// プロファイルの`output`の正規表現から受け取る（コードに既定の書式を持たない。Phase 12）。
+// プロファイルの`output`の正規表現から受け取る（コードに既定の書式を持たない）。
 
 import type { ConnectionStatus } from "../schemas/connection.js";
 import { stripAnsi } from "../lib/strip-ansi.js";

@@ -1,7 +1,6 @@
 // 責務: コマンド失敗時にユーザへ返す診断テキストを、stderr/stdoutから選ぶ汎用ヘルパー。
 // VPNベンダーCLIの中にはエラーメッセージをstderrではなくstdoutへ出力するものがあるため
-// （例: `disconnect`が接続していない時の"Failed to disconnect. Process is not running"、exit code 14。
-//  Phase 5のE2Eで判明）、stderrのみを返すと診断が空になる。プロジェクト固有の型に依存しない。
+// （例: `disconnect`が接続していない時の"Failed to disconnect. Process is not running"、exit code 14）、stderrのみを返すと診断が空になる。プロジェクト固有の型に依存しない。
 
 import { stripAnsi } from "./strip-ansi.js";
 

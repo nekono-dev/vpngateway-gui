@@ -6,7 +6,7 @@ import { CommandExecutionError, OperationRestrictedError } from "../errors.js";
 import { matchesPattern } from "../lib/regex-match.js";
 import type { OperationKey } from "./operations.js";
 
-// ベンダーごとに別々に学習する（Phase 11。あるベンダーのプラン制限が別のベンダーの操作を塞がないように）。
+// ベンダーごとに別々に学習する（あるベンダーのプラン制限が別のベンダーの操作を塞がないように）。
 const learnedByProvider = new Map<string, Map<OperationKey, string>>();
 const EMPTY: ReadonlyMap<OperationKey, string> = new Map();
 

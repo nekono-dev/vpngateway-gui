@@ -67,8 +67,8 @@ export function readSessionIdFromCookieHeader(cookieHeader: string | undefined):
 /**
  * 目的: ログイン成功時に返す`Set-Cookie`ヘッダ値を組み立てる。
  * 入力: sessionId, secure(HTTPS接続時のみtrue。`Secure`属性はHTTPS接続でのみ付与する。
- *       Phase25の段階1・2はTLS化前のためHTTP環境での検証を要するが、`Secure`を常時付けると
- *       ブラウザがCookieを送り返さず検証不能になるため、接続方式に応じて出し分ける）。
+ *       HTTPで開く環境（TLSを使わない構成）でも動かす必要があるが、`Secure`を常時付けると
+ *       ブラウザがCookieを送り返さずログインできないため、接続方式に応じて出し分ける）。
  * 出力: Set-Cookieヘッダ値。
  */
 export function buildSessionCookie(sessionId: string, secure: boolean): string {
