@@ -49,8 +49,8 @@ const WAN_IFACE = process.env.WAN_IFACE || LAN_IFACE;
 // 明示的プロキシの許可CIDR欄の初期値として使う。
 const lanCidr = await getLanSubnetCidr(LAN_IFACE);
 
-// 明示的プロキシ（3proxy）のLAN向け待ち受けポート。HTTPの既定を8080にしないのは、Web UI（webコンテナが
-// ホストの8080を公開）と衝突するため。いずれもhostネットワークのためホストのLAN側へ直接bindする。
+// 明示的プロキシ（3proxy）のLAN向け待ち受けポート。Web UI（webコンテナがホストへ公開するポート。既定は80）と
+// 重ならない番号にする。いずれもhostネットワークのためホストのLAN側へ直接bindする。
 const EXPLICIT_SOCKS_PORT = Number(process.env.EXPLICIT_SOCKS_PORT ?? 1080);
 const EXPLICIT_HTTP_PORT = Number(process.env.EXPLICIT_HTTP_PORT ?? 3128);
 

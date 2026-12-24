@@ -268,7 +268,7 @@ export function buildGatewayRuleset(input: GatewayRulesetInput): string {
     return lines.map((line) => `${line}\n`).join("");
   }
 
-  // (1) Dockerの公開ポート（web UIの8080等）宛の転送はDNAT済みのconntrackエントリを持つ。LAN側からこの経路で
+  // (1) Dockerの公開ポート（web UIの80等）宛の転送はDNAT済みのconntrackエントリを持つ。LAN側からこの経路で
   // 到達するWeb UIまでもが遮断されると、透過ゲートウェイ有効化後にWeb UIから設定を戻せなくなるため、
   // `ct status dnat`（DNAT済みの接続とその応答）は常に許可する。LAN機器がゲートウェイとして転送させる
   // 通信はDNATされないため、Kill Switchの遮断範囲には影響しない（実機検証で発覚）。
