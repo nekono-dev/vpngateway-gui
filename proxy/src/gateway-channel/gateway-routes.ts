@@ -24,6 +24,8 @@ export interface GatewayRequestHandlerDependencies {
   logAuditEvent?: (event: Record<string, unknown>) => void;
   // 経路の内容に実物を合わせる（PUT /net/chain）。省略時はこのルートを持たない（残りのルートへ回す）。
   chainGateway?: Pick<ChainGateway, "apply" | "currentRoute">;
+  // 出口の網のアドレスからの通信が実回線へ出ないようにする規則を置く。置けなければ false（DNS 中継は遮断のままにする）。
+  ensureExitSourceGuard?: () => Promise<boolean>;
 }
 
 type FallbackHandler = (req: IncomingMessage, res: ServerResponse) => void;
@@ -115,10 +117,13 @@ export function createGatewayRequestHandler(
       sendJson(res, 400, { error: "invalid_json" });
       return;
     }
+    const guarded = (await dependencies.ensureExitSourceGuard?.()) ?? true;
+    if (!guarded) audit({ event: "exit_source_guard_failed" });
     // 適用の前に DNS 中継を遮断にする（適用中に、直前の経路や実回線へ問い合わせが出ないように）。
     dependencies.dnsRelayController.setRoute({ traffic: "blocked" });
     const result: ChainApplyResult = await chainGateway.apply(parsed);
-    dependencies.dnsRelayController.setRoute(dnsRouteAfterChain(result, chainGateway));
+    const route = dnsRouteAfterChain(result, chainGateway);
+    dependencies.dnsRelayController.setRoute(route.traffic === "open" && !guarded ? { traffic: "blocked" } : route);
     sendJson(res, result.status, result.body);
   }
 
