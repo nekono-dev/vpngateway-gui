@@ -32,7 +32,7 @@ run_static() {
       const config = JSON.parse(input);
       const services = config.services ?? {};
       for (const name of ["web", "api", "proxy"]) if (!services[name]) throw new Error(`missing service ${name}`);
-      if ((services.web.ports ?? []).length !== 1 || (services.web.ports[0].published ?? "8080") !== (process.env.WEB_PORT ?? "8080")) throw new Error("web published port mismatch");
+      if ((services.web.ports ?? []).length !== 1 || (services.web.ports[0].published ?? "80") !== (process.env.WEB_PORT ?? "80")) throw new Error("web published port mismatch");
       if ((services.api.ports ?? []).length || (services.proxy.ports ?? []).length) throw new Error("API/Gateway TCP port published");
       if (services.proxy.network_mode !== "host" || services.api.user !== "10001:10001") throw new Error("service isolation contract mismatch");
       if (!config.networks?.["app-net"]) throw new Error("app-net missing");
@@ -89,7 +89,7 @@ run_static() {
         [ "$gateway_tls" = true ] && set -- "$@" -f compose/api-tls.yml
         label="Compose $vendor WebTLS=$web_tls GatewayTLS=$gateway_tls"
         if WEB_HTTPS_ENABLED="$web_tls" GATEWAY_TLS_ENABLED="$gateway_tls" WEB_TLS_CERT_HOST_PATH=/tmp/web.crt WEB_TLS_KEY_HOST_PATH=/tmp/web.key GATEWAY_TLS_CA_HOST_PATH=/tmp/ca.crt GATEWAY_TLS_CLIENT_CERT_HOST_PATH=/tmp/client.crt GATEWAY_TLS_CLIENT_KEY_HOST_PATH=/tmp/client.key GATEWAY_TLS_SERVER_CERT_HOST_PATH=/tmp/server.crt GATEWAY_TLS_SERVER_KEY_HOST_PATH=/tmp/server.key docker compose -p vpngwgui "$@" config --quiet \
-          && EXPECTED_PROJECT=vpngwgui EXPECTED_TLS="$gateway_tls" EXPECTED_WEB_TLS="$web_tls" EXPECTED_VENDORS="$expected" WEB_PORT=${WEB_PORT:-8080} WEB_HTTPS_ENABLED="$web_tls" GATEWAY_TLS_ENABLED="$gateway_tls" WEB_TLS_CERT_HOST_PATH=/tmp/web.crt WEB_TLS_KEY_HOST_PATH=/tmp/web.key GATEWAY_TLS_CA_HOST_PATH=/tmp/ca.crt GATEWAY_TLS_CLIENT_CERT_HOST_PATH=/tmp/client.crt GATEWAY_TLS_CLIENT_KEY_HOST_PATH=/tmp/client.key GATEWAY_TLS_SERVER_CERT_HOST_PATH=/tmp/server.crt GATEWAY_TLS_SERVER_KEY_HOST_PATH=/tmp/server.key node_contract vpngwgui "$@"; then
+          && EXPECTED_PROJECT=vpngwgui EXPECTED_TLS="$gateway_tls" EXPECTED_WEB_TLS="$web_tls" EXPECTED_VENDORS="$expected" WEB_PORT=${WEB_PORT:-80} WEB_HTTPS_ENABLED="$web_tls" GATEWAY_TLS_ENABLED="$gateway_tls" WEB_TLS_CERT_HOST_PATH=/tmp/web.crt WEB_TLS_KEY_HOST_PATH=/tmp/web.key GATEWAY_TLS_CA_HOST_PATH=/tmp/ca.crt GATEWAY_TLS_CLIENT_CERT_HOST_PATH=/tmp/client.crt GATEWAY_TLS_CLIENT_KEY_HOST_PATH=/tmp/client.key GATEWAY_TLS_SERVER_CERT_HOST_PATH=/tmp/server.crt GATEWAY_TLS_SERVER_KEY_HOST_PATH=/tmp/server.key node_contract vpngwgui "$@"; then
           printf 'PASS %s\n' "$label"
         else printf 'FAIL %s\n' "$label" >&2; failures=$((failures + 1)); fi
       done

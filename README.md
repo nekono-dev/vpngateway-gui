@@ -58,7 +58,7 @@ cp .env.example .env
 ```dotenv
 LAN_IFACE=br0
 VPN_PROVIDERS=
-WEB_PORT=8080
+WEB_PORT=80
 WEB_HTTPS_ENABLED=false
 GATEWAY_TLS_ENABLED=false
 ```
@@ -103,7 +103,7 @@ VPN の経路の各段は、段コンテナ（その段を動かす Docker コ�
 
 `config --quiet` が設定エラーを返した場合は `up` を実行せず、`.env` と選択した Compose fragment を修正してください。boot guard の適用または確認が失敗した環境はサポート対象外です。
 
-初回起動後は `http://<サーバーのアドレス>:8080` を開きます。最初にアクセスした利用者が管理者アカウントを作成します。`WEB_PORT` を変更した場合は、そのポートを使います。
+初回起動後は `http://<サーバーのアドレス>` を開きます（既定は 80 番ポート）。最初にアクセスした利用者が管理者アカウントを作成します。`WEB_PORT` を変更した場合は、`http://<サーバーのアドレス>:<ポート>` を開きます。Web HTTPS を有効にする場合は `WEB_PORT=443` を設定してください。
 
 ## TLS 設定
 
