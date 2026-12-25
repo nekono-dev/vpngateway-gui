@@ -25,7 +25,7 @@ describe("/v1/connection/chain", () => {
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
   it("接続・状態の取得・切断の要求が経路の処理へ渡り、その状態を返す", async () => {
-    const service: ChainRouteService = { connect: vi.fn(async () => status), disconnect: vi.fn(async () => status), status: vi.fn(async () => status), changeHop: vi.fn(), addHop: vi.fn(), arrangeHops: vi.fn() };
+    const service: ChainRouteService = { connect: vi.fn(async () => status), disconnect: vi.fn(async () => status), status: vi.fn(async () => status), changeHop: vi.fn(), addHop: vi.fn(), retry: vi.fn(), arrangeHops: vi.fn() };
     const raw = buildApp({ logger: false, chainService: service });
     const app = withAuthenticatedInject(raw);
 

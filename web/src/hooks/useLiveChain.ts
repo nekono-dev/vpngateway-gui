@@ -11,12 +11,15 @@ const IDLE_INTERVAL_MS = 2500;
 
 export type ChainProgress = NonNullable<ChainState["progress"]>;
 
+/** 途中の経路の状態（段ごとの状況と、通信の扱い）。 */
+export type LiveChain = ChainState & { progress: ChainProgress };
+
 /**
  * 目的: 経路の途中の状況を提供する。
  * 入力: operating(この画面から操作している間は真), onChange(経路の状態が変わったとき、または途中の処理が終わったときに呼ぶ)。
- * 出力: 途中の段ごとの状況（途中でなければ undefined）。ほかの画面からの操作や、段が切れたときの自動の処理も含む。
+ * 出力: 途中の経路の状態（途中でなければ undefined）。ほかの画面からの操作や、段が切れたときの自動の処理も含む。
  */
-export function useLiveChain(operating: boolean, onChange: () => void): ChainProgress | undefined {
+export function useLiveChain(operating: boolean, onChange: () => void): LiveChain | undefined {
   // 途中の間だけ間隔を縮める。最初の 1 回は、次の取得までに状況が分かればよい。
   const busy = useRef(false);
   const live = usePolling(async () => {
@@ -37,12 +40,12 @@ export function useLiveChain(operating: boolean, onChange: () => void): ChainPro
   const latest = useRef(onChange);
   latest.current = onChange;
   // 途中でないときの経路の内容。通信の最大サイズなど、画面に出さないものは比べない。
-  const settled = live.data === undefined || live.data.progress !== undefined ? undefined : JSON.stringify([live.data.state, live.data.traffic, live.data.hops, live.data.lastDrop]);
+  const settled = live.data === undefined || live.data.progress !== undefined ? undefined : JSON.stringify([live.data.state, live.data.traffic, live.data.hops, live.data.reached, live.data.lastDrop]);
   const seen = useRef<string>();
   useEffect(() => {
     if (settled === undefined) return;
     if (seen.current !== undefined && seen.current !== settled) latest.current();
     seen.current = settled;
   }, [settled]);
-  return progress;
+  return live.data && progress ? { ...live.data, progress } : undefined;
 }

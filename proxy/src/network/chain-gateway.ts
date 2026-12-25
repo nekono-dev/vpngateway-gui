@@ -55,9 +55,11 @@ export interface ChainStageRef {
 export interface ChainApplyRequest {
   // 段の一覧。入口から出口の順（配列の n 番目が段の位置 n）。
   stages: ChainStageRef[];
-  // 経路の段数 n（出口の網を決める）。stages が空でないときは stages.length と一致する。
+  // 経路の段数 n（出口の網を決める）。stages が空でないときは stages.length と一致する（openTo があるときは、入口側の一部だけでもよい）。
   length: number;
   traffic: ChainTraffic;
+  // 通信を出す段の位置（open のときだけ）。経路が全部つながる前に、つながっている段から LAN の通信を出すために使う。省略は出口（length）。
+  openTo?: number;
 }
 
 export interface ChainApplyResponse {
@@ -106,6 +108,11 @@ export function exitBridgeNameFor(length: number): string {
   return length === 1 ? "vgw-out" : `vgw-l${length - 1}`;
 }
 
+// LAN の通信を出す網（ホスト側の bridge）の名前。途中の段（位置 k）から出すときは、その段の内側の網 k。
+function openBridgeNameFor(req: ChainApplyRequest): string {
+  return exitBridgeNameFor(req.openTo === undefined || req.openTo === req.length ? req.length : req.openTo + 1);
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -129,16 +136,21 @@ function parseStageRef(value: unknown): ChainStageRef | undefined {
  * 出力: 形が正しければ ChainApplyRequest、違えば undefined。
  *      段数は 1〜MAX_STAGE_COUNT（4097）の安全な整数。配列の長さは要素に触れる前に検査する。stages が空でなければ
  *      stages.length と一致し、deviceId は重複しない。段なしの open は形としては正しい（適用で 409 にする）。
+ *      openTo は open のときだけ使え、一覧にある段の位置を指す。このとき stages は入口側の一部（length 以下）でもよい。
  * 例: parseChainApplyRequest({ stages: [], length: 1, traffic: "blocked" }) // => { stages: [], length: 1, traffic: "blocked" }
  */
 export function parseChainApplyRequest(value: unknown): ChainApplyRequest | undefined {
-  if (!hasExactKeys(value, ["stages", "length", "traffic"])) return undefined;
-  const { stages: rawStages, length, traffic } = value;
+  const partial = isRecord(value) && value.openTo !== undefined;
+  if (!hasExactKeys(value, ["stages", "length", "traffic", ...(partial ? ["openTo"] : [])])) return undefined;
+  const { stages: rawStages, length, traffic, openTo } = value;
   if (typeof traffic !== "string" || !(TRAFFIC_MODES as readonly string[]).includes(traffic)) return undefined;
   if (typeof length !== "number" || !Number.isSafeInteger(length) || length < 1 || length > MAX_STAGE_COUNT) return undefined;
   // 配列の長さは、要素の複製や走査より前に検査する（大きな配列で処理を重くしないため）。
   if (!Array.isArray(rawStages) || rawStages.length > MAX_STAGE_COUNT) return undefined;
-  if (rawStages.length > 0 && rawStages.length !== length) return undefined;
+  if (partial) {
+    if (traffic !== "open" || typeof openTo !== "number" || !Number.isSafeInteger(openTo) || openTo < 1) return undefined;
+    if (openTo > rawStages.length || rawStages.length > length) return undefined;
+  } else if (rawStages.length > 0 && rawStages.length !== length) return undefined;
   const stages: ChainStageRef[] = [];
   for (const raw of rawStages) {
     const ref = parseStageRef(raw);
@@ -146,7 +158,7 @@ export function parseChainApplyRequest(value: unknown): ChainApplyRequest | unde
     stages.push(ref);
   }
   if (new Set(stages.map((stage) => stage.deviceId)).size !== stages.length) return undefined;
-  return { stages, length, traffic: traffic as ChainTraffic };
+  return { stages, length, traffic: traffic as ChainTraffic, ...(partial ? { openTo: openTo as number } : {}) };
 }
 
 // 処理の途中の失敗（理由の語を持つ）。捕まえて遮断に移る。
@@ -637,29 +649,32 @@ export function createChainGateway(deps: ChainGatewayDependencies): ChainGateway
     throw step("nft_apply_failed");
   };
 
-  const planStages = (req: ChainApplyRequest, statuses: StageStatus[], bridgeAddress: string | undefined): PlannedStage[] =>
-    statuses.map((status, index) => {
+  const planStages = (req: ChainApplyRequest, statuses: StageStatus[], exitBridgeAddress: string | undefined): PlannedStage[] => {
+    const reach = req.openTo ?? req.length;
+    return statuses.map((status, index) => {
       const position = index + 1;
-      const isExit = position === statuses.length;
+      const isExit = position === req.length;
       // トンネルの転送: 非出口の段は open・off・blocked のすべてで、up のトンネルを段間の転送に渡す（張り直し中も、保った外側の段の先の段が VPN に届くように）。
-      // 出口は off と blocked ではトンネルを渡さない（LAN からの転送口とホスト側の転送を開けない）。open だけ全段に渡す。
-      const tunnelIface = req.traffic === "open" || !isExit ? status.tunnelIface : null;
-      if (req.traffic === "open" && tunnelIface === null) throw step("tunnel_missing");
+      // 出口は、通信を出口から出すとき（途中の段からではない open）だけ渡す（それ以外で LAN からの転送口とホスト側の転送を開けない）。
+      const opens = req.traffic === "open" && position <= reach;
+      const tunnelIface = opens || !isExit ? status.tunnelIface : null;
+      if (opens && tunnelIface === null) throw step("tunnel_missing");
       const previousVia = position >= 2 ? (statuses[index - 1]?.eth1Address ?? null) : null;
       let rules: StageRules;
       try {
         rules = buildStageRules({
           position,
-          stageCount: statuses.length,
+          stageCount: req.length,
           tunnelIface,
           previousStageAddress: previousVia,
-          hostSideAddress: isExit ? (bridgeAddress ?? null) : null,
+          hostSideAddress: isExit ? (exitBridgeAddress ?? null) : null,
         });
       } catch {
         throw step("stage_state_invalid");
       }
       return { ref: req.stages[index]!, status, rules, previousVia };
     });
+  };
 
   // 段の規則が、実物と記録の両方で合っているか。読めない項目（規則の中身）は、適用の記録との比較で確かめる。
   const stageSynced = (planned: PlannedStage): boolean => {
@@ -736,7 +751,7 @@ export function createChainGateway(deps: ChainGatewayDependencies): ChainGateway
       deps.guard.invalidatePendingWrites();
       const end = Date.now() + cleanupGraceMs;
       const remaining = (): number => Math.max(0, end - Date.now());
-      const bridge = exitBridgeNameFor(req.length);
+      const bridge = openBridgeNameFor(req);
       const [saved, guardOutcome, nft] = await Promise.all([
         trySaveMarker(remaining()),
         settleWithin(() => deps.guard.holdBlocked(), remaining()),
@@ -756,7 +771,8 @@ export function createChainGateway(deps: ChainGatewayDependencies): ChainGateway
   };
 
   const run = async (req: ChainApplyRequest, ctx: RequestCtx, budget: TimeBudget): Promise<ChainApplyResult> => {
-    const bridge = exitBridgeNameFor(req.length);
+    const exitBridge = exitBridgeNameFor(req.length);
+    const bridge = openBridgeNameFor(req);
     // 実物の読み取り（変更はしない）。段の状態が読めなければ、規則には触らずに失敗にする。
     const statuses: StageStatus[] = [];
     for (const ref of req.stages) {
@@ -770,17 +786,27 @@ export function createChainGateway(deps: ChainGatewayDependencies): ChainGateway
       if (bridgeAddress === undefined) throw step("bridge_address_missing");
     }
     ctx.hostSideAddress = bridgeAddress;
-    const planned = planStages(req, statuses, bridgeAddress);
+    // 出口の段の規則に使う、出口の網のホスト側アドレス（途中の段から出すときは、通信を出す網とは別）。
+    let exitBridgeAddress = bridgeAddress;
+    if (exitBridge !== bridge && statuses.length === req.length) {
+      exitBridgeAddress = await readBridgeAddress(ctx, exitBridge, budget);
+      if (exitBridgeAddress === undefined) throw step("bridge_address_missing");
+    }
+    const planned = planStages(req, statuses, exitBridgeAddress);
 
     if (req.traffic === "open") {
       if (planned.length === 0) throw step("stage_missing");
-      const exit = planned[planned.length - 1]!;
-      if (exit.status.eth0Address === null) throw step("stage_state_invalid");
+      // 通信を出す段。出口は外側の網（eth0）、途中の段は内側の網（eth1）で LAN の通信を受ける。
+      // 網の名前では見分けない（出口の 1 つ手前の段の内側の網は、出口の外側の網と同じ）。
+      const outletPosition = req.openTo ?? req.length;
+      const outlet = planned[outletPosition - 1]!;
+      const outletAddress = outletPosition === req.length ? outlet.status.eth0Address : outlet.status.eth1Address;
+      if (outletAddress === null) throw step("stage_state_invalid");
       const want: HostWant = {
         lanIface: deps.lanIface,
         lanSubnet: deps.lanSubnet,
         bridge,
-        exitAddress: exit.status.eth0Address,
+        exitAddress: outletAddress,
         hostSide: bridgeAddress!,
       };
       const { expected } = expectedFor(want);
@@ -795,9 +821,9 @@ export function createChainGateway(deps: ChainGatewayDependencies): ChainGateway
         requireNft(ctx, await setExit(ctx, "blocked", bridge, budget.ms()));
       }
       for (const stage of planned) await applyStage(stage, budget);
-      // 出口のトンネルの MTU は、段の規則の後・LAN の経路の前に、遮断の最中に測って設定する（測れなければ 1280。失敗は 409）。
+      // 通信を出す段のトンネルの MTU は、段の規則の後・LAN の経路の前に、遮断の最中に測って設定する（測れなければ 1280。失敗は 409）。
       if (changed) {
-        const applied = await applyExitPathMtu(deps.stageClient, exit.ref, budget, deps.warn);
+        const applied = await applyExitPathMtu(deps.stageClient, outlet.ref, budget, deps.warn);
         if (applied === undefined) throw step("mtu_apply_failed");
         lastMtu = applied.mtu;
       }
@@ -858,7 +884,7 @@ export function createChainGateway(deps: ChainGatewayDependencies): ChainGateway
     const ctx: RequestCtx = { deadlineAt: Date.now() + requestTimeoutMs, ipUnconfirmed: false, nftUnsettled: false, opened: false, blockConfirmed: false };
     try {
       const result = await run(req, ctx, deadlineBudget(ctx.deadlineAt));
-      lastRoute = { length: req.length, traffic: req.traffic, bridgeIface: exitBridgeNameFor(req.length), hostSideAddress: ctx.hostSideAddress };
+      lastRoute = { length: req.length, traffic: req.traffic, bridgeIface: openBridgeNameFor(req), hostSideAddress: ctx.hostSideAddress };
       return result;
     } catch (error) {
       const expired = ctx.deadlineAt <= Date.now();

@@ -46,7 +46,7 @@ export function ServerList({ servers, isLoading, error, disabled, onSelect, onTo
                 <span className="location-name">
                   <span className="location-title">
                     <strong>{server.name}</strong>
-                    {server.connected ? <span className="badge badge-ok">接続中</span> : null}
+                    {server.connected ? <span className="badge badge-ok">接続済み</span> : null}
                   </span>
                 </span>
                 <span>{server.tier === "free" ? "無料" : "有料"}</span>

@@ -118,8 +118,8 @@ describe("App", () => {
     expect(api.putV1Connection).toHaveBeenCalledWith({ connect: true, locationId: "us-las-vegas" });
     expect(await screen.findByText("US / LAS VEGAS")).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("接続しました");
-    // 接続後は都市の行に「接続中」が付く
-    expect(screen.getByRole("radio", { name: /Las Vegas/ }).closest("li")).toHaveTextContent("接続中");
+    // 接続後は都市の行に「接続済み」が付く
+    expect(screen.getByRole("radio", { name: /Las Vegas/ }).closest("li")).toHaveTextContent("接続済み");
 
     api.putV1Connection.mockResolvedValueOnce({ status: 200, data: { status: "disconnected" } });
     api.getV1Connection.mockResolvedValue(disconnected);

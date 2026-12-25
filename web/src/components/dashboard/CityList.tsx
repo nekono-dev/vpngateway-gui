@@ -21,7 +21,7 @@ interface Props {
   // 「サーバを選択」のタブで都市を選んだとき（サーバの一覧へ進む）。
   onSelectCity: (cityId: string) => void;
   selectedId?: string;
-  // 現在接続中の接続先ID（その行に「接続中」を出す）。
+  // 現在接続中の接続先ID（その行に「接続済み」を出す）。
   currentId?: string;
   onToggleFavorite: (cityId: string, favorite: boolean) => void;
   onRefresh: () => void;
@@ -75,7 +75,7 @@ export function CityList({ cities, isLoading, isRefreshing, error, tab, hasServe
                 <label className="location-row">
                   <input type="radio" name="city" className="visually-hidden" checked={selectedId === city.id} disabled={disabled} onChange={() => tab === "fastest" ? onSelect(city.id) : onSelectCity(city.id)} />
                   <span className="location-iso">{city.country.toUpperCase()}</span>
-                  <span className="location-name"><span className="location-title"><strong>{city.city}</strong>{city.id === currentId ? <span className="badge badge-ok">接続中</span> : null}{city.lastConnected ? <span className="badge badge-muted">前回</span> : null}</span></span>
+                  <span className="location-name"><span className="location-title"><strong>{city.city}</strong>{city.id === currentId ? <span className="badge badge-ok">接続済み</span> : null}{city.lastConnected ? <span className="badge badge-muted">前回</span> : null}</span></span>
                   {city.pingMs === undefined ? null : <span className="location-ping">{city.pingMs} ms</span>}
                   {city.distanceKm === undefined ? null : <span className="location-distance">約 {formatDistance(city.distanceKm)}</span>}
                 </label>

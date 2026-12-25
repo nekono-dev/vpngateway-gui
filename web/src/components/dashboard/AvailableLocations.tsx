@@ -1,7 +1,7 @@
 // 責務: 契約プランで接続できる国の参考一覧を、選択・お気に入り操作のできない一覧として表示するだけの部品。
 // 接続先を選べないプランで、自動接続の行き先の候補を示す。
 // 接続先リスト（LocationList/LocationRow）と見た目を揃えた行形式で表示し、現在接続中の国が
-// 分かるときは「接続中」バッジを付ける。
+// 分かるときは「接続済み」バッジを付ける。
 // 選択・お気に入りはできないため、ラジオ入力や★ボタンではなく非活性の表示のみを置く（あくまでUI表示の共通化に留める）。
 
 import type { AvailableLocation } from "../../hooks/useAvailableLocations";
@@ -38,7 +38,7 @@ export function AvailableLocations({ locations, current, showPing }: Props) {
                   <span className="location-name">
                     <span className="location-title">
                       <strong>{title}</strong>
-                      {isCurrent ? <span className="badge badge-ok">接続中</span> : null}
+                      {isCurrent ? <span className="badge badge-ok">接続済み</span> : null}
                     </span>
                     {subtitle ? <span className="hint">{subtitle}</span> : null}
                   </span>

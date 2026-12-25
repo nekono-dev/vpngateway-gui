@@ -33,6 +33,8 @@ const RouteSchema = Type.Object(
     multiHop: Type.Optional(Type.Boolean()),
     // 要求した段数（出口を含む接続の本数）。指定があるときは必須。
     stageCount: Type.Optional(Type.Integer({ minimum: 1 })),
+    // 途中の段までで稼働しているときの、つながっている段の数（入口側から）。全段がつながっているときは付かない。
+    reached: Type.Optional(Type.Integer({ minimum: 1 })),
     spec: Type.Optional(ChainSpecSchema),
     plan: Type.Optional(Type.Object({ hops: Type.Array(HopPlanSchema), exit: HopPlanSchema }, { additionalProperties: false })),
     lastDrop: Type.Optional(
@@ -78,6 +80,7 @@ function inconsistency(route: RouteRecord): string | undefined {
   if (route.stageCount !== route.spec.hops.length + 1) return "段数が指定と合わない";
   // 入口を外して段数 1 になった多段の要求は、多段のまま（multiHop が真で段数 1）保存する。段数 2 以上の要求は multiHop が真でなければならない。
   if (route.multiHop !== (route.stageCount >= 2) && !(route.multiHop === true && route.stageCount === 1)) return "多段の要求と段数が合わない";
+  if (route.reached !== undefined && (route.intent !== "connected" || route.reached >= route.stageCount)) return "つながっている段の数が段数と合わない";
   if (route.plan === undefined) return undefined;
   if (route.plan.hops.length !== route.spec.hops.length) return "計画の段数が指定と合わない";
   const hopsMatch = route.plan.hops.every((hop, index) => hop.position === index + 1 && hop.hopId === route.spec?.hops[index].hopId);
@@ -133,11 +136,11 @@ export function singleExitRoute(intent: "connected" | "blocked", input: ExitRout
   return { version: 1, intent, multiHop: false, stageCount: 1, spec, plan: { hops: [], exit } };
 }
 
-/** 経路を保存する。一時ファイルへ書いてから置き換えるため、途中で止まっても前の内容が残る。 */
+/** 経路を保存する。一時ファイルへ書いてから置き換えるため、途中で止まっても前の内容が残る。接続中でなければ、つながっている段の数は残さない。 */
 export function saveRoute(route: RouteRecord): void {
   const file = routeFile();
   mkdirSync(dirname(file), { recursive: true });
   const temp = `${file}.tmp`;
-  writeFileSync(temp, JSON.stringify(route));
+  writeFileSync(temp, JSON.stringify(route.intent === "connected" ? route : { ...route, reached: undefined }));
   renameSync(temp, file);
 }

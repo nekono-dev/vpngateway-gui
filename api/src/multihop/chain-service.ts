@@ -52,6 +52,8 @@ export interface ExitOperations {
   establishRoute(input: { plan: ChainPlan; spec: ChainSpec }): Promise<ExitEstablishResult>;
   /** 接続中の経路を、位置 from から出口まで張り直す（入口 1 段の変更・追加・削除）。 */
   reroute(input: { plan: ChainPlan; spec: ChainSpec; from: number }): Promise<ExitEstablishResult>;
+  /** 途中の段までで稼働している経路の、残りの段をつなぐ。 */
+  retry(): Promise<ExitEstablishResult>;
   disconnect(provider?: Provider): Promise<ConnectionStatus>;
   /** 出口のログアウトの前に、多段の経路を遮断にして全段を待機に戻す（単段と別の提供元の経路には何もしない）。失敗は例外。 */
   blockForLogout(): Promise<void>;
@@ -122,14 +124,17 @@ function planError(failure: PlanFailure): ChainRequestError {
  */
 export function toChainStatus(route: RouteRecord, observation: ChainObservation, killSwitch: boolean): ChainStatus {
   const connected = route.intent === "connected";
-  const multiHopBlocked = route.intent === "blocked" && route.multiHop === true;
-  const intentTraffic = connected ? "open" : multiHopBlocked || killSwitch ? "blocked" : "direct";
+  const reached = connected ? route.reached : undefined;
+  const multiHopBlocked = (route.intent === "blocked" && route.multiHop === true) || (reached !== undefined && killSwitch);
+  const intentTraffic = multiHopBlocked ? "blocked" : connected ? "open" : killSwitch ? "blocked" : "direct";
   const traffic = observation.traffic ?? intentTraffic;
-  const hops = route.plan === undefined ? [] : [...route.plan.hops, route.plan.exit].map((hop) => toHopStatus(hop, observation.hops.get(hop.position) ?? (connected ? "connected" : "disconnected")));
+  const hops = route.plan === undefined ? [] : [...route.plan.hops, route.plan.exit].map((hop) => toHopStatus(hop, hop.position > (reached ?? Number.POSITIVE_INFINITY) ? "disconnected" : observation.hops.get(hop.position) ?? (connected ? "connected" : "disconnected")));
   return {
     state: connected ? "connected" : "disconnected",
     traffic,
     hops,
+    ...(reached === undefined ? {} : { reached }),
+    ...(observation.egress === undefined ? {} : { egress: observation.egress }),
     ...(route.lastDrop === undefined ? {} : { lastDrop: route.lastDrop }),
     ...(observation.mtu === undefined ? {} : { mtu: observation.mtu }),
     ...(observation.progress === undefined ? {} : { progress: observation.progress }),
@@ -189,6 +194,13 @@ export class ChainService {
     } finally {
       if (this.observation.progress === planning) this.observation.progress = undefined;
     }
+  }
+
+  /** 途中の段までで稼働している経路の、残りの段をつなぐ。つながっている段は切らない。 */
+  async retry(): Promise<ChainStatus> {
+    const result = await this.queue.run(() => this.exit.retry());
+    if (!result.ok) throw routeError(result);
+    return this.status();
   }
 
   /** 経路の切断を要求する。経路が切断の意図なら何もせず切断を返す。それ以外（接続中・遮断中）は出口の切断を行う。 */

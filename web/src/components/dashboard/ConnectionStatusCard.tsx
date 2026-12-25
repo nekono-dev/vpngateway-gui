@@ -1,4 +1,4 @@
-// 責務: 現在の接続状態（接続中/切断/取得中/エラー）の表示のみを行う。業務ロジックは持たない。
+// 責務: 現在の接続状態（接続済み/未接続/取得中/エラー）の表示のみを行う。業務ロジックは持たない。
 // 外枠（.card）は持たず、内容のみを返す。稼働状況・接続/切断ボタンと同じカードに
 // まとめるため、外枠はApp側で1つにまとめて持つ。枠色の判定は`connectionCardClassName`を使う。
 import { useEffect, useState, type ReactNode } from "react";
@@ -62,7 +62,7 @@ export function ConnectionStatusCard({ connection, isLoading, error, note, work 
   const place = connection.status === "connected" && connection.country ? [connection.country.toUpperCase(), connection.location].filter(Boolean).join(" / ") : undefined;
   return (
     <div className="connection-summary">
-      <strong className="connection-label">{connection.status === "connected" ? "接続中" : "未接続"}</strong>
+      <strong className="connection-label">{connection.status === "connected" ? "接続済み" : "未接続"}</strong>
       {place ? <span className="connection-place">{place}</span> : null}
       {note ? <div className="hint">{note}</div> : null}
     </div>

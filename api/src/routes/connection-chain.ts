@@ -10,6 +10,7 @@ export interface ChainRouteService {
   status(): Promise<ChainStatus>;
   changeHop(position: number, change: ChainChange): Promise<ChainStatus>;
   addHop(hop: HopSpec): Promise<ChainStatus>;
+  retry(): Promise<ChainStatus>;
   arrangeHops(from: readonly string[], to: readonly string[]): Promise<ChainStatus>;
 }
 
@@ -41,6 +42,13 @@ export const registerConnectionChainRoute: FastifyPluginAsyncTypebox<{ service: 
     "/v1/connection/chain",
     { schema: { response: { 200: ChainStatusSchema, 502: ChainErrorResponseSchema } } },
     async () => options.service.disconnect(),
+  );
+
+  // 途中の段までで稼働している経路の、残りの段をつなぐ。
+  fastify.post(
+    "/v1/connection/chain/retry",
+    { schema: { response: { 200: ChainStatusSchema, 409: ChainErrorResponseSchema, 422: ChainErrorResponseSchema, 502: ChainErrorResponseSchema } } },
+    async () => options.service.retry(),
   );
 
   // 接続中の経路の、出口のすぐ手前に段を 1 つ加える。加えた段と出口だけをつなぎ直す。

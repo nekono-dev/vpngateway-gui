@@ -70,7 +70,7 @@ export function RouteMap({ stops, selectedId, compact, connected, working, canAd
         <ol className={connected && !working ? "route-map route-map-connected" : "route-map"} aria-label="経路図">
           <li className="route-end">家の機器</li>
           {stops.map((stop) => (
-            <li key={stop.id} className={stop.status?.tone === "danger" ? "route-broken" : !working ? undefined : stop.status?.busy ? "route-active" : stop.status?.tone === "ok" ? "route-done" : undefined}>
+            <li key={stop.id} className={stop.status?.tone === "danger" ? "route-broken" : connected && !working ? undefined : stop.status?.busy ? "route-active" : stop.status?.tone === "ok" ? "route-done" : undefined}>
               <button type="button" id={stopElementId(stop.id)} className="route-stop" aria-pressed={selectedId === undefined ? undefined : selectedId === stop.id} onClick={() => onOpen(stop.id)}>
                 <StopText stop={stop} />
                 <span className="location-chevron" aria-hidden="true" />

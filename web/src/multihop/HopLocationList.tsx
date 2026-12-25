@@ -85,7 +85,7 @@ export function HopLocationList({ deviceId, devices, hop, taken, currentId, disa
                   <span className="location-name">
                     <span className="location-title">
                       <strong>{item.city ?? item.countryName}</strong>
-                      {currentId === item.id ? <span className="badge badge-ok">接続中</span> : null}
+                      {currentId === item.id ? <span className="badge badge-ok">接続済み</span> : null}
                       {reason ? <span className="badge badge-muted">{reason}</span> : null}
                     </span>
                     {item.city ? <span className="location-sub">{item.countryName}</span> : null}

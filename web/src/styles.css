@@ -335,6 +335,10 @@ input:not([type="checkbox"]):not([type="radio"]):focus-visible {
   border-left-color: var(--muted);
 }
 
+.card-warn {
+  border-left-color: var(--warn);
+}
+
 .card-danger {
   border-left-color: var(--danger);
   background: var(--danger-bg);

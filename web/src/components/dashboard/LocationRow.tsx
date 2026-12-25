@@ -48,7 +48,7 @@ export function LocationRow({
         <span className="location-name">
           <span className="location-title">
             <strong>{label}</strong>
-            {current ? <span className="badge badge-ok">接続中</span> : null}
+            {current ? <span className="badge badge-ok">接続済み</span> : null}
             {location.lastConnected ? <span className="badge badge-muted">前回</span> : null}
           </span>
           {city !== undefined ? <span className="hint">{location.countryName}</span> : null}
