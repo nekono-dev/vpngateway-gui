@@ -1809,6 +1809,20 @@ dialog [role="alert"] {
   background: var(--page-bg);
   box-shadow: 0 0 16px rgb(0 0 0 / 45%);
 }
+/* 狭い画面では、スワイプの範囲と動かす画面を、左右の余白も含めた画面の端まで広げる（中身の位置は変えない）。 */
+@media (max-width: 859.98px) {
+  main > .screen-stack,
+  .route-pane.swipe-back,
+  .location-list.swipe-back {
+    margin-inline: calc(-1 * var(--page-gutter));
+    padding-inline: var(--page-gutter);
+  }
+  .route-pane.screen-over,
+  .location-list.screen-over {
+    margin-inline: 0;
+    padding-inline: var(--page-gutter);
+  }
+}
 /* 右スワイプで戻る範囲。縦のスクロールと拡大はブラウザに任せ、横の動きだけを受け取る（スクロールする子にも要る）。 */
 .swipe-back,
 .swipe-back * {
