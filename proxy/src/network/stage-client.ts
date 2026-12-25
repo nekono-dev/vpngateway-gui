@@ -1,5 +1,5 @@
 // 責務: 段コンテナ（UDS `runner-<提供元>-<deviceId>.sock`）への要求（GET /stage/status・POST /stage-rules・POST /stage/mtu-probe・POST /stage/mtu）を行い、応答を形の検査を通して返す。
-// 再試行は段が混んでいる（429）ときだけ、上限つきで行う。外部の応答は信用せず、形が違えば失敗として返す。
+// 再試行は、段が混んでいる（429）ときと、状態の取得で段が起動中のとき（接続そのものができない）だけ、上限つきで行う。外部の応答は信用せず、形が違えば失敗として返す。
 
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
@@ -56,6 +56,8 @@ export interface StageClientOptions {
   transport?: StageTransport;
   // 429 のときの再試行の待ち時間と、適用要求の上限回数（省略時は 500 ミリ秒・5 回）。
   retryDelayMs?: number;
+  // 段の起動を待つ上限（省略時は 5 秒）。
+  startupWaitMs?: number;
 }
 
 // 状態の取得の期限。適用の期限は、段の適用（期限 10 秒＋確認の猶予）より長くする。
@@ -65,6 +67,9 @@ const APPLY_TIMEOUT_MS = 20_000;
 const MTU_TIMEOUT_MS = 5_000;
 const MAX_APPLY_ATTEMPTS = 5;
 const DEFAULT_RETRY_DELAY_MS = 500;
+// 段の起動を待つ間隔と上限。段コンテナは作り直しの直後、受け口（ソケット）を開くまでに 1 秒ほどかかる提供元がある。
+const STARTUP_POLL_MS = 200;
+const STARTUP_WAIT_MS = 5_000;
 // 応答の大きさの上限（段の応答は小さい。上限を超えたら接続を閉じる）。
 const MAX_RESPONSE_BYTES = 64 * 1024;
 
@@ -146,6 +151,12 @@ function parsePassedBody(body: string): boolean | undefined {
   }
 }
 
+// 段の受け口がまだ開いていない（ソケットがない・前のコンテナのソケットだけが残っている）失敗か。
+function isNotListening(error: unknown): boolean {
+  const code = isRecord(error) ? error.code : undefined;
+  return code === "ENOENT" || code === "ECONNREFUSED";
+}
+
 // 遮断を確認できたかを、500 の本文から読む（真のときだけ確認できた）。
 function reportedBlocked(body: string): boolean {
   try {
@@ -204,19 +215,26 @@ export const unixStageTransport: StageTransport = (socketPath, method, path, bod
 export function createStageClient(options: StageClientOptions = {}): StageClient {
   const transport = options.transport ?? unixStageTransport;
   const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
+  const startupWaitMs = options.startupWaitMs ?? STARTUP_WAIT_MS;
   const socketPathFor = (ref: StageRef): string => {
     const dir = options.socketDir ?? process.env.CTL_SOCKET_DIR ?? "/var/run/vpngw-ctl";
     return join(dir, `runner-${ref.provider}-${ref.deviceId}.sock`);
   };
   return {
     async readStatus(ref, budget) {
-      // 期限の計算は、通信の失敗とは別に行う（予算が尽きた例外は、失敗として握りつぶさない）。
-      const timeoutMs = budget === undefined ? STATUS_TIMEOUT_MS : budget.ms();
+      const startupEnd = Date.now() + startupWaitMs;
       let response: StageTransportResponse;
-      try {
-        response = await transport(socketPathFor(ref), "GET", "/stage/status", undefined, timeoutMs);
-      } catch {
-        return { ok: false };
+      for (;;) {
+        // 期限の計算は、通信の失敗とは別に行う（予算が尽きた例外は、失敗として握りつぶさない）。
+        const timeoutMs = budget === undefined ? STATUS_TIMEOUT_MS : budget.ms();
+        try {
+          response = await transport(socketPathFor(ref), "GET", "/stage/status", undefined, timeoutMs);
+          break;
+        } catch (error) {
+          // 起動中の段だけ、少し待って読み直す。上限を過ぎたら失敗にする。
+          if (!isNotListening(error) || Date.now() >= startupEnd) return { ok: false };
+          await new Promise((resolve) => setTimeout(resolve, STARTUP_POLL_MS));
+        }
       }
       if (response.status !== 200) return { ok: false };
       const status = parseStageStatusBody(response.body);
