@@ -29,6 +29,8 @@ const api = vi.hoisted(() => ({
   putV1ConnectionConfig: vi.fn(),
   getV1ConnectionLog: vi.fn(),
   postV1Session: vi.fn(),
+  getV1SavedRoutes: vi.fn(),
+  putV1SavedRoutes: vi.fn(),
 }));
 vi.mock("./generated/api/default/default", () => api);
 // テーマの切り替えボタンは ThemeProvider を要するため、ここではスタブに置き換える（ボタンの挙動は ThemeToggleButton の単体テストで確かめる）。
@@ -157,6 +159,35 @@ describe("App", () => {
     expect(api.postV1ConnectionChain).toHaveBeenCalledWith({
       exit: { provider: "adguardvpn", locationId: "jp-tokyo" },
       hops: [{ hopId: "hop-1", provider: "exit", selection: "manual", manualLocationId: "kr-seoul", onFailure: "blockAll" }],
+    });
+
+    // 経路の保存は、接続中だけできる。
+    await userEvent.click(screen.getByRole("button", { name: "保存した経路" }));
+    expect(await screen.findByText("経路は、接続中に保存できます。")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+  });
+
+  it("接続中は、つながっている経路の内容を名前を付けて保存できる", async () => {
+    api.getV1Providers.mockResolvedValue({ status: 200, data: [{ id: "adguardvpn", displayName: "AdGuard VPN", active: true, available: true }] });
+    api.getV1Connection.mockResolvedValue({ status: 200, data: { status: "connected", country: "JP", city: "Tokyo" } });
+    api.getV1ConnectionChain.mockResolvedValue({ status: 200, data: { state: "connected", traffic: "open", hops: [
+      { position: 1, hopId: "hop-1", provider: "adguardvpn", selection: "manual", locationId: "kr-seoul", onFailure: "blockAll", state: "active" },
+      { position: 2, hopId: "exit", provider: "adguardvpn", selection: "manual", locationId: "jp-tokyo", onFailure: "blockAll", state: "active" },
+    ] } });
+    api.getV1ConnectionChainDevices.mockResolvedValue({ status: 200, data: [] });
+    api.getV1SavedRoutes.mockResolvedValue({ status: 200, data: [] });
+    api.putV1SavedRoutes.mockResolvedValue({ status: 200, data: [] });
+    renderApp();
+    await userEvent.click(await screen.findByRole("button", { name: "保存した経路" }));
+    await userEvent.type(await screen.findByRole("textbox", { name: /今の経路に名前/ }), "普段の経路");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    expect(api.putV1SavedRoutes).toHaveBeenCalledWith({
+      name: "普段の経路",
+      route: {
+        exit: { provider: "adguardvpn", locationId: "jp-tokyo" },
+        hops: [{ hopId: "hop-1", provider: "adguardvpn", selection: "manual", manualLocationId: "kr-seoul", onFailure: "blockAll" }],
+      },
     });
   });
 

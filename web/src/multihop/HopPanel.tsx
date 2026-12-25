@@ -37,8 +37,8 @@ export function HopPanel({ hop, number, provider, providers, devices, taken, cur
   // 並べ替えと削除。専用の行を取らないよう、絞り込み欄の右（未ログインの間はログインの下）に置く。
   const actions = active ? null : (
     <>
-      {number > 1 ? <button type="button" aria-label="段を入口側へ移す" disabled={disabled} onClick={onMove}>←</button> : null}
-      <button type="button" className="danger" aria-label="段を削除" disabled={disabled} onClick={onRemove}>削除</button>
+      {number > 1 ? <button type="button" aria-label={`${number}段目を入口側へ移す`} disabled={disabled} onClick={onMove}>←</button> : null}
+      <button type="button" className="danger" disabled={disabled} onClick={onRemove}>{number}段目を削除</button>
     </>
   );
   const login = <HopLogin key={key} target={target} providerName={provider.displayName} devices={devices} locked={disabled || loginLocked} />;

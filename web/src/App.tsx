@@ -41,7 +41,7 @@ import { findCurrentAvailableLocation } from "./locations/current-available-loca
 import { HopPanel } from "./multihop/HopPanel";
 import { RouteStrip, type RouteStop } from "./multihop/RouteStrip";
 import { SavedRoutesDialog, type SavedRoute } from "./multihop/SavedRoutesDialog";
-import { describeHopDestination, formatLocationId, hopLocationId, hopProvider, matchesRunning, newHop, relayHops, type HopDraft } from "./multihop/route-draft";
+import { describeHopDestination, formatLocationId, hopLocationId, hopProvider, hopsFromChain, matchesRunning, newHop, relayHops, type HopDraft } from "./multihop/route-draft";
 import { useHopDevices } from "./multihop/useHopDevices";
 import { useRouteDraft } from "./multihop/useRouteDraft";
 import { isAvailable, reasonOf, supportsLocationPing, usesAutoConnect } from "./capabilities/capability-state";
@@ -142,6 +142,14 @@ export function App({ onLogout }: Props) {
   const canChange = connection?.status === "connected" && target !== undefined && target.id !== currentId;
 
   const isBusy = submitting !== undefined || isSwitchingProvider || routeBusy !== undefined;
+  // 名前を付けて保存できる経路。つながることを確かめた経路だけを残すため、接続中の経路の内容を使う（まだ反映していない下書きの変更は含めない）。
+  const runningExitId = currentId ?? chain?.hops.find((hop) => hop.hopId === "exit")?.locationId;
+  const currentRoute: { route: SavedRoute["route"] } | { reason: string } =
+    connection?.status !== "connected" ? { reason: "経路は、接続中に保存できます。" }
+    : !chainConnected || !chain ? { reason: "保存できるのは、段を通した経路だけです。" }
+    : chain.lastDrop?.action === "continued" ? { reason: "切れた段を外して続けているため、保存できません。切断して、接続し直してください。" }
+    : !autoConnect && runningExitId === undefined ? { reason: "出口の接続先を確認できないため、保存できません。" }
+    : { route: { exit: { provider: activeProviderId, ...(autoConnect ? {} : { locationId: runningExitId }) }, hops: hopsFromChain(chain, draft.hops, activeProviderId) } };
   const hopTargets = useMemo(
     () => (multihop ? draft.hops : []).flatMap((hop) => {
       const provider = hopProvider(hop, activeProviderId);
@@ -574,9 +582,7 @@ export function App({ onLogout }: Props) {
       <SavedRoutesDialog
         open={isSavedOpen}
         onClose={() => setIsSavedOpen(false)}
-        current={draft.hops.length === 0 ? { reason: "保存するには、段を1つ以上追加してください。" }
-          : !autoConnect && targetId === undefined ? { reason: "保存するには、出口の接続先を選んでください。" }
-          : { route: { exit: { provider: activeProviderId, ...(autoConnect || targetId === undefined ? {} : { locationId: targetId }) }, hops: draft.hops } }}
+        current={currentRoute}
         loadBlockedReason={connection?.status === "connected" || chainBlocked ? "読み込むには、切断（遮断中は解除）してください。" : undefined}
         onLoad={loadSavedRoute}
         providerName={(id) => providers?.find((provider) => provider.id === id)?.displayName ?? id ?? ""}
