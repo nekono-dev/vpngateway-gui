@@ -5,6 +5,7 @@
 import {
   getV1Connection,
   getV1ConnectionCapabilities,
+  getV1ConnectionChain,
   getV1ConnectionGateway,
   getV1Providers,
   getV1Session,
@@ -12,6 +13,7 @@ import {
 import type {
   GetV1Connection200,
   GetV1ConnectionCapabilities200,
+  GetV1ConnectionChain200,
   GetV1ConnectionGateway200,
   GetV1Providers200Item,
   GetV1Session200,
@@ -21,6 +23,7 @@ import { usePolling } from "./usePolling";
 export type ConnectionState = GetV1Connection200;
 export type GatewayStatus = GetV1ConnectionGateway200;
 export type SessionState = GetV1Session200;
+export type ChainState = GetV1ConnectionChain200;
 export type ProviderItem = GetV1Providers200Item;
 export type CapabilitiesState = GetV1ConnectionCapabilities200["capabilities"];
 
@@ -36,6 +39,8 @@ export interface DashboardState {
   capabilities: CapabilitiesState | undefined;
   // 有効なVPNベンダーの一覧（選択中・利用可否つき）。取得失敗時はundefined（選択部品を出さず従来どおり動作する）。
   providers: ProviderItem[] | undefined;
+  // 多段の経路の状態（段の切断の通知に使う）。取得失敗時はundefined。
+  chain: ChainState | undefined;
 }
 
 /**
@@ -65,7 +70,7 @@ async function settle<T>(
  *       （補助情報であり、取得できなくても操作は従来どおり行えるため）。
  */
 async function fetchDashboardState(): Promise<DashboardState> {
-  const [connection, gateway, session, capabilities, providers] = await Promise.all([
+  const [connection, gateway, session, capabilities, providers, chain] = await Promise.all([
     settle<ConnectionState>(
       () => getV1Connection(),
       (status) => `接続状態の取得に失敗しました (status: ${status})`,
@@ -91,6 +96,10 @@ async function fetchDashboardState(): Promise<DashboardState> {
       () => getV1Providers(),
       (status) => `ベンダー一覧の取得に失敗しました (status: ${status})`,
     ),
+    settle<ChainState>(
+      () => getV1ConnectionChain(),
+      (status) => `経路の状態の取得に失敗しました (status: ${status})`,
+    ),
   ]);
   return {
     connection: connection.value,
@@ -100,6 +109,7 @@ async function fetchDashboardState(): Promise<DashboardState> {
     session: session.value,
     capabilities: capabilities.value?.capabilities,
     providers: providers.value,
+    chain: chain.value,
   };
 }
 

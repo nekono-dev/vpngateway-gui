@@ -15,7 +15,7 @@ import type { ChainPlan, HopPlan } from "./chain-planner.js";
 import type { ChainSpec } from "./chain-spec.js";
 import { deviceIdFor, macFor } from "./device-service.js";
 import { appendAuditLog } from "../audit-log/audit-log-store.js";
-import { appendRouteAudit } from "./route-audit.js";
+import { appendRouteAudit, appendStageDropAudit } from "./route-audit.js";
 import { ChainRequestError, routeError, type ExitEstablishResult } from "./chain-service.js";
 import { ChainObservation, planPositions, planStages, sendRouteContent } from "./connection-monitor.js";
 import { getSettings } from "../settings/settings-store.js";
@@ -266,6 +266,10 @@ export class ExitRoute {
   async handleDisconnected(positions: number[]): Promise<void> {
     const { route } = loadRoute();
     if (route.intent !== "connected" || route.plan === undefined) return;
+    // 状態の変化を先に残す（この後の遮断・張り直しの記録より前に並ぶように）。段数 1 の接続の履歴は今と同じにする。
+    if (route.multiHop === true) {
+      for (const stage of planStages(route)) if (positions.includes(stage.position)) appendStageDropAudit(stage.position, stage.deviceId);
+    }
     // 多段の経路は経路の保存を、ここで書く（接続処理の保存を止める）。段数 1 の経路は、今と同じく接続処理の保存に任せる。
     const ports = new ExitPorts(this.deps, route.multiHop !== true);
     const next = await new RouteController(ports).handleDrop(route, positions, new Date().toISOString());

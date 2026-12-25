@@ -30,6 +30,7 @@ import { useCityList } from "./hooks/useCityList";
 import { useServerList } from "./hooks/useServerList";
 import { useCityTab } from "./hooks/useCityTab";
 import { toServerLocationId } from "./locations/server-location-id";
+import { useChainDropNotice } from "./hooks/useChainDropNotice";
 import { useAvailableLocations } from "./hooks/useAvailableLocations";
 import { useLocations } from "./hooks/useLocations";
 import { findCurrentLocationId } from "./locations/current-location";
@@ -57,6 +58,7 @@ export function App({ onLogout }: Props) {
   const [isSwitchingProvider, setIsSwitchingProvider] = useState(false);
   const { notifyError, notifySuccess } = useToast();
   const { data, isLoading, error: pollingError, refresh } = useDashboardPolling();
+  useChainDropNotice(data?.chain);
   // 操作の実行可否。最初の取得が終わるまで（data未取得）は接続先一覧を取得しない。取得に失敗しても
   // `capabilities`はundefinedのまま「制限しない」として扱う（判定できないことを理由に操作を塞がない）。
   const capabilities = data?.capabilities;

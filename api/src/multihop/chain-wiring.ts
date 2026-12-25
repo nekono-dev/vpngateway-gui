@@ -13,6 +13,8 @@ import { ChainObservation, chainObservation, ConnectionMonitor } from "./connect
 import { ExitRoute, type ExitRouteDeps } from "./exit-route.js";
 import { type DeviceService, deviceIdFor, productionSlotRequest } from "./device-service.js";
 import { createProductionDeviceService } from "./device-wiring.js";
+import { evaluateCapabilities } from "../capabilities/capability-evaluator.js";
+import { evaluateAccountOutput } from "../session/session-probe.js";
 import { checkLoginOutput } from "./login-check.js";
 import { planChain, type ChainPlan } from "./chain-planner.js";
 import { err, ok, type Result } from "./result.js";
@@ -32,8 +34,10 @@ export async function checkExitLogin(provider: Provider, stage: RouteStage): Pro
     timeoutMs: account.timeoutMs,
   }, stage.deviceId);
   const output = stripAnsi(`${result.stdout}\n${result.stderr}`);
-  // プラン制限（restricted）の判定は未実装のため false（接続先の指定を制限しない）。
-  return { login: checkLoginOutput(profile, result.exitCode ?? -1, output), restricted: false };
+  const exitCode = result.exitCode ?? -1;
+  // プランの判定は今の画面の実行可否と同じ計算を使う。実行失敗から学習した制限は別のアカウントの段のものかもしれないため、含めない。
+  const capabilities = evaluateCapabilities(profile, evaluateAccountOutput(account, exitCode, output), new Map());
+  return { login: checkLoginOutput(profile, exitCode, output), restricted: capabilities.connectToLocation.reason === "planRestricted" };
 }
 
 /**
@@ -83,7 +87,7 @@ function exitDeps(overrides: Partial<ExitRouteDeps>): ExitRouteDeps {
 
 /**
  * 本番の計画を作る。段ごとの候補はその段のデバイスで取り（失敗は位置つき）、登録の有無を見て、計画器で段ごとの接続先を決める。
- * 候補の取得に失敗した段は、ログインが切れていれば relogin-required、それ以外は candidate-fetch-failed にする（取得は順番待ちの中で行われる）。
+ * 候補の取得に失敗した段は、ログインが切れていれば relogin-required、プランが接続先の指定を制限していれば plan-unavailable、それ以外は candidate-fetch-failed にする（取得は順番待ちの中で行われる）。
  */
 export function createHopPlanner(devices: DeviceService): PlanFunction {
   return async (spec, pinned): Promise<Result<ChainPlan, PlanFailure>> => {
@@ -92,13 +96,14 @@ export function createHopPlanner(devices: DeviceService): PlanFunction {
     if (!candidates.ok) {
       const { position, reason } = candidates.error;
       if (reason === "device") return err({ reason: "not-prepared", position });
-      // 取得に失敗した段が、ログインの切れによるかを確かめる。確かめられなければ取得の失敗とする。
+      // 取得の失敗が、ログインの切れやプランの制限によるかを確かめる。確かめられなければ取得の失敗とする。
       const hop = spec.hops[position - 1];
       const hopProvider = hop === undefined ? undefined : findProvider(hop.provider === "exit" ? exitProvider : hop.provider);
       if (hop !== undefined && hopProvider !== undefined) {
         const stage: RouteStage = { position, deviceId: deviceIdFor({ provider: hopProvider.id, role: "hop", hopId: hop.hopId }), provider: hopProvider.id, hopId: hop.hopId };
         const login = await checkExitLogin(hopProvider, stage).catch(() => undefined);
         if (login?.login === "notLoggedIn") return err({ reason: "relogin-required", position });
+        if (login?.restricted === true) return err({ reason: "plan-unavailable", position });
       }
       return err({ reason: "candidate-fetch-failed", position });
     }

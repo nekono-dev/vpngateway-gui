@@ -10,7 +10,7 @@ export interface ErrorContent {
 /**
  * 目的: 生成クライアントが返す非2xxレスポンスをErrorContentへ変換する。
  * 入力: status(HTTPステータス), data(レスポンス本文。unknown), fallback(失敗した操作名を含む既定の要約。例: "接続に失敗しました")。
- * 期待する入力形状(data): `{ error?: string, message?: string, exitCode?: number, stderr?: string }`（すべて任意）。
+ * 期待する入力形状(data): `{ error?: string, message?: string, exitCode?: number, stderr?: string, position?: number }`（すべて任意）。
  *                       形状が異なる場合（HTML等）は本文を無視しfallbackとステータスのみで組み立てる。
  * 出力: ErrorContent。detailは、stderr → message の順で最初に得られたもの（無ければ省略）。
  * 例: describeApiError(422, { error: "command_failed", exitCode: 1, stderr: "..." }, "接続に失敗しました")
@@ -23,11 +23,17 @@ export function describeApiError(status: number, data: unknown, fallback: string
   const exitCode = typeof body.exitCode === "number" ? body.exitCode : undefined;
   const detail = stderr ?? message;
 
+  // 多段の経路の失敗。どの段がどの理由で失敗したかを、APIが固定の文言（message）と段の位置で返す。
+  if (typeof body.position === "number" && message !== undefined) {
+    return { summary: `${fallback}（経路の${body.position}段目: ${message}）` };
+  }
+
   switch (status) {
     case 400:
       return { summary: `${fallback}（入力が不正です）`, detail };
     case 409:
-      // ベンダーの切替中に、ベンダーへの操作が競合した場合（operation: provider_switching）。
+      // 競合の理由は複数ある（経路の変更・再起動の依頼済みなど）。切替中以外は、APIの文言をそのまま示す。
+      if (body.error !== "provider_switching" && message !== undefined) return { summary: `${fallback}（${message}）` };
       return { summary: `${fallback}（ベンダーの切替中です。完了してから再度お試しください）`, detail };
     case 403:
       // プラン制限による失敗（operation_restricted）。通常の実行失敗と区別して、原因が契約プランであることを示す。
