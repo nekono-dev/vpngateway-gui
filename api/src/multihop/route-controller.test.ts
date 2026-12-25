@@ -66,4 +66,22 @@ describe("RouteController", () => {
     expect(connects).toEqual(["hop-2", "exit"]);
     expect(disconnects).toEqual(["exit", "hop-2"]);
   });
+
+  it("複数の段が同時に切れたら、最も入口側の段の指定に従い、その段だけを外す", async () => {
+    const at = "2026-01-01T00:00:00.000Z";
+    const drop = async (onFailure: Array<HopPlan["onFailure"]>, lost: number[]) => {
+      const hops = plan.hops.map((item, index) => ({ ...item, onFailure: onFailure[index] }));
+      const spec = { exit: {}, hops: hops.map(({ hopId, provider, locationId }, index) => ({ hopId, provider, selection: "manual" as const, manualLocationId: locationId ?? "", onFailure: onFailure[index] })) };
+      const { controller, connects } = setup(false);
+      const route = await controller.handleDrop({ version: 1, intent: "connected", multiHop: true, stageCount: 3, spec, plan: { hops, exit: plan.exit } }, lost, at);
+      return { intent: route.intent, hops: route.plan?.hops.map((item) => item.hopId), drop: route.lastDrop, connects };
+    };
+    // 2 段目が切れ、出口が巻き込まれた。2 段目だけを外し、出口をつなぎ直す。
+    expect(await drop(["blockAll", "dropHop"], [3, 2])).toEqual({ intent: "connected", hops: ["hop-1"], drop: { position: 2, hopId: "hop-2", action: "continued", at }, connects: ["exit"] });
+    // 1 段目が切れ、先の全段が巻き込まれた。2 段目は残す。
+    expect(await drop(["dropHop", "blockAll"], [1, 2, 3])).toMatchObject({ intent: "connected", hops: ["hop-2"], drop: { position: 1 }, connects: ["hop-2", "exit"] });
+    // 原因が遮断指定の段か出口なら、遮断する。
+    expect(await drop(["blockAll", "dropHop"], [1, 2, 3])).toMatchObject({ intent: "blocked", drop: { position: 1, action: "blocked" }, connects: [] });
+    expect(await drop(["dropHop", "dropHop"], [3])).toMatchObject({ intent: "blocked", drop: { hopId: "exit" }, connects: [] });
+  });
 });
