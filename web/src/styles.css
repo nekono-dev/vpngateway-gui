@@ -723,6 +723,22 @@ dialog form {
   gap: 4px;
 }
 
+/* 設定の読み込みの確認（ファイル名・変更点の一覧・操作）。 */
+.settings-backup-review {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.settings-backup-review ul {
+  margin: 0;
+  padding-left: 1.2em;
+}
+
 .settings-radiogroup {
   display: flex;
   flex-direction: column;

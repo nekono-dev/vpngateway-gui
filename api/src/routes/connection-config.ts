@@ -5,21 +5,9 @@
 import type { FastifyPluginAsyncTypebox } from "@fastify/type-provider-typebox";
 import { SettingsApplyErrorResponseSchema, UserSettingsSchema, UserSettingsPatchSchema } from "../schemas/settings.js";
 import { ErrorResponseSchema } from "../schemas/connection.js";
-import { getSettings, prepareSettingsUpdate, saveSettings, SettingsValidationError, toGatewaySettings } from "../settings/settings-store.js";
-import { notifySettings } from "../proxy-client/proxy-client.js";
-import { SettingsQueueWaitTimeoutError, settingsNotificationQueue } from "../settings/settings-notification-queue.js";
-
-const QUEUE_WAIT_TIMEOUT_MS = 5000;
-
-class SettingsProxyApplyError extends Error {
-  constructor(readonly code: "kill_switch_not_applied" | "gateway_setting_not_applied") {
-    super(code);
-  }
-}
-
-function isGuardEnabled(settings: ReturnType<typeof getSettings>): boolean {
-  return settings.killSwitch && settings.transparentGatewayEnabled;
-}
+import { getSettings, SettingsValidationError } from "../settings/settings-store.js";
+import { applySettingsPatch, SettingsProxyApplyError } from "../settings/apply-settings.js";
+import { SettingsQueueWaitTimeoutError } from "../settings/settings-notification-queue.js";
 
 export const registerConnectionConfigRoute: FastifyPluginAsyncTypebox = async (fastify) => {
   fastify.get(
@@ -38,39 +26,7 @@ export const registerConnectionConfigRoute: FastifyPluginAsyncTypebox = async (f
     },
     async (request, reply) => {
       try {
-        return await settingsNotificationQueue.runProjected(async () => {
-          // 先行 PUT の保存を反映した最新値から候補を作り、同じキュー区間で通知と保存を確定する。
-          const current = getSettings();
-          const next = prepareSettingsUpdate(request.body);
-          const effectiveGuardChanged = isGuardEnabled(current) !== isGuardEnabled(next);
-
-          if (effectiveGuardChanged) {
-            try {
-              const result = await notifySettings(toGatewaySettings(next));
-              if (result.succeeded === false) throw new Error("proxy did not apply settings");
-            } catch {
-              throw new SettingsProxyApplyError(current.killSwitch !== next.killSwitch ? "kill_switch_not_applied" : "gateway_setting_not_applied");
-            }
-            saveSettings(next);
-            return next;
-          }
-
-          // ガード有効値が変わらない PUT は、既存契約どおり先に保存してから通知する。
-          saveSettings(next);
-          try {
-            await notifySettings(toGatewaySettings(next));
-          } catch (error) {
-            request.log.warn({ error }, "failed to notify settings to proxy");
-          }
-          return next;
-        },
-        (settings) => ({ ...settings, ...request.body }),
-        getSettings,
-        isGuardEnabled,
-        Object.hasOwn(request.body, "killSwitch") || Object.hasOwn(request.body, "transparentGatewayEnabled"),
-        QUEUE_WAIT_TIMEOUT_MS,
-        (before, after) => before.killSwitch !== after.killSwitch ? "kill_switch_not_applied" : "gateway_setting_not_applied",
-        );
+        return await applySettingsPatch(request.body, (error) => request.log.warn({ error }, "failed to notify settings to proxy"));
       } catch (error) {
         if (error instanceof SettingsProxyApplyError) {
           return reply.code(503).send({ error: error.code });
