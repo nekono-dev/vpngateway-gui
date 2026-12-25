@@ -156,6 +156,7 @@ export function toChainStatus(route: RouteRecord, observation: ChainObservation,
     ...(reached === undefined ? {} : { reached }),
     ...(observation.egress === undefined ? {} : { egress: observation.egress }),
     ...(connected && route.exitOnly !== undefined ? { exitOnly: route.exitOnly } : {}),
+    ...(connected || route.reconnect === undefined ? {} : { reconnect: route.reconnect }),
     ...(route.lastDrop === undefined ? {} : { lastDrop: route.lastDrop }),
     ...(observation.mtu === undefined ? {} : { mtu: observation.mtu }),
     ...(observation.progress === undefined ? {} : { progress: observation.progress }),
@@ -239,9 +240,10 @@ export class ChainService {
     return this.status();
   }
 
-  /** 経路の切断を要求する。経路が切断の意図なら何もせず切断を返す。それ以外（接続中・遮断中）は出口の切断を行う。 */
+  /** 経路の切断を要求する。経路が切断の意図なら何もせず切断を返す。それ以外（接続中・遮断中・つなぎ直しの待ち）は出口の切断を行う。 */
   async disconnect(): Promise<ChainStatus> {
-    if (loadRoute().route.intent === "disconnected") return this.status();
+    const { route } = loadRoute();
+    if (route.intent === "disconnected" && route.reconnect === undefined) return this.status();
     try {
       await this.exitDisconnect();
     } catch (error) {

@@ -25,20 +25,22 @@ const ACTION_LABELS: Record<string, string> = {
   "route-block": "経路の遮断",
   "route-continue": "段を外して継続",
   "route-exit-only": "出口だけの接続へ切り替え",
+  "route-reconnect": "自動のつなぎ直し",
 };
 
 /**
  * 目的: 監査ログ1件の`input`から接続先を表示用に取り出す。connect時は`{ connect, locationId }`
  *       （例 "us-las-vegas"）、接続先IDの導入前の履歴は`{ connect, country }`が入る。
  * 入力: input(APIレスポンスのinputフィールド。unknown)。
- * 期待する入力形状: `{ locationId?: string, country?: string }`、経路の段の記録は`{ position: number }`。それ以外（undefined等）は接続先なしとして扱う。
+ * 期待する入力形状: `{ locationId?: string, country?: string }`、経路の段の記録は`{ position: number }`、自動のつなぎ直しは`{ attempt: number }`。それ以外（undefined等）は接続先なしとして扱う。
  * 出力: locationIdがあれば「国コード大文字 / 都市（slugのハイフンを空白へ）」、無ければ大文字化した国コード。段の記録は「N段目」。取り出せなければundefined。
  * 例: extractLocation({ connect: true, locationId: "us-las-vegas" }) // => "US / las vegas"
  *     extractLocation({ connect: true, country: "jp" }) // => "JP"
  */
 function extractLocation(input: unknown): string | undefined {
   if (typeof input !== "object" || input === null) return undefined;
-  const { locationId, country, position } = input as Record<string, unknown>;
+  const { locationId, country, position, attempt } = input as Record<string, unknown>;
+  if (typeof attempt === "number") return `${attempt}回目`;
   if (typeof position === "number") return `${position}段目`;
   if (typeof locationId === "string" && locationId.length > 0) {
     const [iso, ...cityParts] = locationId.split("-");

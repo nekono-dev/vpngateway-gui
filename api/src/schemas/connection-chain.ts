@@ -30,6 +30,16 @@ export const ChainStatusSchema = Type.Object({
   exitOnly: Type.Optional(
     Type.Object({ position: Type.Integer({ minimum: 1 }) }, { description: "多段でつながらず、出口だけでつないでいるときに付く。position は原因の段の位置（元の経路での位置）" }),
   ),
+  reconnect: Type.Optional(
+    Type.Object(
+      {
+        at: Type.String({ description: "切れた時刻" }),
+        attempts: Type.Integer({ minimum: 0, description: "失敗したつなぎ直しの回数" }),
+        nextAt: Type.Optional(Type.String({ description: "次に試す時刻。付かなければ、つなぎ直しをやめている" })),
+      },
+      { description: "出口だけの経路が意図せず切れて、まだつながっていないときに付く" },
+    ),
+  ),
   lastDrop: Type.Optional(
     Type.Object({
       position: Type.Integer({ minimum: 1 }),

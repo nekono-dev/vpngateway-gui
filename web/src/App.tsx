@@ -425,15 +425,15 @@ export function App({ onLogout }: Props) {
     }
   }
 
-  /** 多段の経路が切れて止めている通信の、遮断を解除する（経路は切断になる）。 */
-  async function unblock(): Promise<void> {
+  /** 多段の経路が切れて止めている通信の遮断を解除する、または自動のつなぎ直しをやめる（経路は切断になる）。 */
+  async function unblock(operation = "遮断の解除", done = "遮断を解除しました"): Promise<void> {
     setRouteBusy("unblock");
     try {
       const response = await deleteV1ConnectionChain();
-      if (response.status === 200) doneNotice.current = "遮断を解除しました";
-      else notifyError(describeApiError(response.status, response.data, "遮断の解除に失敗しました"));
+      if (response.status === 200) doneNotice.current = done;
+      else notifyError(describeApiError(response.status, response.data, `${operation}に失敗しました`));
     } catch (caughtError) {
-      notifyError(describeThrownError(caughtError, "遮断の解除に失敗しました"));
+      notifyError(describeThrownError(caughtError, `${operation}に失敗しました`));
     } finally {
       setRouteBusy(undefined);
       refresh();
@@ -732,6 +732,17 @@ export function App({ onLogout }: Props) {
               <div role="alert" className="restriction route-notice">
                 <span>{chain?.lastDrop ? `${exitDropped ? "出口" : `${chain.lastDrop.position}段目`}が切れたため、通信を止めています。` : "多段の経路がつながっていないため、通信を止めています。"}［接続］でつなぎ直せます。</span>
                 <button type="button" disabled={isBusy} onClick={() => void unblock()}>{routeBusy === "unblock" ? "処理中" : "遮断を解除"}</button>
+              </div>
+            ) : null}
+            {chain?.reconnect !== undefined && !isWorking ? (
+              <div role="alert" className="restriction route-notice">
+                <span>
+                  {chain.reconnect.nextAt === undefined
+                    ? "VPN が切れ、自動ではつなぎ直せませんでした。"
+                    : `VPN が切れました。${new Date(chain.reconnect.nextAt).toLocaleTimeString("ja-JP")} に自動でつなぎ直します。`}
+                  {describeTraffic(chain)}。
+                </span>
+                <button type="button" disabled={isBusy} onClick={() => void unblock("つなぎ直しの中止", "自動のつなぎ直しをやめました")}>{chain.reconnect.nextAt === undefined ? "閉じる" : "つなぎ直さない"}</button>
               </div>
             ) : null}
             {chainConnected && chain?.lastDrop?.action === "continued" ? <p role="alert" className="restriction route-notice">切れた段を外して続けています。元に戻すには、切断してから接続してください。</p> : null}

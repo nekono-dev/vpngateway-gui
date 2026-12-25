@@ -17,6 +17,11 @@ export function appendExitOnlyAudit(position: number): void {
   appendAuditLog({ action: "route-exit-only", input: { position } });
 }
 
+/** 切れた出口だけの経路の、つなぎ直しの結果を監査ログへ追記する。attempt は何回目か。 */
+export function appendReconnectAudit(attempt: number, connected: boolean): void {
+  appendAuditLog({ action: "route-reconnect", input: { attempt }, ...(connected ? { exitCode: 0 } : { error: "failed" }) });
+}
+
 /** 監視が検知した段の切断を監査ログへ追記する。段の位置（切断の前の並び。入口が 1）と新しい状態を残す。 */
 export function appendStageDropAudit(position: number, deviceId: string): void {
   appendAuditLog({ action: "route-drop", input: { position, deviceId, state: "disconnected" } });

@@ -125,8 +125,10 @@ export function createProductionChainMonitor(): ConnectionMonitor {
     loadRoute: () => loadRoute().route,
     killSwitch: () => getSettings().killSwitch,
     queryStage: queryStageStatus,
+    hasTunnel: async (stage) => (await requestStageTunnel(stage.provider, stage.deviceId)) !== null,
     applyChain: (request) => applyChain(request),
     handleDisconnected: (positions) => exit.handleDisconnected(positions),
+    reconnect: () => exit.reconnect(),
     run: (task) => routeQueue.run(task),
   }, { observation: chainObservation });
 }

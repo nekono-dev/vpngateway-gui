@@ -19,3 +19,26 @@ it("段の確認が続けて失敗したら切断とする。Gateway に届か�
   expect(await dropped(new GatewayUnreachableError("unreachable"))).toEqual([]);
   expect(await dropped(new ProxyUnavailableError("runner unavailable"))).toEqual([[[1]]]);
 });
+
+it("確認のコマンドが失敗しても、トンネルが残っていれば 2 分までは切断としない。トンネルが無ければ 2 回で切断とする", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const exit = { position: 1, hopId: "exit", deviceId: "dev1", provider: "provider-a", selection: "manual" as const, onFailure: "blockAll" as const };
+  const route: RouteRecord = { version: 1, intent: "connected", multiHop: false, stageCount: 1, plan: { hops: [], exit } };
+  // 10 秒ごとに確かめ、切断とみなすまでの回数を返す。
+  const ticksUntilDrop = async (tunnel: boolean) => {
+    const handleDisconnected = vi.fn(async () => undefined);
+    const monitor = new ConnectionMonitor({
+      loadRoute: () => route, killSwitch: () => false, queryStage: () => Promise.reject(new Error("timeout")), hasTunnel: async () => tunnel, applyChain: async () => ({ ok: true }), handleDisconnected, run: (task) => task(),
+    });
+    let count = 0;
+    while (handleDisconnected.mock.calls.length === 0 && count < 50) {
+      await monitor.tick();
+      vi.setSystemTime(Date.now() + 10_000);
+      count += 1;
+    }
+    return count;
+  };
+  expect(await ticksUntilDrop(false)).toBe(2);
+  expect(await ticksUntilDrop(true)).toBe(13);
+  vi.useRealTimers();
+});
