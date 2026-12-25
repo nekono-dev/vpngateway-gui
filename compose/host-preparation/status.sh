@@ -165,7 +165,7 @@ hp_status_host_reboot() {
 }
 
 # 段コンテナ・段コンテナの網・固定の規則を読み取り専用で表示する。
-# 常駐処理の unit があるときは固定の規則 4 行がそろっている必要があり、無いときは段の残骸があれば失敗する。
+# 常駐処理の unit があるときは固定の規則 5 行がそろっている必要があり、無いときは段の残骸があれば失敗する。
 hp_status_slot() {
   # 常駐処理が無いのに残る段コンテナ・網・規則は、削除の取り残しとして残骸（residual）と表示する。
   hp_status_slot_unit=absent
@@ -197,11 +197,11 @@ hp_status_slot() {
     BEGIN { n = split(ENVIRON["hp_expected"], expected, "\n") }
     { seen[$0] = 1 }
     END { for (i = 1; i <= n; i++) if (expected[i] in seen) found++; print found + 0 }')
-  if [ "$hp_status_slot_count" -eq 4 ]; then
+  if [ "$hp_status_slot_count" -eq 5 ]; then
     if [ "$hp_status_slot_unit" = present ]; then
-      printf '%s\n' 'active: fixed rules (4/4)'
+      printf '%s\n' 'active: fixed rules (5/5)'
     else
-      printf '%s\n' 'residual: fixed rules (4/4)'
+      printf '%s\n' 'residual: fixed rules (5/5)'
       hp_status_slot_failed=1
     fi
   elif [ "$hp_status_slot_count" -eq 0 ]; then
@@ -212,7 +212,7 @@ hp_status_slot() {
       printf '%s\n' 'absent: fixed rules'
     fi
   else
-    printf 'drifted: fixed rules (%s/4)\n' "$hp_status_slot_count"
+    printf 'drifted: fixed rules (%s/5)\n' "$hp_status_slot_count"
     hp_status_slot_failed=1
   fi
   [ "$hp_status_slot_failed" -eq 0 ]

@@ -79,9 +79,12 @@ hp_slot_link_bridge_glob='vgw-l+'
 hp_slot_link_subnet=10.213.0.0/16
 hp_slot_bridge_glob='vgw-+'
 
-# 段コンテナの固定の規則 4 行を、適用する順に出す。引数: LAN_IFACE（検査済み）。規則 1・2 は LAN 名に依らない。
+# 段コンテナの固定の規則 5 行を、適用する順に出す。引数: LAN_IFACE（検査済み）。規則 2・3 は LAN 名に依らない。
+# 規則 1 は、出口の段コンテナが送信元へ返す「パケットが大きすぎる」という通知だけを LAN へ通す。規則 2 で捨てると、
+# 送信元が大きさを下げられず、2 段以上の経路で大きいパケットが届かなくなる。
 hp_slot_fixed_rule_lines() {
   printf '%s\n' \
+    "-A DOCKER-USER -s $hp_slot_link_subnet -o $1 -p icmp -m icmp --icmp-type 3/4 -m conntrack --ctstate RELATED -j ACCEPT" \
     "-A DOCKER-USER -s $hp_slot_link_subnet ! -o $hp_slot_link_bridge_glob -j DROP" \
     "-A DOCKER-USER -i $hp_slot_link_bridge_glob -o $hp_slot_link_bridge_glob -j ACCEPT" \
     "-A DOCKER-USER -i $1 -o $hp_slot_bridge_glob -j ACCEPT" \
@@ -89,11 +92,12 @@ hp_slot_fixed_rule_lines() {
 }
 
 # DOCKER-USER の一覧（iptables -S）から、利用者の規則の行だけを取り出す。
-# 自前の固定の規則の形（規則 1・2 は完全一致、規則 3・4 は LAN 名によらない形）は外す。引数: 規則 1 の行 規則 2 の行。標準入力: 一覧。
+# 自前の固定の規則の形（規則 2・3 は完全一致、規則 1・4・5 は LAN 名によらない形）は外す。引数: 規則 2 の行 規則 3 の行。標準入力: 一覧。
 hp_slot_user_rules_from_listing() {
-  awk -v r1="$1" -v r2="$2" '
+  awk -v r2="$1" -v r3="$2" '
     /^-A DOCKER-USER / {
-      if ($0 == r1 || $0 == r2) next
+      if ($0 == r2 || $0 == r3) next
+      if ($0 ~ /^-A DOCKER-USER -s 10\.213\.0\.0\/16 -o [^ ]+ -p icmp -m icmp --icmp-type 3\/4 -m conntrack --ctstate RELATED -j ACCEPT$/) next
       if ($0 ~ /^-A DOCKER-USER -i [^ ]+ -o vgw-\+ -j ACCEPT$/) next
       if ($0 ~ /^-A DOCKER-USER -i vgw-\+ -o [^ ]+ -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT$/) next
       print

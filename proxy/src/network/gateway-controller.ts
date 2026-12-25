@@ -64,7 +64,7 @@ export interface GatewayStatus {
   // フェイルオープン中（透過ゲートウェイ適用中・VPN未接続・killSwitch=false）に実際にパケットを
   // 送出しているWAN側インターフェース名。それ以外（VPN接続中、killSwitchによる遮断中など）は省略。
   wanInterface?: string;
-  // Kill Switchによりforwardが遮断中（透過ゲートウェイ適用中・VPN未接続・killSwitch=true）か。
+  // LAN機器の転送が遮断中か（出口の段へ通していないときの Kill Switch による遮断と、経路が指定した遮断）。
   killSwitchBlocking: boolean;
 }
 
@@ -210,12 +210,15 @@ export class GatewayController {
     if (!this.lastReconcileSucceeded) {
       return { state: "error", ...vpnInterface, killSwitchBlocking: false };
     }
-    const killSwitchBlocking = this.settings.killSwitch && this.vpnIface === undefined;
+    // 段コンテナの経路では、VPN のトンネルはホストに現れない。適用中の出口の形で、通しているか遮断しているかを判断する。
+    const exitMode = this.exitBridge?.mode;
+    const throughVpn = this.vpnIface !== undefined || exitMode === "open";
+    const killSwitchBlocking = exitMode === "blocked" || (this.settings.killSwitch && !throughVpn);
     // フェイルオープン中（VPN未接続・killSwitch=false）のみ、実際に送出に使われるWAN側IF名を返す。
     // VPN接続中やkillSwitchによる遮断中は`wanIface`が実際の転送経路に使われていないため含めない
     // （ruleset.ts参照）。
     const wanInterface =
-      this.vpnIface === undefined && !this.settings.killSwitch && this.wanIface !== undefined
+      !throughVpn && !killSwitchBlocking && this.wanIface !== undefined
         ? { wanInterface: this.wanIface }
         : {};
     return {

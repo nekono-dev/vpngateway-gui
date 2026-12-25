@@ -442,8 +442,8 @@ process_request() {
   if ensure_slot; then finish "$request_id" true; else finish "$request_id" false "$reason"; fi
 }
 
-# 固定の規則 4 行を、決めた順で DOCKER-USER の先頭に入れ、利用者の規則を後ろに残す。
-# 一覧の読み取りから置き換えまでを 1 回の iptables-restore（--noflush）で行うため、途中で規則 1 が無い状態は外から見えない。
+# 固定の規則 5 行を、決めた順で DOCKER-USER の先頭に入れ、利用者の規則を後ろに残す。
+# 一覧の読み取りから置き換えまでを 1 回の iptables-restore（--noflush）で行うため、途中で規則 2（遮断）が無い状態は外から見えない。
 # 古い自前の規則（LAN 名が変わったものを含む）は、置き換えで消える。引数: LAN_IFACE（検査済み）。失敗したら reason を入れて 1 を返す。
 # 規則の中身は common.sh の hp_slot_fixed_rule_lines（状態表示・削除と共有）。
 # 既知の限界: 読み取り（-S）と復元の間に第三者が DOCKER-USER を更新すると、その更新は失われる（同時編集の排他は範囲外）。
@@ -451,9 +451,9 @@ install_fixed_rules() {
   fixed_lan=$1
   if ! listing=$(iptables -w -S DOCKER-USER 2>/dev/null); then reason='DOCKER-USER chain is not available'; return 1; fi
   fixed_rules=$(hp_slot_fixed_rule_lines "$fixed_lan")
-  rule1=$(printf '%s\n' "$fixed_rules" | sed -n 1p)
   rule2=$(printf '%s\n' "$fixed_rules" | sed -n 2p)
-  user_rules=$(printf '%s\n' "$listing" | hp_slot_user_rules_from_listing "$rule1" "$rule2")
+  rule3=$(printf '%s\n' "$fixed_rules" | sed -n 3p)
+  user_rules=$(printf '%s\n' "$listing" | hp_slot_user_rules_from_listing "$rule2" "$rule3")
   restore=$(printf '%s\n' '*filter' ':DOCKER-USER - [0:0]' '-F DOCKER-USER' "$fixed_rules")
   if [ -n "$user_rules" ]; then restore=$(printf '%s\n%s' "$restore" "$user_rules"); fi
   restore=$(printf '%s\n%s\n' "$restore" COMMIT)
