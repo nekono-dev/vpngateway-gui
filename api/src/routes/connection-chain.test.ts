@@ -1,6 +1,6 @@
-// 責務: 多段経路の HTTP API の動作確認。接続・状態の取得・切断の要求が経路の処理へ渡り、その状態を返すことを確かめる。
+// 責務: 多段経路の HTTP API の動作確認。接続・状態の取得・切断の要求が経路の処理へ渡り、その状態を返すことと、接続中の段の追加がつなぎ直す範囲を確かめる。
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -8,6 +8,10 @@ import { buildApp } from "../app.js";
 import { withAuthenticatedInject } from "../auth/test-support.js";
 import type { ChainStatus } from "../schemas/connection-chain.js";
 import type { ChainRouteService } from "./connection-chain.js";
+import { ChainService, type ExitOperations } from "../multihop/chain-service.js";
+import type { HopPlan } from "../multihop/chain-planner.js";
+import type { ChainSpec } from "../multihop/chain-spec.js";
+import { saveRoute } from "../multihop/route-store.js";
 
 const status: ChainStatus = {
   state: "connected",
@@ -18,10 +22,10 @@ const status: ChainStatus = {
 describe("/v1/connection/chain", () => {
   const dir = mkdtempSync(join(tmpdir(), "chain-route-test-"));
   process.env.STATE_DIR = dir;
-  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
   it("接続・状態の取得・切断の要求が経路の処理へ渡り、その状態を返す", async () => {
-    const service: ChainRouteService = { connect: vi.fn(async () => status), disconnect: vi.fn(async () => status), status: vi.fn(async () => status), changeHop: vi.fn() };
+    const service: ChainRouteService = { connect: vi.fn(async () => status), disconnect: vi.fn(async () => status), status: vi.fn(async () => status), changeHop: vi.fn(), addHop: vi.fn() };
     const raw = buildApp({ logger: false, chainService: service });
     const app = withAuthenticatedInject(raw);
 
@@ -31,6 +35,28 @@ describe("/v1/connection/chain", () => {
     expect(service.connect).toHaveBeenCalledOnce();
     expect((await app.inject({ method: "GET", url: "/v1/connection/chain" })).json()).toEqual(status);
     expect((await app.inject({ method: "DELETE", url: "/v1/connection/chain" })).json()).toEqual(status);
+    await raw.close();
+  });
+
+  it.each([0, 1])("接続中（入口 %i 段）の段の追加は、入口側の段を保ち、加えた段から出口までをつなぎ直す", async (count) => {
+    const plan = (hopId: string, position: number, locationId: string): HopPlan => ({ position, hopId, deviceId: `dev-${hopId}`, provider: "adguardvpn", locationId, selection: "manual", onFailure: "blockAll" });
+    const exit = plan("exit", count + 1, "jp-tokyo");
+    const kept = [plan("hop-1", 1, "kr-seoul")].slice(0, count);
+    const exitSpec = { provider: "adguardvpn", locationId: "jp-tokyo" };
+    const toSpec = (hop: HopPlan) => ({ hopId: hop.hopId, provider: hop.provider, selection: "manual" as const, manualLocationId: hop.locationId!, onFailure: hop.onFailure });
+    const spec: ChainSpec = { exit: exitSpec, hops: kept.map(toSpec) };
+    saveRoute({ version: 1, intent: "connected", stageCount: count + 1, multiHop: count > 0, spec, plan: { hops: kept, exit } });
+    const added = plan("hop-2", count + 1, "sg-singapore");
+    const reroute = vi.fn(async () => ({ ok: true as const, status: { status: "connected" as const } }));
+    const makePlan = vi.fn(async () => ({ ok: true as const, value: { hops: [...kept, added], exit } }));
+    const service = new ChainService({ reroute } as unknown as ExitOperations, { killSwitch: () => false, plan: makePlan });
+    const raw = buildApp({ logger: false, chainService: service });
+
+    const response = await withAuthenticatedInject(raw).inject({ method: "POST", url: "/v1/connection/chain/hops", payload: toSpec(added) });
+    expect(response.statusCode).toBe(200);
+    const nextSpec = { exit: exitSpec, hops: [...kept, added].map(toSpec) };
+    expect(makePlan).toHaveBeenCalledWith(nextSpec, [...kept, undefined]);
+    expect(reroute).toHaveBeenCalledWith({ plan: { hops: [...kept, added], exit: { ...exit, position: count + 2 } }, spec: nextSpec, from: count + 1 });
     await raw.close();
   });
 });

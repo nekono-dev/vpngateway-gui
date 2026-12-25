@@ -1183,7 +1183,7 @@ dialog [role="alert"] {
   display: none;
 }
 
-/* GitHub ページへのリンク（ログイン画面と設定の「メンテナンス」）。 */
+/* GitHub ページへのリンク（ログイン画面と経路の最初の画面）。 */
 .github-link {
   margin: 0;
   text-align: center;

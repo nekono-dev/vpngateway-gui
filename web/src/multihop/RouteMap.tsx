@@ -18,7 +18,7 @@ interface Props {
   selectedId?: string;
   compact: boolean;
   connected: boolean;
-  // 段を追加できるか（接続中・処理中は追加できない）。
+  // 段を追加できるか（処理中や、足した段をまだ経路に加えていない間は追加できない）。
   canAdd: boolean;
   onOpen: (id: string) => void;
   onAdd: () => void;

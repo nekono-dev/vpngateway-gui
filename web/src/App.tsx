@@ -12,6 +12,7 @@ import { SessionCard } from "./components/dashboard/SessionCard";
 import { DisconnectButton } from "./components/dashboard/DisconnectButton";
 import { ConnectButton } from "./components/dashboard/ConnectButton";
 import { ProviderSelector } from "./components/dashboard/ProviderSelector";
+import { GithubLink } from "./components/GithubLink";
 import { SettingsDialog } from "./components/dashboard/SettingsDialog";
 import { ConnectionLogDialog } from "./components/dashboard/ConnectionLogDialog";
 import { ThemeToggleButton } from "./components/theme/ThemeToggleButton";
@@ -24,6 +25,7 @@ import {
   deleteV1ConnectionChain,
   patchV1ConnectionChainHopsPosition,
   postV1ConnectionChain,
+  postV1ConnectionChainHops,
   putV1Connection,
   putV1ConnectionLocationsLocationIdFavorite,
   putV1ProvidersActive,
@@ -74,6 +76,8 @@ export function App({ onLogout }: Props) {
   const isWide = useWideLayout();
   // 直前に削除した段を元に戻すための、削除する前の段の並び。
   const [removed, setRemoved] = useState<{ number: number; hops: HopDraft[] }>();
+  // 接続中に足した、まだ経路に加えていない段。
+  const [addedHop, setAddedHop] = useState<HopDraft>();
   const [isSavedOpen, setIsSavedOpen] = useState(false);
   // 段の変更・遮断の解除の実行中の印。
   const [routeBusy, setRouteBusy] = useState<"apply" | "unblock">();
@@ -137,7 +141,17 @@ export function App({ onLogout }: Props) {
   // 多段の経路が切れた・つなげなかったために、通信を止めている状態。
   const chainBlocked = chain?.state === "disconnected" && chain.traffic === "blocked" && (relayHops(chain).length > 0 || chain.lastDrop !== undefined);
   // 画面に出す段。段の無い接続の間は、下書きに段が残っていても実際の経路に合わせて出さない。
-  const hops = connection?.status === "connected" && !chainConnected ? NO_HOPS : draft.hops;
+  const isConnected = connection?.status === "connected";
+  const routeHops = isConnected && !chainConnected ? NO_HOPS : draft.hops;
+  const pendingHop = isConnected && !chain?.hops.some((hop) => hop.hopId === addedHop?.hopId) ? addedHop : undefined;
+  const hops = useMemo(() => (pendingHop ? [...routeHops, pendingHop] : routeHops), [routeHops, pendingHop]);
+  // 足した段が経路に入ったら、下書きの側で扱う。加える前に切れた・加えるのに失敗したときは、次の接続で使えるよう下書きに残す。
+  useEffect(() => {
+    if (!addedHop || !connection) return;
+    if (!isConnected) updateDraft((current) => ({ hops: [...current.hops.filter((hop) => hop.hopId !== addedHop.hopId), addedHop] }));
+    else if (chain?.state !== "connected" || pendingHop) return;
+    setAddedHop(undefined);
+  }, [addedHop, connection, isConnected, chain, pendingHop, updateDraft]);
   const multihop = hops.length > 0 || chainConnected || chainBlocked;
   // 接続ボタンの対象は、利用者が選んだ接続先。選んでいなければ現在の接続先、それも無ければ下書きの出口。
   const targetId = selectedId ?? currentId ?? (draft.exit.provider === activeProviderId ? draft.exit.locationId : undefined);
@@ -189,12 +203,21 @@ export function App({ onLogout }: Props) {
   function addHop(): void {
     if (activeProviderId === undefined) return;
     // 出口のすぐ手前に、出口と同じベンダーで足す。
-    const hop = newHop(draft.hops, activeProviderId);
-    updateDraft({ hops: [...draft.hops, hop], ...(targetId === undefined ? {} : { exit: { provider: activeProviderId, locationId: targetId } }) });
+    const hop = newHop(hops, activeProviderId);
+    if (isConnected) {
+      // 出口だけの接続では、前に使った段が下書きに残っていても、今の経路（段なし）に合わせる。
+      if (!chainConnected) updateDraft({ hops: [] });
+      setAddedHop(hop);
+    } else updateDraft({ hops: [...draft.hops, hop], ...(targetId === undefined ? {} : { exit: { provider: activeProviderId, locationId: targetId } }) });
     openStop(hop.hopId);
   }
 
   function removeHop(index: number): void {
+    if (pendingHop) {
+      setAddedHop(undefined);
+      setOpenedStop(undefined);
+      return;
+    }
     setRemoved({ number: index + 1, hops: draft.hops });
     updateDraft({ hops: draft.hops.filter((_, position) => position !== index) });
     setOpenedStop(undefined);
@@ -216,16 +239,17 @@ export function App({ onLogout }: Props) {
     const base = { id: hop.hopId, title: `${index + 1}段目`, providerName: nameOfProvider(provider) };
     const destination = describeHopDestination(hop);
     const running = chain?.hops.find((item) => item.hopId === hop.hopId);
-    if (chainConnected) {
+    const state = provider === undefined ? undefined : hopDevices.stateOf({ hopId: hop.hopId, provider });
+    const needsLogin = state?.kind === "absent" || (state?.kind === "ready" && state.session.loggedIn === false);
+    if (chainConnected && hop !== pendingHop) {
       if (!running) return { ...base, destination, status: { label: "外れています", tone: "danger" } };
       if (!matchesRunning(hop, running, activeProviderId)) return { ...base, destination, status: { label: "未反映の変更", tone: "warn" } };
       const status = running.state === "connected" ? { label: "接続中", tone: "ok" as const } : running.state === "disconnected" ? { label: "切断", tone: "danger" as const } : { label: "確認中", tone: "muted" as const };
       return { ...base, destination: running.locationId ? formatLocationId(running.locationId) : destination, status };
     }
     if (chainBlocked && chain?.lastDrop?.hopId === hop.hopId) return { ...base, destination, status: { label: "切断", tone: "danger" } };
-    const state = provider === undefined ? undefined : hopDevices.stateOf({ hopId: hop.hopId, provider });
-    if (state?.kind === "absent" || (state?.kind === "ready" && state.session.loggedIn === false)) return { ...base, destination, status: { label: "ログインが必要", tone: "warn" } };
-    return { ...base, destination };
+    if (needsLogin) return { ...base, destination, status: { label: "ログインが必要", tone: "warn" } };
+    return hop === pendingHop ? { ...base, destination, status: { label: "未反映", tone: "warn" } } : { ...base, destination };
   }
 
   const exitCity = [...cityList.cities, ...singleCities, ...favorites].find((item) => item.id === targetId);
@@ -271,16 +295,17 @@ export function App({ onLogout }: Props) {
     return taken;
   }
 
-  /** 接続中の経路の 1 つの段へ、下書きの指定を反映する（その段から出口までつなぎ直す）。 */
-  async function applyHop(hop: HopDraft, position: number): Promise<void> {
+  /** 接続中の経路の 1 つの段へ、下書きの指定を反映する（その段から出口までつなぎ直す）。position が無ければ、出口のすぐ手前に新しく加える。 */
+  async function applyHop(hop: HopDraft, position?: number): Promise<void> {
+    const operation = position === undefined ? "段の追加" : "段の変更";
     setRouteBusy("apply");
     try {
       const locationId = hopLocationId(hop);
-      const response = await patchV1ConnectionChainHopsPosition(position, { selection: hop.selection, provider: hop.provider, onFailure: hop.onFailure, ...(locationId === undefined ? {} : { manualLocationId: locationId }) });
-      if (response.status === 200) notifySuccess("段の変更を反映しました");
-      else notifyError(describeApiError(response.status, response.data, "段の変更に失敗しました"));
+      const response = position === undefined ? await postV1ConnectionChainHops(hop) : await patchV1ConnectionChainHopsPosition(position, { selection: hop.selection, provider: hop.provider, onFailure: hop.onFailure, ...(locationId === undefined ? {} : { manualLocationId: locationId }) });
+      if (response.status === 200) notifySuccess(position === undefined ? "段を経路に加えました" : "段の変更を反映しました");
+      else notifyError(describeApiError(response.status, response.data, `${operation}に失敗しました`));
     } catch (caughtError) {
-      notifyError(describeThrownError(caughtError, "段の変更に失敗しました"));
+      notifyError(describeThrownError(caughtError, `${operation}に失敗しました`));
     } finally {
       setRouteBusy(undefined);
       refresh();
@@ -450,7 +475,7 @@ export function App({ onLogout }: Props) {
     if (submitting === "connect") return hops.length > 0 ? "入口から順に接続しています（最大2分ほど）" : "接続しています";
     if (!connection || chainBlocked) return undefined;
     // 切れた段を外して続けている間は、残っている段だけを数える。
-    const count = (chainConnected ? relayHops(chain).length : hops.length) + 1;
+    const count = (isConnected ? relayHops(chain).length : hops.length) + 1;
     if (connection.status === "connected") return count > 1 ? `VPN を${count}つ通しています` : "出口だけで接続しています";
     if (problem) return problem.id === "exit" && isExitOnly ? problem.text : <button type="button" className="route-problem" onClick={() => openStop(problem.id)}>{problem.text}</button>;
     return count > 1 ? `VPN を${count}つ通して接続します` : "出口だけで接続します";
@@ -612,12 +637,12 @@ export function App({ onLogout }: Props) {
               selectedId={isWide ? selectedHop?.hopId ?? "exit" : undefined}
               compact={isExitOnly && !isWide}
               connected={connection?.status === "connected"}
-              canAdd={!isBusy && activeProviderId !== undefined && connection !== undefined && connection.status !== "connected"}
+              canAdd={!isBusy && activeProviderId !== undefined && connection !== undefined && (!isConnected || (chain !== undefined && !pendingHop && chain.lastDrop?.action !== "continued"))}
               onOpen={openStop}
               onAdd={addHop}
               onOpenSaved={() => setIsSavedOpen(true)}
             />
-            {chainConnected ? <p className="hint">段の追加・削除・並べ替えは、切断してから行えます。</p> : null}
+            {chainConnected ? <p className="hint">段の削除・並べ替えは、切断してから行えます。</p> : null}
             {isExitOnly && !isWide ? (exitNeedsLogin ? exitSettings : exitList) : null}
           </section>
         ) : null}
@@ -625,6 +650,7 @@ export function App({ onLogout }: Props) {
           <section className="route-pane route-pane-list" aria-label="設定">
             {isWide ? null : <button type="button" autoFocus className="route-back" onClick={closeStop}>← 経路に戻る</button>}
             {selectedHop && selectedHopProvider && providers ? (() => {
+              const isPending = selectedHop === pendingHop;
               const running = chainConnected ? chain?.hops.find((hop) => hop.hopId === selectedHop.hopId) : undefined;
               return (
                 <HopPanel
@@ -635,13 +661,16 @@ export function App({ onLogout }: Props) {
                   devices={hopDevices}
                   taken={takenLocations(selectedIndex)}
                   currentId={running?.provider === selectedHopProvider.id ? running.locationId : undefined}
-                  active={chainConnected}
                   loginLocked={chainBlocked || running?.provider === selectedHopProvider.id}
-                  disabled={isBusy || (chainConnected && !running)}
-                  apply={running && !matchesRunning(selectedHop, running, activeProviderId) ? { busy: routeBusy === "apply", run: () => void applyHop(selectedHop, running.position) } : undefined}
-                  onChange={(next) => updateDraft({ hops: draft.hops.map((hop, index) => (index === selectedIndex ? next : hop)) })}
-                  onMove={() => moveTowardEntry(selectedIndex)}
-                  onRemove={() => removeHop(selectedIndex)}
+                  disabled={isBusy || (chainConnected && !running && !isPending)}
+                  apply={isPending
+                    ? { label: `${selectedIndex + 1}段目を経路に加える`, hint: "この段と出口をつなぎ直します。その間は通信が止まり、失敗すると止めたままになります。", busy: routeBusy === "apply", run: () => void applyHop(selectedHop) }
+                    : running && !matchesRunning(selectedHop, running, activeProviderId)
+                      ? { label: `${selectedIndex + 1}段目の変更を反映`, hint: "この段から出口までつなぎ直します。", busy: routeBusy === "apply", run: () => void applyHop(selectedHop, running.position) }
+                      : undefined}
+                  onChange={(next) => isPending ? setAddedHop(next) : updateDraft({ hops: draft.hops.map((hop, index) => (index === selectedIndex ? next : hop)) })}
+                  onMove={isConnected || selectedIndex === 0 ? undefined : () => moveTowardEntry(selectedIndex)}
+                  onRemove={isConnected && !isPending ? undefined : () => removeHop(selectedIndex)}
                 />
               );
             })() : (
@@ -654,6 +683,7 @@ export function App({ onLogout }: Props) {
           </section>
         ) : null}
       </div>
+      {isEditing ? null : <GithubLink />}
       <SettingsDialog open={isSettingsOpen} onClose={() => setIsSettingsOpen(false)} defaultExplicitProxyAllowedCidr={data?.gateway?.lanCidr} />
       <SavedRoutesDialog
         open={isSavedOpen}

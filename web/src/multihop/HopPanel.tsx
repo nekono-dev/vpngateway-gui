@@ -16,19 +16,18 @@ interface Props {
   devices: HopDevices;
   taken: ReadonlyMap<string, string>;
   currentId?: string;
-  // 経路が接続中か（段の削除・並べ替えを止める）。
-  active: boolean;
   // 経路が段を使っている間は、ログイン・ログアウトできない。
   loginLocked: boolean;
   disabled: boolean;
   // 接続中の経路へ反映する操作。反映するものが無ければ省略する。
-  apply?: { busy: boolean; run: () => void };
+  apply?: { label: string; hint: string; busy: boolean; run: () => void };
   onChange: (hop: HopDraft) => void;
-  onMove: () => void;
-  onRemove: () => void;
+  // 入口側への移動と削除。できないときは省略する。
+  onMove?: () => void;
+  onRemove?: () => void;
 }
 
-export function HopPanel({ hop, number, provider, providers, devices, taken, currentId, active, loginLocked, disabled, apply, onChange, onMove, onRemove }: Props) {
+export function HopPanel({ hop, number, provider, providers, devices, taken, currentId, loginLocked, disabled, apply, onChange, onMove, onRemove }: Props) {
   const target = { hopId: hop.hopId, provider: provider.id };
   const key = `${provider.id}:${hop.hopId}`;
   const state = devices.stateOf(target);
@@ -40,12 +39,8 @@ export function HopPanel({ hop, number, provider, providers, devices, taken, cur
     <>
       <div className="route-heading">
         <h2>{number}段目の設定</h2>
-        {active ? null : (
-          <>
-            {number > 1 ? <button type="button" aria-label={`${number}段目を入口側へ移す`} disabled={disabled} onClick={onMove}>入口側へ</button> : null}
-            <button type="button" className="danger" disabled={disabled} onClick={onRemove}>{number}段目を削除</button>
-          </>
-        )}
+        {onMove ? <button type="button" aria-label={`${number}段目を入口側へ移す`} disabled={disabled} onClick={onMove}>入口側へ</button> : null}
+        {onRemove ? <button type="button" className="danger" disabled={disabled} onClick={onRemove}>{number}段目を削除</button> : null}
       </div>
       <div className="route-hop-settings">
         <label>
@@ -74,8 +69,8 @@ export function HopPanel({ hop, number, provider, providers, devices, taken, cur
       ) : login}
       {apply ? (
         <div className="route-apply">
-          <button type="button" className="primary" disabled={disabled || !loggedIn} onClick={apply.run}>{apply.busy ? "つなぎ直しています..." : `${number}段目の変更を反映`}</button>
-          <span className="hint">この段から出口までつなぎ直します。</span>
+          <button type="button" className="primary" disabled={disabled || !loggedIn} onClick={apply.run}>{apply.busy ? "つなぎ直しています..." : apply.label}</button>
+          <span className="hint">{apply.hint}</span>
         </div>
       ) : null}
     </>

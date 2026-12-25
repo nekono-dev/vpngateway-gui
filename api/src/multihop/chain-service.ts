@@ -1,9 +1,9 @@
-// 責務: 経路の要求（接続・切断・状態・入口 1 段の変更）と、今の接続系の操作（出口の段コンテナに対する接続・切断・状態）を受け付ける。入口のある要求は、段ごとの計画を作ってから確立・張り直しへ渡す。状態は保存された経路（route.json）から返し、接続状態の唯一の持ち主として、経路の操作と提供元の切替を 1 本の順番待ち（routeQueue）で直列に実行する。計画は順番待ちの外で作る（候補の取得が順番待ちを使うため）。失敗は段の位置と固定の理由で返す。HTTP の形式は持たない。
+// 責務: 経路の要求（接続・切断・状態・入口 1 段の変更と追加）と、今の接続系の操作（出口の段コンテナに対する接続・切断・状態）を受け付ける。入口のある要求は、段ごとの計画を作ってから確立・張り直しへ渡す。状態は保存された経路（route.json）から返し、接続状態の唯一の持ち主として、経路の操作と提供元の切替を 1 本の順番待ち（routeQueue）で直列に実行する。計画は順番待ちの外で作る（候補の取得が順番待ちを使うため）。失敗は段の位置と固定の理由で返す。HTTP の形式は持たない。
 
 import type { Provider } from "../providers/provider-registry.js";
 import type { ConnectionPutBody, ConnectionStatus } from "../schemas/connection.js";
 import type { ChainChange, ChainHopStatus, ChainStatus } from "../schemas/connection-chain.js";
-import type { ChainSpec } from "./chain-spec.js";
+import type { ChainSpec, HopSpec } from "./chain-spec.js";
 import type { ChainPlan, HopPlan } from "./chain-planner.js";
 import { routeQueue, type OperationQueue } from "./operation-queue.js";
 import { rerouteStart, type RouteFailureReason } from "./route-controller.js";
@@ -50,7 +50,7 @@ export interface ExitOperations {
   establish(body: ConnectionPutBody, options?: { keepHops: boolean }): Promise<ExitEstablishResult>;
   /** 入口のある経路（計画）を確立する。接続中の経路があれば、全段を張り直す。 */
   establishRoute(input: { plan: ChainPlan; spec: ChainSpec }): Promise<ExitEstablishResult>;
-  /** 接続中の経路を、位置 from から出口まで張り直す（入口 1 段の変更）。 */
+  /** 接続中の経路を、位置 from から出口まで張り直す（入口 1 段の変更・追加）。 */
   reroute(input: { plan: ChainPlan; spec: ChainSpec; from: number }): Promise<ExitEstablishResult>;
   disconnect(provider?: Provider): Promise<ConnectionStatus>;
   /** 出口のログアウトの前に、多段の経路を遮断にして全段を待機に戻す（単段と別の提供元の経路には何もしない）。失敗は例外。 */
@@ -265,22 +265,40 @@ export class ChainService {
         return change.selection === "manual" ? { ...base, selection: "manual" as const, manualLocationId: change.manualLocationId as string } : { ...base, selection: change.selection };
       }),
     };
-    // 変える段だけ決め直し、他の段は既存の接続先を保つ（pinned）。計画は順番待ちの外で作る。
-    const pinned = before.plan.hops.map((hop, index) => (index === hopIndex ? undefined : hop));
+    // 変える段だけ決め直し、他の段は既存の接続先を保つ（pinned）。
+    return this.replan(before, nextSpec, before.plan.hops.map((hop, index) => (index === hopIndex ? undefined : hop)), position);
+  }
+
+  /**
+   * 接続中の経路の、出口のすぐ手前に段を 1 つ加える。入口側の段の接続は保ち、加えた段と出口だけをつなぎ直す。
+   * 出口だけの接続にも加えられる（多段の経路になる）。接続中でなければ、route-not-connected で拒否する。
+   */
+  async addHop(hop: HopSpec): Promise<ChainStatus> {
+    const before = loadRoute().route;
+    if (before.intent !== "connected" || before.plan === undefined || before.spec === undefined) {
+      throw new ChainRequestError(409, "route-not-connected", "経路が接続中でないため、段を追加できません");
+    }
+    const nextSpec: ChainSpec = { ...before.spec, hops: [...before.spec.hops, hop] };
+    assertUniqueHopIds(nextSpec);
+    return this.replan(before, nextSpec, [...before.plan.hops, undefined], before.plan.hops.length + 1);
+  }
+
+  /**
+   * 接続中の経路（before）を、新しい指定へ張り直す。pinned の段は既存の接続先を保ち、最初に違う段から出口までをつなぎ直す。
+   * 計画は順番待ちの外で作り、その間に経路が変わっていたら route-changed で拒否する。position は、その拒否に付ける段の位置。
+   */
+  private async replan(before: RouteRecord, nextSpec: ChainSpec, pinned: ReadonlyArray<HopPlan | undefined>, position: number): Promise<ChainStatus> {
     const planned = await this.plan(nextSpec, pinned);
     if (!planned.ok) throw planError(planned.error);
     const beforeJson = JSON.stringify(before);
     const result = await this.queue.run(async () => {
       const current = loadRoute().route;
       // 計画を作った後に経路が変わっていたら（別の操作や段の切断）、古い計画で張り直さない。
-      if (JSON.stringify(current) !== beforeJson) {
+      if (JSON.stringify(current) !== beforeJson || current.plan === undefined) {
         throw new ChainRequestError(409, "route-changed", "経路が変わったため、段を変更できません。もう一度お試しください", position);
       }
-      if (current.intent !== "connected" || current.plan === undefined) {
-        throw new ChainRequestError(409, "route-not-connected", "経路が接続中でないため、段を変更できません", position);
-      }
-      // 出口の計画（保存の国・接続先名）は保つ。変えるのは入口の段だけ。
-      const nextPlan: ChainPlan = { hops: planned.value.hops, exit: current.plan.exit };
+      // 出口の計画（保存の国・接続先名）は保つ。変えるのは入口の段と、出口の位置だけ。
+      const nextPlan: ChainPlan = { hops: planned.value.hops, exit: { ...current.plan.exit, position: planned.value.hops.length + 1 } };
       const from = rerouteStart(current.plan, nextPlan);
       if (from === undefined) {
         // 接続先は変わらない（選び方だけの変更）。張り直しは要らないため、指定と計画だけを保存する。
