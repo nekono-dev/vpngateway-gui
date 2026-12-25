@@ -9,11 +9,10 @@
 //   /runners/<ベンダーID>/*    : 既存ランナーのUDSへ転送（gateway-channel/runner-forward.ts）
 //   /runners/<ベンダーID>/<段ID>/* : 段ランナーのUDSへ転送
 
-import type { IncomingMessage, ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { logAuditEvent } from "./lib/audit-event.js";
 import { readRequestBody, sendJson } from "./lib/http-json.js";
 import { handleHostRebootRequest } from "./host-control/host-reboot-handler.js";
-import { createGatewayChannelServer } from "./gateway-channel/control-server.js";
 import { listenOnGatewaySocket, type GatewaySocketListener } from "./gateway-channel/server.js";
 import { matchRunnerPath, forwardToRunner } from "./gateway-channel/runner-forward.js";
 import { ensureIpForwardEnabled, isIpForwardEnabled } from "./network/ip-forward.js";
@@ -238,8 +237,8 @@ const handleGatewayRequest = createGatewayRequestHandler({
   return true;
 });
 
-// Gateway 制御は UDS だけで受け付ける。TLS OFF はHTTP、ON は必須client証明書検証付きmTLS。
-const gatewaySocketServer = createGatewayChannelServer(handleGatewayRequest);
+// Gateway 制御は UDS だけで受け付ける（HTTP）。
+const gatewaySocketServer = createServer(handleGatewayRequest);
 
 // ホストのIPフォワーディング設定確認・補正（インストールスクリプト未実行環境向けフォールバック）。
 // Dockerはコンテナの/proc/sysを読み取り専用でマウントするため、このコンテナからの補正は実際には

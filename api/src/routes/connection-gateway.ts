@@ -4,8 +4,7 @@
 // プロキシ未応答（ProxyUnavailableError/ProxyTimeoutError）はapp.tsのエラーハンドラで502/504になる。
 
 import type { FastifyPluginAsyncTypebox } from "@fastify/type-provider-typebox";
-import { Type } from "@sinclair/typebox";
-import { ErrorResponseSchema, GatewayProtectionMismatchResponseSchema } from "../schemas/connection.js";
+import { ErrorResponseSchema } from "../schemas/connection.js";
 import { GatewayStatusSchema } from "../schemas/gateway.js";
 import { fetchProxyStatus } from "../proxy-client/proxy-client.js";
 
@@ -16,7 +15,7 @@ export const registerConnectionGatewayRoute: FastifyPluginAsyncTypebox = async (
       schema: {
         response: {
           200: GatewayStatusSchema,
-          502: Type.Union([ErrorResponseSchema, GatewayProtectionMismatchResponseSchema]),
+          502: ErrorResponseSchema,
           504: ErrorResponseSchema,
         },
       },

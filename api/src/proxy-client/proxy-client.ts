@@ -1,19 +1,17 @@
-// 責務: APIコンテナから、Gateway 制御 UDS（HTTP または任意 mTLS）へ、runner 宛（コマンド実行・利用可否）と
+// 責務: APIコンテナから、Gateway 制御 UDS（HTTP）へ、runner 宛（コマンド実行・利用可否）と
 // ネットワーク機能宛（設定反映・稼働状況・接続状態の再確認）の要求を送信する。
 // 「ゲートウェイとの内部通信仕様」参照。この経路はOpenAPI非公開の内部チャネル。
 // API と Gateway は専用 UDS と1つのHTTP/1.1 keep-alive接続プールを共有し、runnerごとの個別プールは持たない。
 
 import { Agent } from "undici";
-import { connect as connectTls } from "node:tls";
 import { Type, type Static } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 import { GatewayStatusSchema, type GatewayStatus } from "../schemas/gateway.js";
 import { GatewaySettingsResultSchema, type GatewaySettingsResult } from "../schemas/settings.js";
-import { GatewayUnreachableError, ProxyUnavailableError, ProxyTimeoutError, GatewayProtectionMismatchError, HostControlUnavailableError, RebootAlreadyRequestedError } from "../errors.js";
-import { loadGatewayTransportOptions } from "./gateway-tls-options.js";
+import { GatewayUnreachableError, ProxyUnavailableError, ProxyTimeoutError, HostControlUnavailableError, RebootAlreadyRequestedError } from "../errors.js";
 import { getActiveProvider } from "../providers/active-provider-store.js";
 
-const gatewayTransport = loadGatewayTransportOptions();
+const GATEWAY_SOCKET_PATH = process.env.GATEWAY_SOCKET_PATH ?? "/run/vpngw-gateway/gateway.sock";
 
 // Gateway は別コンテナ・別プロセスで動くため、TypeScriptの型だけでは実際のレスポンス形状を保証できない
 // （バージョン不一致・実装ミス等でプロトコルが乖離する可能性がある）。UDS経由の内部通信とはいえ、
@@ -24,13 +22,10 @@ const ExecResultSchema = Type.Object({
   stderr: Type.String(),
 });
 
-// 証明書ファイルの読み込みは、モジュール読み込み時ではなく初回リクエスト時まで遅延させる（証明書未配置の
-// 環境でもモジュール自体は読み込めるようにするため。失敗時はProxyUnavailableError等へ変換される呼び出し元の
-// try/catchが自然に効く）。
 let gatewayAgent: Agent | undefined;
 function getGatewayAgent(): Agent {
   if (!gatewayAgent) {
-    gatewayAgent = new Agent({ connect: gatewayTransport.connect });
+    gatewayAgent = new Agent({ connect: { socketPath: GATEWAY_SOCKET_PATH } });
   }
   return gatewayAgent;
 }
@@ -39,35 +34,6 @@ let reconnectDelayMs = 100;
 let reconnectAt = 0;
 // 失敗が続く間の再接続待機は100msから倍増し、負荷を抑えるため5秒で頭打ちにする。
 const MAX_RECONNECT_DELAY_MS = 5000;
-
-const GATEWAY_TLS_DIAGNOSTIC_CATEGORIES: Readonly<Record<string, string>> = {
-  UNABLE_TO_VERIFY_LEAF_SIGNATURE: "certificate_authority_invalid",
-  SELF_SIGNED_CERT_IN_CHAIN: "certificate_authority_invalid",
-  DEPTH_ZERO_SELF_SIGNED_CERT: "certificate_authority_invalid",
-  UNABLE_TO_GET_ISSUER_CERT: "certificate_authority_invalid",
-  UNABLE_TO_GET_ISSUER_CERT_LOCALLY: "certificate_authority_invalid",
-  CERT_HAS_EXPIRED: "certificate_expired",
-  CERT_NOT_YET_VALID: "certificate_not_yet_valid",
-  ERR_TLS_CERT_ALTNAME_INVALID: "certificate_name_mismatch",
-  ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED: "client_certificate_rejected",
-  ERR_SSL_TLSV1_ALERT_CERTIFICATE_REQUIRED: "client_certificate_rejected",
-};
-
-/** TLS の検証失敗だけを、秘密情報を含めず運用ログへ記録する。 */
-function logGatewayTlsFailure(error: unknown): void {
-  const visited = new Set<unknown>();
-  let current = error;
-  while (current instanceof Error && !visited.has(current)) {
-    visited.add(current);
-    const code = (current as NodeJS.ErrnoException).code;
-    const category = code === undefined ? undefined : GATEWAY_TLS_DIAGNOSTIC_CATEGORIES[code];
-    if (code !== undefined && category !== undefined) {
-      console.warn(JSON.stringify({ level: "warn", event: "gateway_tls_validation_failed", code, category }));
-      return;
-    }
-    current = (current as Error & { cause?: unknown }).cause;
-  }
-}
 
 interface GatewayDeadline {
   expiresAt: number;
@@ -96,17 +62,13 @@ async function requestGateway(options: Parameters<Agent["request"]>[0], deadline
   try {
     const response = await getGatewayAgent().request({
       ...options,
-      origin: gatewayTransport.origin,
+      origin: "http://gateway",
       ...(deadline === undefined ? {} : { signal: deadline.signal }),
     });
     reconnectDelayMs = 100;
     reconnectAt = 0;
     return response;
   } catch (error) {
-    logGatewayTlsFailure(error);
-    if (gatewayTransport.origin.startsWith("http://") && hasWrittenRequest(error) && await isTlsListener()) {
-      throw new GatewayProtectionMismatchError("API と Gateway の通信保護設定が一致しません");
-    }
     const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
     if (code === "ENOENT" || code === "ECONNREFUSED" || code === "ECONNRESET") {
       reconnectAt = Date.now() + reconnectDelayMs;
@@ -114,46 +76,6 @@ async function requestGateway(options: Parameters<Agent["request"]>[0], deadline
     }
     throw error;
   }
-}
-
-/** エラーに含まれる socket 情報で、接続後に要求を書き込んだ失敗だけを選ぶ。 */
-function hasWrittenRequest(error: unknown): boolean {
-  let current: unknown = error;
-  const visited = new Set<unknown>();
-  while (current instanceof Error && !visited.has(current)) {
-    visited.add(current);
-    const socket = (current as Error & { socket?: { bytesWritten?: number } }).socket;
-    if (socket && typeof socket.bytesWritten === "number" && socket.bytesWritten > 0) return true;
-    current = (current as Error & { cause?: unknown }).cause;
-  }
-  return false;
-}
-
-/** HTTP 要求後の reset 時だけ、同じ UDS へ TLS ClientHello を送り listener の方式を確認する。 */
-function isTlsListener(): Promise<boolean> {
-  return new Promise((resolve) => {
-    let settled = false;
-    const socket = connectTls({
-      path: gatewayTransport.socketPath,
-      servername: "GATEWAY_TLS_SERVER_NAME" in process.env ? process.env.GATEWAY_TLS_SERVER_NAME : "gateway.local",
-      rejectUnauthorized: false,
-    });
-    const finish = (isTls: boolean) => {
-      if (settled) return;
-      settled = true;
-      socket.destroy();
-      resolve(isTls);
-    };
-    socket.setTimeout(500, () => finish(false));
-    socket.once("secureConnect", () => finish(true));
-    socket.once("error", (error: NodeJS.ErrnoException) => {
-      // 接続できずに終わった socket は、型の定義と違って null を返す（proxy の再起動中など）。
-      const certificate = socket.getPeerCertificate() as ReturnType<typeof socket.getPeerCertificate> | null;
-      const receivedCertificate = certificate?.raw !== undefined;
-      const receivedTlsAlert = error.code?.startsWith("ERR_SSL_TLSV1_ALERT") === true || /tlsv1 alert|tls alert/i.test(error.message);
-      finish(receivedCertificate || receivedTlsAlert);
-    });
-  });
 }
 
 export interface ExecInput {
@@ -577,31 +499,13 @@ export async function requestGatewayReboot(): Promise<void> {
   }
 }
 
-// ゲートウェイへ到達できない、または相互TLSの検証に失敗した（サーバ証明書の認証局が異なる・期限切れ・名前の不一致、
-// クライアント証明書の拒否による切断）ことを表すエラーコード。いずれも平文や検証省略へはフォールバックせず、
-// ゲートウェイ到達不能（502）として扱う。
-const GATEWAY_UNAVAILABLE_CODES = new Set([
-  "ENOENT",
-  "ECONNREFUSED",
-  "ECONNRESET",
-  "UND_ERR_SOCKET",
-  "EPROTO",
-  "ERR_TLS_CERT_ALTNAME_INVALID",
-  "SELF_SIGNED_CERT_IN_CHAIN",
-  "DEPTH_ZERO_SELF_SIGNED_CERT",
-  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
-  "UNABLE_TO_GET_ISSUER_CERT",
-  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
-  "CERT_HAS_EXPIRED",
-  "CERT_NOT_YET_VALID",
-  "ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED",
-  "ERR_SSL_TLSV1_ALERT_CERTIFICATE_REQUIRED",
-]);
+// ゲートウェイへ到達できないことを表すエラーコード。ゲートウェイ到達不能（502）として扱う。
+const GATEWAY_UNAVAILABLE_CODES = new Set(["ENOENT", "ECONNREFUSED", "ECONNRESET", "UND_ERR_SOCKET"]);
 
 /**
  * 目的: 通信エラーを、呼び出し元がHTTPステータスへ対応付けられる分類へ変換する。
  * 入力: error(undiciなどが投げた値)。
- * 出力: 到達不能・相互TLSの検証失敗はGatewayUnreachableError（ProxyUnavailableErrorの一種。502）、応答タイムアウトはProxyTimeoutError（504）、それ以外は元のエラー。
+ * 出力: 到達不能はGatewayUnreachableError（ProxyUnavailableErrorの一種。502）、応答タイムアウトはProxyTimeoutError（504）、それ以外は元のエラー。
  */
 function toProxyClientError(error: unknown): Error {
   const causes: Error[] = [];
@@ -615,14 +519,6 @@ function toProxyClientError(error: unknown): Error {
   const message = causes.map((item) => item.message).join(" ");
   if (causes.some((item) => item.name === "AbortError" || item.name === "TimeoutError") || /operation was aborted due to timeout/i.test(message)) {
     return new ProxyTimeoutError("proxy did not respond within timeout");
-  }
-  if (
-    codes.includes("ERR_SSL_WRONG_VERSION_NUMBER") ||
-    codes.includes("ERR_SSL_HTTP_REQUEST") ||
-    codes.includes("HPE_INVALID_CONSTANT") ||
-    ((codes.includes("EPROTO") || codes.includes("UND_ERR_SOCKET")) && /wrong version|http request|unknown protocol|expected http\//i.test(message))
-  ) {
-    return new GatewayProtectionMismatchError("API と Gateway の通信保護設定が一致しません");
   }
   if (code !== undefined && GATEWAY_UNAVAILABLE_CODES.has(code)) {
     return new GatewayUnreachableError("failed to connect to gateway control channel");

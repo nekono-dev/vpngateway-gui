@@ -47,13 +47,8 @@ run_static() {
       if (services.api.environment.GATEWAY_SOCKET_PATH !== "/run/vpngw-gateway/gateway.sock" || services.proxy.environment.GATEWAY_SOCKET_PATH !== "/run/vpngw-gateway/gateway.sock") throw new Error("UDS path mismatch");
       if (config.name !== process.env.EXPECTED_PROJECT) throw new Error(`project name ${config.name} != ${process.env.EXPECTED_PROJECT}`);
       for (const [name, volume] of Object.entries(config.volumes ?? {})) if (volume.name && !volume.name.startsWith(`${process.env.EXPECTED_PROJECT}_`)) throw new Error(`volume ${name} has unexpected project prefix`);
-      const tls = process.env.EXPECTED_TLS === "true";
       const webTlsMounts = mounts("web").filter((m) => m.target.startsWith("/run/vpngwgui/web-tls/"));
-      const apiTlsMounts = mounts("api").filter((m) => m.target.startsWith("/run/vpngwgui/gateway-tls/"));
-      const proxyTlsMounts = mounts("proxy").filter((m) => m.target.startsWith("/run/vpngwgui/gateway-tls/"));
       if (webTlsMounts.length !== (process.env.EXPECTED_WEB_TLS === "true" ? 2 : 0)) throw new Error("Web TLS mount set mismatch");
-      if (apiTlsMounts.length !== (tls ? 3 : 0) || proxyTlsMounts.length !== (tls ? 3 : 0)) throw new Error("Gateway TLS mount set mismatch");
-      if (services.api.environment.GATEWAY_TLS_ENABLED !== String(tls) || services.proxy.environment.GATEWAY_TLS_ENABLED !== String(tls)) throw new Error("Gateway TLS flags mismatch");
       if (services.web.environment.WEB_HTTPS_ENABLED !== String(process.env.EXPECTED_WEB_TLS === "true")) throw new Error("Web HTTPS flag mismatch");
       const expectedVendors = (process.env.EXPECTED_VENDORS ?? "").split(",").filter(Boolean);
       for (const vendor of ["runner-protonvpn", "runner-adguardvpn"]) {
@@ -80,19 +75,16 @@ run_static() {
       both) vendor_args='-f vendors/protonvpn/compose.yml -f vendors/adguardvpn/compose.yml'; expected=runner-protonvpn,runner-adguardvpn ;;
     esac
     for web_tls in false true; do
-      for gateway_tls in false true; do
-        set -- -f docker-compose.yml
-        # vendor_args は固定されたリポジトリ相対パスだけを含む。
-        # shellcheck disable=SC2086
-        set -- "$@" $vendor_args
-        [ "$web_tls" = true ] && set -- "$@" -f compose/web-tls.yml
-        [ "$gateway_tls" = true ] && set -- "$@" -f compose/api-tls.yml
-        label="Compose $vendor WebTLS=$web_tls GatewayTLS=$gateway_tls"
-        if WEB_HTTPS_ENABLED="$web_tls" GATEWAY_TLS_ENABLED="$gateway_tls" WEB_TLS_CERT_HOST_PATH=/tmp/web.crt WEB_TLS_KEY_HOST_PATH=/tmp/web.key GATEWAY_TLS_CA_HOST_PATH=/tmp/ca.crt GATEWAY_TLS_CLIENT_CERT_HOST_PATH=/tmp/client.crt GATEWAY_TLS_CLIENT_KEY_HOST_PATH=/tmp/client.key GATEWAY_TLS_SERVER_CERT_HOST_PATH=/tmp/server.crt GATEWAY_TLS_SERVER_KEY_HOST_PATH=/tmp/server.key docker compose -p vpngwgui "$@" config --quiet \
-          && EXPECTED_PROJECT=vpngwgui EXPECTED_TLS="$gateway_tls" EXPECTED_WEB_TLS="$web_tls" EXPECTED_VENDORS="$expected" WEB_PORT=${WEB_PORT:-80} WEB_HTTPS_ENABLED="$web_tls" GATEWAY_TLS_ENABLED="$gateway_tls" WEB_TLS_CERT_HOST_PATH=/tmp/web.crt WEB_TLS_KEY_HOST_PATH=/tmp/web.key GATEWAY_TLS_CA_HOST_PATH=/tmp/ca.crt GATEWAY_TLS_CLIENT_CERT_HOST_PATH=/tmp/client.crt GATEWAY_TLS_CLIENT_KEY_HOST_PATH=/tmp/client.key GATEWAY_TLS_SERVER_CERT_HOST_PATH=/tmp/server.crt GATEWAY_TLS_SERVER_KEY_HOST_PATH=/tmp/server.key node_contract vpngwgui "$@"; then
-          printf 'PASS %s\n' "$label"
-        else printf 'FAIL %s\n' "$label" >&2; failures=$((failures + 1)); fi
-      done
+      set -- -f docker-compose.yml
+      # vendor_args は固定されたリポジトリ相対パスだけを含む。
+      # shellcheck disable=SC2086
+      set -- "$@" $vendor_args
+      [ "$web_tls" = true ] && set -- "$@" -f compose/web-tls.yml
+      label="Compose $vendor WebTLS=$web_tls"
+      if WEB_HTTPS_ENABLED="$web_tls" WEB_TLS_CERT_HOST_PATH=/tmp/web.crt WEB_TLS_KEY_HOST_PATH=/tmp/web.key docker compose -p vpngwgui "$@" config --quiet \
+        && EXPECTED_PROJECT=vpngwgui EXPECTED_WEB_TLS="$web_tls" EXPECTED_VENDORS="$expected" WEB_PORT=${WEB_PORT:-80} WEB_HTTPS_ENABLED="$web_tls" WEB_TLS_CERT_HOST_PATH=/tmp/web.crt WEB_TLS_KEY_HOST_PATH=/tmp/web.key node_contract vpngwgui "$@"; then
+        printf 'PASS %s\n' "$label"
+      else printf 'FAIL %s\n' "$label" >&2; failures=$((failures + 1)); fi
     done
   done
 

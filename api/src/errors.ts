@@ -8,8 +8,6 @@ export class GatewayUnreachableError extends ProxyUnavailableError {}
 
 export class ProxyTimeoutError extends Error {}
 
-export class GatewayProtectionMismatchError extends Error {}
-
 export class CommandExecutionError extends Error {
   constructor(
     message: string,

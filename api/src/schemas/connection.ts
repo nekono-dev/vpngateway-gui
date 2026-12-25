@@ -34,15 +34,9 @@ export type ConnectionPutBody = Static<typeof ConnectionPutBodySchema>;
 export const ErrorResponseSchema = Type.Object({
   error: Type.String(),
   message: Type.Optional(Type.String()),
-  protectionModeMismatch: Type.Optional(Type.Boolean()),
   exitCode: Type.Optional(Type.Number()),
   stderr: Type.Optional(Type.String()),
   // 経路の失敗の段の位置（入口が 1、出口が最後）。多段の経路の失敗のときだけ付く。
   position: Type.Optional(Type.Integer({ minimum: 1 })),
 });
 
-export const GatewayProtectionMismatchResponseSchema = Type.Object({
-  error: Type.Literal("gateway_protection_mismatch"),
-  message: Type.Optional(Type.String()),
-  protectionModeMismatch: Type.Literal(true),
-});

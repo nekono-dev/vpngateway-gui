@@ -60,7 +60,6 @@ LAN_IFACE=br0
 VPN_PROVIDERS=
 WEB_PORT=80
 WEB_HTTPS_ENABLED=false
-GATEWAY_TLS_ENABLED=false
 ```
 
 `VPN_PROVIDERS` は有効にする runner のディレクトリ名をカンマ区切りで指定します。利用する各 runner の Compose fragment も追加します。例えば次の例では `adguardvpn` runner を選びます。
@@ -105,18 +104,15 @@ VPN の経路の各段は、段コンテナ（その段を動かす Docker コ�
 
 初回起動後は `http://<サーバーのアドレス>` を開きます（既定は 80 番ポート）。最初にアクセスした利用者が管理者アカウントを作成します。`WEB_PORT` を変更した場合は、`http://<サーバーのアドレス>:<ポート>` を開きます。Web HTTPS を有効にする場合は `WEB_PORT=443` を設定してください。
 
-## TLS 設定
+## Web の HTTPS
 
-| 通信区間 | 既定値 | 有効化 |
-|---|---|---|
-| ブラウザから Web | `WEB_HTTPS_ENABLED=false`（HTTP） | Web 用証明書と秘密鍵を用意し、`compose/web-tls.yml` を追加 |
-| API から Gateway | `GATEWAY_TLS_ENABLED=false`（UDS 上の HTTP） | Gateway の server 証明書・秘密鍵、API client 証明書・秘密鍵、信頼 CA を用意し、`compose/api-tls.yml` を追加 |
+既定では、ブラウザと Web の間は HTTP です。HTTPS にするには、Web 用の証明書と秘密鍵を用意し、`compose/web-tls.yml` を追加します。
 
-Web HTTPS と API→Gateway mTLS は独立した設定です。既定ではどちらも TLS 無効です。Web→API は同一ノード内部ネットワークの HTTP で、API の host port は公開しません。Web HTTPS を有効にしても API→Gateway の TLS は有効にならず、その逆も同様です。
+サーバの内部の通信（Web から API、API から Gateway）は、同じサーバの中だけで行うため暗号化しません。API のポートはサーバの外へ公開しません。
 
 証明書と秘密鍵は運用者が準備し、Compose に読み取り専用 mount します。秘密鍵をリポジトリや `.env` に置かず、ホスト上の保護された場所へ保存してください。`.env` にはファイルのホストパスを設定します。
 
-Web・API・Gateway（proxy）のコンテナは、いずれも UID・GID 10001 で動きます（proxy は起動時に root で共有 volume を整えたあと、UID・GID 10001 へ降格します）。Web 用の証明書・秘密鍵、API が読む API client 証明書・秘密鍵・信頼 CA、Gateway の server 証明書・秘密鍵は、すべてこの UID から読める権限にしてください。読めない場合、該当するサービスは起動に失敗します。
+Web・API・Gateway（proxy）のコンテナは、いずれも UID・GID 10001 で動きます（proxy は起動時に root で共有 volume を整えたあと、UID・GID 10001 へ降格します）。Web 用の証明書・秘密鍵は、この UID から読める権限にしてください。読めない場合、Web は起動に失敗します。
 
 ```sh
 # 例: 鍵を root 所有・グループ 10001 で読み取りだけ許可する
@@ -125,7 +121,7 @@ sudo chmod 0750 /etc/vpngwgui/tls
 sudo chmod 0640 /etc/vpngwgui/tls/*.crt /etc/vpngwgui/tls/*.key
 ```
 
-Web HTTPS の設定例です。証明書は PEM 形式とし、`WEB_PORT` は HTTPS 用に利用可能なポート（例: `8443`）を指定します。
+設定例です。証明書は PEM 形式とし、`WEB_PORT` は HTTPS 用に利用可能なポート（例: `8443`）を指定します。
 
 ```dotenv
 COMPOSE_FILE=docker-compose.yml:vendors/adguardvpn/compose.yml:compose/web-tls.yml
@@ -137,25 +133,15 @@ WEB_TLS_KEY_HOST_PATH=/etc/vpngwgui/tls/web.key
 
 ブラウザは `https://<サーバーのアドレス>:8443` で接続します。証明書の SAN はアクセスする名前または IP アドレスに一致させてください。
 
-API→Gateway mTLS を有効にする場合は、`GATEWAY_TLS_ENABLED=true` と `compose/api-tls.yml` を設定し、次のファイルパスを `.env` に指定します。
-
-```dotenv
-GATEWAY_TLS_ENABLED=true
-GATEWAY_TLS_CA_HOST_PATH=/etc/vpngwgui/tls/ca.crt
-GATEWAY_TLS_CLIENT_CERT_HOST_PATH=/etc/vpngwgui/tls/api-client.crt
-GATEWAY_TLS_CLIENT_KEY_HOST_PATH=/etc/vpngwgui/tls/api-client.key
-GATEWAY_TLS_SERVER_CERT_HOST_PATH=/etc/vpngwgui/tls/gateway-server.crt
-GATEWAY_TLS_SERVER_KEY_HOST_PATH=/etc/vpngwgui/tls/gateway-server.key
-GATEWAY_TLS_SERVER_NAME=gateway.local
-```
-
-証明書の SAN に `GATEWAY_TLS_SERVER_NAME` の値を含めます。CA と各証明書の発行・更新・安全な保管は運用者が行います。TLS の有効化・無効化や fragment の変更後は、必ず `config --quiet` で構成を確認してサービスを再作成してください。
+証明書の発行・更新・安全な保管は運用者が行います。HTTPS の有効化・無効化や fragment の変更後は、必ず `config --quiet` で構成を確認してサービスを再作成してください。
 
 ## 更新
 
 新しい版の tarball と sha256 ファイルを取得し、チェックサムを確認します。bundle には `api/`、`web/`、`proxy/`、`vendors/`、`compose/`、ホスト準備スクリプト、`.env.example`、`docker-compose.yml` など、イメージの build に必要な資材がすべて含まれます。Compose 資材や `compose/` だけでなく、bundle 全体を展開して既存の配布資材を置き換えてください。
 
 安全に更新するには、bundle を新しいディレクトリへ展開し、運用者が管理する `.env` をコピーします。`.env` に `COMPOSE_FILE` の選択があればそのまま引き継がれます。証明書を既存インストールディレクトリ内に置いている場合は、そのディレクトリも新しい場所へコピーし、`.env` の証明書パスがコピー先を指すようにします。証明書を `/etc/vpngwgui/tls` などインストールディレクトリ外に置いている場合は、移動せずそのまま使います。
+
+以前の版で API と Gateway の間の TLS（`compose/api-tls.yml`）を使っていた場合は、`.env` の `COMPOSE_FILE` から `compose/api-tls.yml` を外してください。`GATEWAY_TLS_*` は使われなくなったため、残っていても影響はありません。
 
 ```sh
 sha256sum -c vpngwgui-<版>.tar.gz.sha256
