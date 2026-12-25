@@ -2,7 +2,7 @@
 .env.example
 .dockerignore
 LICENSE
-LICENSE-jp
+docs/LICENSE-jp
 README.md
 docker-compose.yml
 package.json
