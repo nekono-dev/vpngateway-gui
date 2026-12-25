@@ -187,6 +187,8 @@ sudo docker compose -p vpngwgui down
 sudo compose/host-preparation.sh remove
 ```
 
+設定だけを控える場合は、Web UI の「設定」→「メンテナンス」→「設定を書き出す」で 1 つのファイルに保存し、「設定を読み込む」で戻します。ファイルには VPN のログイン情報、管理者アカウント、接続ログ、選択中のベンダーは含まれません。
+
 `down -v` は永続データを削除します。管理者アカウント、設定、お気に入り、監査ログ、runner の認証状態を含む named volume が削除され、復元できません。
 
 ```sh
