@@ -71,7 +71,7 @@ export function CityList({ cities, isLoading, isRefreshing, error, tab, hasServe
         {cities.length === 0 ? (isRefreshing ? null : <p className="hint">{query ? "該当する都市がありません。" : "都市がありません。"}</p>) : (
           <ul role="radiogroup" aria-label="都市" className="location-items">
             {cities.map((city) => (
-              <li key={city.id} className="location-item">
+              <li key={city.id} className={selectedId === city.id ? "location-item location-selected" : "location-item"}>
                 <label className="location-row">
                   <input type="radio" name="city" className="visually-hidden" checked={selectedId === city.id} disabled={disabled} onChange={() => tab === "fastest" ? onSelect(city.id) : onSelectCity(city.id)} />
                   <span className="location-iso">{city.country.toUpperCase()}</span>

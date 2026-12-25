@@ -17,7 +17,9 @@ export interface LocationsState {
   // 直近の取得が失敗した場合のみ。失敗時は古い一覧を残さない（接続操作を許さないため）。
   error: ErrorContent | undefined;
   refresh: () => void;
-  markLastConnected: (locationId: string) => void;
+  markLastConnected: (country: string) => void;
+  // お気に入りの登録・解除の成功後に、都市が1つだけの国の行の☆の表示を直す。
+  patchFavorite: (cityId: string, favorite: boolean) => void;
 }
 
 /**
@@ -89,11 +91,16 @@ export function useLocations(enabled: boolean, providerId?: string): LocationsSt
     void load();
   }, [enabled, providerId, load]);
 
-  const markLastConnected = useCallback((locationId: string) => {
+  const markLastConnected = useCallback((country: string) => {
     setLocations((current) =>
-      current.map((location) => ({ ...location, lastConnected: location.id === locationId })),
+      current.map((location) => ({ ...location, lastConnected: location.country === country })),
     );
   }, []);
 
-  return { isLoading, isRefreshing, locations, error, refresh: () => void load(), markLastConnected };
+  const patchFavorite = useCallback((cityId: string, favorite: boolean) => {
+    setLocations((current) => current.map((location) =>
+      location.singleCity?.id === cityId ? { ...location, singleCity: { ...location.singleCity, favorite } } : location));
+  }, []);
+
+  return { isLoading, isRefreshing, locations, error, refresh: () => void load(), markLastConnected, patchFavorite };
 }
