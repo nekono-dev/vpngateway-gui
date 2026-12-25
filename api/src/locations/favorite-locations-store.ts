@@ -27,7 +27,7 @@ function favoritesFile(providerId: string): string {
   return providerStatePath(providerId, "favorite-locations.json");
 }
 
-function isFavoriteLocation(value: unknown): value is FavoriteLocation {
+export function isFavoriteLocation(value: unknown): value is FavoriteLocation {
   if (typeof value !== "object" || value === null) return false;
   const item = value as Record<string, unknown>;
   return typeof item.id === "string" && matchesPattern(item.id, LOCATION_ID_PATTERN)
@@ -77,6 +77,19 @@ export function removeFavoriteLocation(providerId: string, locationId: string): 
   const items = readFavoriteLocations(providerId);
   const filtered = items.filter(({ id }) => id !== locationId);
   if (filtered.length !== items.length) writeFavorites(providerId, filtered);
+}
+
+/** お気に入りの一覧を丸ごと置き換える（設定の読み込みで使う）。1 件でも不正・重複・上限超過なら書き込まずに失敗する。 */
+export function replaceFavoriteLocations(providerId: string, items: FavoriteLocation[]): void {
+  assertFavoriteLocations(items);
+  writeFavorites(providerId, items);
+}
+
+/** お気に入りの一覧の形・重複・件数を確かめる。 */
+export function assertFavoriteLocations(items: FavoriteLocation[]): void {
+  if (!items.every(isFavoriteLocation)) throw new FavoriteLocationsError("invalid favorite location");
+  if (new Set(items.map(({ id }) => id)).size !== items.length) throw new FavoriteLocationsError("duplicate favorite location");
+  if (items.length > MAX_FAVORITE_LOCATIONS) throw new FavoriteLocationsError(`too many favorite locations (max ${MAX_FAVORITE_LOCATIONS})`);
 }
 
 function writeFavorites(providerId: string, items: FavoriteLocation[]): void {

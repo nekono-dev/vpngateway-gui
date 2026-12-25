@@ -20,6 +20,7 @@ import { LineListEditor } from "./LineListEditor";
 import { AccountSettingsDialog } from "./AccountSettingsDialog";
 import { RebootDialog } from "./RebootDialog";
 import { VerificationPanel } from "./verification/VerificationPanel";
+import { SettingsBackupPanel } from "./SettingsBackupPanel";
 import { UserLocationPanel } from "./UserLocationPanel";
 import { useVerification } from "../../hooks/useVerification";
 
@@ -423,6 +424,7 @@ export function SettingsDialog({
                     </button>
                   </div>
                   <UserLocationPanel />
+                  <SettingsBackupPanel hasUnsavedChanges={hasUnsavedChanges} />
                 </>
               ) : activeTab === "dnsResolver" ? (
                 <>
