@@ -118,5 +118,6 @@ export function describeHopDestination(hop: HopDraft): string {
 /** 接続中の段の接続先の表示名。自動接続の段は、つながった接続先を添える。どちらも無ければ fallback。 */
 export function describeRunningDestination(running: RunningHop, fallback: string): string {
   if (running.locationId) return formatLocationId(running.locationId);
-  return running.location ? `自動（${running.location}）` : fallback;
+  // 「サーバ名 in 地名」の形なら地名だけにする（狭い幅でも場所が読めるように）。
+  return running.location ? `${running.location.split(" in ").at(-1)}（自動）` : fallback;
 }
