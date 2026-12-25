@@ -30,6 +30,15 @@ export const CountryRowSchema = Type.Object({
   country: Type.String(),
   countryName: Type.String(),
   hasServerStage: Type.Boolean(),
+  // その国の都市名。分からないとき（サーバ一覧のキャッシュが無いなど）は省略する。
+  cities: Type.Optional(Type.Array(Type.String())),
+  // 都市が1つだけの国の、その都市。国の一覧から直接選ぶために使う。
+  singleCity: Type.Optional(Type.Object({
+    id: Type.String(),
+    city: Type.String(),
+    pingMs: Type.Optional(Type.Number()),
+    favorite: Type.Boolean(),
+  }, { additionalProperties: false })),
   distanceKm: Type.Optional(Type.Number()),
   favorite: Type.Boolean(),
   lastConnected: Type.Boolean(),

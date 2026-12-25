@@ -71,7 +71,7 @@ async function selectLocation(city: RegExp) {
   if (!countryName) throw new Error(`都市の国が未定義: ${city}`);
   const back = screen.queryByRole("button", { name: "‹ 国一覧" });
   if (back) await userEvent.click(back);
-  await userEvent.click(await screen.findByRole("radio", { name: countryName }));
+  await userEvent.click(await screen.findByRole("button", { name: countryName }));
   await userEvent.click(await screen.findByRole("radio", { name: city }));
 }
 
@@ -116,6 +116,20 @@ describe("App", () => {
     api.getV1Connection.mockResolvedValue(disconnected);
     await userEvent.click(screen.getByRole("button", { name: "切断" }));
     await waitFor(() => expect(screen.queryByText(/接続国:/)).not.toBeInTheDocument());
+  });
+
+  it("都市が1つだけの国は、国の一覧から直接選んで接続できる", async () => {
+    api.getV1ConnectionLocations.mockResolvedValue({ status: 200, data: [
+      { ...COUNTRY_ROWS[0], cities: ["Tokyo"], singleCity: { id: "jp-tokyo", city: "Tokyo", pingMs: 4, favorite: false } },
+      { ...COUNTRY_ROWS[2], cities: ["Las Vegas", "Miami"] },
+    ] });
+    api.putV1Connection.mockResolvedValueOnce({ status: 200, data: { status: "connected", country: "jp", location: "TOKYO", locationId: "jp-tokyo" } });
+    renderApp();
+    await userEvent.click(await screen.findByRole("radio", { name: /Japan/ }));
+    await userEvent.click(screen.getByRole("button", { name: "接続" }));
+
+    expect(api.putV1Connection).toHaveBeenCalledWith({ connect: true, locationId: "jp-tokyo" });
+    expect(screen.getByRole("button", { name: /United States/ })).toHaveTextContent("2都市");
   });
 
 });

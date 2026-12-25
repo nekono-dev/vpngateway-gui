@@ -28,6 +28,7 @@ import { annotateDistances } from "../locations/distance-annotator.js";
 import { readSavedUserCountry } from "../locations/user-location-store.js";
 import { resolveUserLocation } from "../locations/user-location-resolver.js";
 import { buildCountryRows } from "../locations/location-tree.js";
+import { createCountryCities } from "../locations/country-cities.js";
 import { clearCityCache } from "../locations/city-cache-store.js";
 
 function validateFavoriteItem(body: {
@@ -101,8 +102,10 @@ export const registerConnectionLocationsRoute: FastifyPluginAsyncTypebox = async
         rows: locations,
         pingMeasurable,
       });
+      const favoriteCityIds = new Set(readFavoriteLocations(provider.id).filter((item) => item.kind === "city").map((item) => item.id));
+      const countryCities = createCountryCities(provider, locations, favoriteCityIds);
       const annotated = annotateDistances(
-        countryRows.map((row) => ({ ...row, favorite: false, lastConnected: row.country === lastCountry })),
+        countryRows.map((row) => ({ ...row, ...countryCities(row.country), favorite: false, lastConnected: row.country === lastCountry })),
         {
           pingMeasurable,
           countryAliases: provider.profile.countryAliases ?? {},

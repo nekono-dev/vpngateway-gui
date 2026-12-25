@@ -109,8 +109,10 @@ export function App({ onLogout }: Props) {
   // 広げる。取得中・0件・制限理由のみ（参考一覧も空）のときは、内容に必要な高さのみを占める。
   const hasVisibleList = locations.locations.length > 0 || availableLocations.length > 0;
 
-  // 現在の接続先（接続中のみ）。都市名の突き合わせには、開いている国の都市の一覧を使う。
-  const currentId = findCurrentLocationId(connection, cityList.cities);
+  // 国の一覧から直接選べる都市（都市が1つだけの国）。
+  const singleCities = locations.locations.flatMap(({ country, countryName, singleCity }) => (singleCity ? [{ ...singleCity, country, countryName }] : []));
+  // 現在の接続先（接続中のみ）。都市名の突き合わせには、開いている国の都市の一覧と、都市が1つだけの国の都市を使う。
+  const currentId = findCurrentLocationId(connection, [...cityList.cities, ...singleCities]);
   // 接続ボタンの対象は、利用者が選んだ接続先。選んでいなければ現在の接続先。
   const targetId = selectedId ?? currentId;
   const target = targetId === undefined ? undefined : { id: targetId };
@@ -160,7 +162,8 @@ export function App({ onLogout }: Props) {
       if (!silent) notifySuccess(done);
       if (connecting && target && !autoConnect) {
         // 以降の既定選択（次回の「前回」）を一覧へ即時反映し、明示的な選択は消して現在の接続先へ戻す。
-        if (selectedCountry) locations.markLastConnected(selectedCountry);
+        const connectedCountry = selectedCountry || singleCities.find((item) => item.id === target.id)?.country;
+        if (connectedCountry) locations.markLastConnected(connectedCountry);
         setSelectedId(undefined);
       }
       refresh();
@@ -177,9 +180,12 @@ export function App({ onLogout }: Props) {
    * 出力: なし。失敗時は通知する（例外は投げない）。
    */
   async function toggleCityFavorite(cityId: string, favorite: boolean): Promise<void> {
-    const city = cityList.cities.find((item) => item.id === cityId);
+    const city = [...cityList.cities, ...singleCities].find((item) => item.id === cityId);
     if (!city) return;
-    await setFavoriteItem(cityId, favorite, { id: city.id, kind: "city", country: city.country, countryName: city.countryName, city: city.city }, () => cityList.patchFavorite(cityId, favorite));
+    await setFavoriteItem(cityId, favorite, { id: city.id, kind: "city", country: city.country, countryName: city.countryName, city: city.city }, () => {
+      cityList.patchFavorite(cityId, favorite);
+      locations.patchFavorite(cityId, favorite);
+    });
   }
 
   /**
@@ -314,7 +320,12 @@ export function App({ onLogout }: Props) {
               favorites={favorites}
               cities={cityList.cities}
               servers={serverList.servers}
+              isCountriesLoading={locations.isLoading}
+              isCountriesRefreshing={locations.isRefreshing}
+              onRefreshCountries={locations.refresh}
               isLoading={cityList.isLoading}
+              isServersLoading={serverList.isLoading}
+              serverError={serverList.error}
               isRefreshing={cityList.isRefreshing}
               cityError={cityList.error}
               cityTab={cityTab.tab}
