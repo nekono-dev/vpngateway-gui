@@ -57,11 +57,11 @@ function buildGuardStateLines(state: GuardState, lanIface: string): string[] {
   ];
 
   if (state === "BLOCK") {
-    lines.push(dropRule(lanIface));
+    lines.push(...blockRules(lanIface));
   } else if (state === "LEASE") {
     lines.push(leaseElement(lanIface));
     lines.push(`add rule inet ${GUARD_TABLE_NAME} ${GUARD_CHAIN_NAME} iifname @${GUARD_LEASE_SET_NAME} return`);
-    lines.push(dropRule(lanIface));
+    lines.push(...blockRules(lanIface));
   }
 
   return lines;
@@ -71,8 +71,20 @@ function leaseElement(lanIface: string): string {
   return `add element inet ${GUARD_TABLE_NAME} ${GUARD_LEASE_SET_NAME} { "${lanIface}" timeout ${GUARD_LEASE_TIMEOUT_SECONDS}s }`;
 }
 
-function dropRule(lanIface: string): string {
-  return `add rule inet ${GUARD_TABLE_NAME} ${GUARD_CHAIN_NAME} iifname "${lanIface}" drop`;
+/**
+ * LAN 側から入る転送を止める規則。止める相手は LAN 機器の通信で、次の 2 つはホスト上のコンテナ自身の通信なので通す。
+ * 通信口が 1 つだけの機械では、これらも LAN 側から入る。通さないと、遮断中に Web 画面を開けず、段コンテナは VPN のサーバへつなげない。
+ * - コンテナが公開しているポート（Web 画面など）への接続（ct status dnat）
+ * - コンテナから始めた通信への応答（ct direction reply）
+ * どちらも LAN 側以外へ出るものに限る。LAN 機器が外へ出る通信はどちらにも当たらず、止まる。
+ */
+function blockRules(lanIface: string): string[] {
+  const rule = (body: string) => `add rule inet ${GUARD_TABLE_NAME} ${GUARD_CHAIN_NAME} ${body}`;
+  return [
+    rule(`iifname "${lanIface}" oifname != "${lanIface}" ct status dnat accept`),
+    rule(`iifname "${lanIface}" oifname != "${lanIface}" ct direction reply ct state established,related accept`),
+    rule(`iifname "${lanIface}" drop`),
+  ];
 }
 
 function validateInterfaceName(lanIface: string): void {

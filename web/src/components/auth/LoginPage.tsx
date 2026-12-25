@@ -1,6 +1,7 @@
 // 責務: ログイン画面。アカウント作成済みで未ログインの場合に表示する。
 //API呼び出しは生成クライアント以外を使わない。
 
+import { GithubLink } from "../GithubLink";
 import { useState } from "react";
 import { postV1OperatorSession } from "../../generated/api/default/default";
 import { describeApiError, describeThrownError } from "../../notifications/describe-api-error";
@@ -107,6 +108,7 @@ export function LoginPage() {
           {isSubmitting ? "ログイン中..." : "ログイン"}
         </button>
       </form>
+      <GithubLink />
     </main>
   );
 }

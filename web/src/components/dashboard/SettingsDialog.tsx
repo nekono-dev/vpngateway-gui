@@ -9,6 +9,7 @@ import {
   putV1ConnectionConfig,
 } from "../../generated/api/default/default";
 import type { GetV1ConnectionConfig200 } from "../../generated/api/endpoints.schemas";
+import { GithubLink } from "../GithubLink";
 import { useDialogOpen } from "../../hooks/useDialogOpen";
 import { HorizontalScroll } from "../HorizontalScroll";
 import {
@@ -425,6 +426,7 @@ export function SettingsDialog({
                   </div>
                   <UserLocationPanel />
                   <SettingsBackupPanel hasUnsavedChanges={hasUnsavedChanges} />
+                  <GithubLink />
                 </>
               ) : activeTab === "dnsResolver" ? (
                 <>

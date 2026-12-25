@@ -14,7 +14,6 @@ import { ConnectButton } from "./components/dashboard/ConnectButton";
 import { ProviderSelector } from "./components/dashboard/ProviderSelector";
 import { SettingsDialog } from "./components/dashboard/SettingsDialog";
 import { ConnectionLogDialog } from "./components/dashboard/ConnectionLogDialog";
-import { GithubIcon } from "./components/icons/GithubIcon";
 import { ThemeToggleButton } from "./components/theme/ThemeToggleButton";
 import { HorizontalScroll } from "./components/HorizontalScroll";
 import { describeApiError, describeThrownError } from "./notifications/describe-api-error";
@@ -468,7 +467,7 @@ export function App({ onLogout }: Props) {
           ) : null}
           <ConnectionStatusCard connection={connection} isLoading={isLoading} error={error} providerName={activeProviderName} />
         </div>
-        {submitting === "connect" && multihop ? <p role="status" className="hint route-notice">入口から順につないでいます。1〜2分かかることがあります。</p> : null}
+        {submitting === "connect" && multihop ? <p role="status" className="hint route-notice">入口から順に接続中（最大2分ほど）</p> : null}
         {chainBlocked && submitting === undefined ? (
           <div role="alert" className="restriction route-notice">
             <span>{chain?.lastDrop ? `${exitDropped ? "出口" : `${chain.lastDrop.position}段目`}が切れたため、通信を止めています。` : "多段の経路がつながっていないため、通信を止めています。"}［接続］でつなぎ直せます。</span>
@@ -583,12 +582,6 @@ export function App({ onLogout }: Props) {
         providerName={(id) => providers?.find((provider) => provider.id === id)?.displayName ?? id ?? ""}
       />
       <ConnectionLogDialog open={isLogOpen} onClose={() => setIsLogOpen(false)} />
-      <footer className="app-footer">
-        <a href="https://github.com/nekono-dev/vpngateway-gui" target="_blank" rel="noreferrer">
-          <GithubIcon />
-          GitHub
-        </a>
-      </footer>
     </main>
   );
 }

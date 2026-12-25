@@ -97,9 +97,11 @@ export function HopLogin({ target, providerName, devices, locked }: Props) {
   if (loggedIn) {
     if (locked) return null;
     return (
-      <button type="button" aria-label="この段からログアウト" disabled={busy !== undefined} onClick={() => void logout(state.deviceId)}>
-        {busy === "logout" ? "処理中..." : "ログアウト"}
-      </button>
+      <div className="route-logout">
+        <button type="button" disabled={busy !== undefined} onClick={() => void logout(state.deviceId)}>
+          {busy === "logout" ? "処理中..." : "この段からログアウト"}
+        </button>
+      </div>
     );
   }
   if (state.kind === "loading" && busy === undefined) return <p className="hint route-login">ログイン状態を確認中...</p>;
