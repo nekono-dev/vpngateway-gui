@@ -12,6 +12,11 @@ export function appendRouteAudit(entry: RouteAuditEntry): void {
   });
 }
 
+/** 多段でつながらず、出口だけの接続へ切り替えたことを監査ログへ追記する。position は原因の段の位置（元の経路での位置）。 */
+export function appendExitOnlyAudit(position: number): void {
+  appendAuditLog({ action: "route-exit-only", input: { position } });
+}
+
 /** 監視が検知した段の切断を監査ログへ追記する。段の位置（切断の前の並び。入口が 1）と新しい状態を残す。 */
 export function appendStageDropAudit(position: number, deviceId: string): void {
   appendAuditLog({ action: "route-drop", input: { position, deviceId, state: "disconnected" } });

@@ -18,6 +18,7 @@ export class SettingsBackupError extends Error {}
 
 const SETTING_LABELS: Record<keyof UserSettings, string> = {
   killSwitch: "Kill Switch",
+  killSwitchExitFallback: "多段でつながらないとき出口だけでつなぐ",
   excludedDomains: "迂回ドメイン",
   transparentGatewayEnabled: "透過ゲートウェイモード",
   explicitProxyEnabled: "明示的プロキシモード",

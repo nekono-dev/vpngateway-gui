@@ -48,6 +48,18 @@ const TAB_LABELS: Record<SettingsTab, string> = {
   verify: "動作検証",
   maintenance: "メンテナンス",
 };
+// Kill Switch の選択肢。設定の 2 項目（通信を止めるか・出口だけでつなぐか）の組み合わせで表す。
+const KILL_SWITCH_MODES = [
+  { label: "オフ", hint: "VPN がつながらない間は、VPN を通さずに通信します。", value: { killSwitch: false, killSwitchExitFallback: false } },
+  { label: "出口だけは保つ", hint: "多段でつながらなければ、出口だけでつなぎます。出口もつながらなければ、通信を止めます。段の「この段が切れたら」が「通信を止める」でも、出口だけでつなぎ直します。", value: { killSwitch: true, killSwitchExitFallback: true } },
+  { label: "オン", hint: "すべての VPN がつながるまで、通信を止めます。", value: { killSwitch: true, killSwitchExitFallback: false } },
+] as const;
+/** 保存されている 2 項目に当たる Kill Switch の選択肢を返す。 */
+function killSwitchMode({ killSwitch, killSwitchExitFallback }: GetV1ConnectionConfig200) {
+  const [off, exitOnly, on] = KILL_SWITCH_MODES;
+  if (!killSwitch) return off;
+  return killSwitchExitFallback ? exitOnly : on;
+}
 const TAB_KEYS = Object.keys(TAB_LABELS) as SettingsTab[];
 const GUARD_APPLY_ERROR_CODES = new Set([
   "kill_switch_not_applied",
@@ -161,6 +173,7 @@ export function SettingsDialog({
           setSettings({
             ...settings,
             killSwitch: loadedSettings.killSwitch,
+            killSwitchExitFallback: loadedSettings.killSwitchExitFallback,
             transparentGatewayEnabled: loadedSettings.transparentGatewayEnabled,
           });
           setError(GUARD_APPLY_ERROR_MESSAGE);
@@ -182,6 +195,7 @@ export function SettingsDialog({
         setSettings((current) => current ? {
           ...current,
           killSwitch: loadedSettings.killSwitch,
+            killSwitchExitFallback: loadedSettings.killSwitchExitFallback,
           transparentGatewayEnabled: loadedSettings.transparentGatewayEnabled,
         } : current);
         setError(GUARD_APPLY_ERROR_MESSAGE);
@@ -291,19 +305,19 @@ export function SettingsDialog({
                 <>
                   <div className="settings-item">
                     <label>
-                      <input
-                        type="checkbox"
-                        checked={settings.killSwitch}
-                        onChange={(event) =>
-                          setSettings({
-                            ...settings,
-                            killSwitch: event.target.checked,
-                          })
-                        }
-                      />
-                      Kill Switch
+                      Kill Switch（透過ゲートウェイモードのみ）
+                      <select
+                        aria-describedby="kill-switch-hint"
+                        value={killSwitchMode(settings).label}
+                        onChange={(event) => {
+                          const mode = KILL_SWITCH_MODES.find(({ label }) => label === event.target.value);
+                          if (mode) setSettings({ ...settings, ...mode.value });
+                        }}
+                      >
+                        {KILL_SWITCH_MODES.map(({ label }) => <option key={label}>{label}</option>)}
+                      </select>
                     </label>
-                    <p className="hint">すべての VPN がつながるまで、通信を止めます（透過ゲートウェイモードのみ）。</p>
+                    <p id="kill-switch-hint" className="hint">{killSwitchMode(settings).hint}</p>
                   </div>
 
                   <div className="settings-item">
