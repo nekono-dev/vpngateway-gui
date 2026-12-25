@@ -7,6 +7,8 @@ services:
     build:
       context: .
       dockerfile: web/Dockerfile
+      # 起動前の遮断（boot guard）が作成中のコンテナへの応答を止めるため、作成時だけホストの網を使う。
+      network: host
     ports:
       - "${WEB_PORT:-80}:8080"
     networks:
@@ -20,6 +22,8 @@ services:
     build:
       context: .
       dockerfile: api/Dockerfile
+      # 起動前の遮断（boot guard）が作成中のコンテナへの応答を止めるため、作成時だけホストの網を使う。
+      network: host
     networks:
       - app-net
     user: "10001:10001"
@@ -44,6 +48,8 @@ services:
     build:
       context: .
       dockerfile: proxy/Dockerfile
+      # 起動前の遮断（boot guard）が作成中のコンテナへの応答を止めるため、作成時だけホストの網を使う。
+      network: host
     network_mode: host
     cap_add:
       - NET_ADMIN
