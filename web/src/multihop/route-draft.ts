@@ -1,4 +1,4 @@
-// 責務: 多段接続の経路の下書き（出口と、入口側から順に並べた段の指定）の型・変換・表示名・ブラウザへの保存。画面部品や通信は持たない。
+// 責務: 経路の下書き（出口と、入口側から順に並べた段の指定）の型・変換・表示名・ブラウザへの保存。画面部品や通信は持たない。
 
 import type { ChainState } from "../hooks/useDashboardPolling";
 import type { PostV1ConnectionChainBodyHopsItem } from "../generated/api/endpoints.schemas";
@@ -13,22 +13,27 @@ export interface ExitDraft {
 }
 
 export interface RouteDraft {
-  // 多段の画面を出すか。
-  enabled: boolean;
   exit: ExitDraft;
-  // 入口から出口の順。出口は含まない。
+  // 入口から出口の順。出口は含まない。空なら出口だけの経路。
   hops: HopDraft[];
 }
 
 const STORAGE_KEY = "vpngateway-gui.route-draft";
-export const EMPTY_DRAFT: RouteDraft = { enabled: false, exit: {}, hops: [] };
+export const EMPTY_DRAFT: RouteDraft = { exit: {}, hops: [] };
+
+/** 段の「出口と同じ」というベンダーの指定を、出口のベンダーに直す（画面では実際のベンダーだけを扱う）。 */
+export function resolveHopProviders(hops: readonly HopDraft[], exitProvider: string | undefined): HopDraft[] {
+  return hops.map((hop) => (hop.provider === "exit" && exitProvider !== undefined ? { ...hop, provider: exitProvider } : hop));
+}
 
 /** ブラウザに保存した下書きを読む。無い・壊れている・保存が使えないときは空の下書きを返す。 */
 export function loadDraft(): RouteDraft {
   try {
-    const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null") as Partial<RouteDraft> | null;
+    const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null") as (Partial<RouteDraft> & { enabled?: boolean }) | null;
     if (!parsed || !Array.isArray(parsed.hops) || !parsed.hops.every((hop) => typeof hop?.hopId === "string" && typeof hop.provider === "string")) return EMPTY_DRAFT;
-    return { enabled: parsed.enabled === true, exit: parsed.exit ?? {}, hops: parsed.hops };
+    const exit = parsed.exit ?? {};
+    // 以前の画面で多段を切っていた下書きは、段の無い経路として読む。
+    return { exit, hops: parsed.enabled === false ? [] : resolveHopProviders(parsed.hops, exit.provider) };
   } catch {
     return EMPTY_DRAFT;
   }
@@ -45,13 +50,13 @@ export function storeDraft(draft: RouteDraft): void {
 
 /**
  * 目的: 新しい段の指定を作る。
- * 入力: hops(今の段)。
+ * 入力: hops(今の段), provider(段のベンダー)。
  * 出力: 名前が `hop-1` `hop-2` …の使っていない最小の番号の段。ログインは段の名前とベンダーの組に結び付くため、番号を使い回すとログインも使い回せる。
  */
-export function newHop(hops: readonly HopDraft[]): HopDraft {
+export function newHop(hops: readonly HopDraft[], provider: string): HopDraft {
   let number = 1;
   while (hops.some((hop) => hop.hopId === `hop-${number}`)) number += 1;
-  return { hopId: `hop-${number}`, provider: "exit", selection: "provider", onFailure: "blockAll" };
+  return { hopId: `hop-${number}`, provider, selection: "provider", onFailure: "blockAll" };
 }
 
 /** 段の実際のベンダー（「出口と同じ」を出口のベンダーに直したもの）。 */
@@ -84,15 +89,10 @@ export function matchesRunning(hop: HopDraft, running: RunningHop, exitProvider:
     && (hop.selection !== "manual" || hop.manualLocationId === running.locationId);
 }
 
-/** 接続中の経路から下書きの段を作る。「出口と同じ」の指定は状態に残らないため、今の下書きの指定が同じベンダーを指すなら保つ。 */
-export function hopsFromChain(chain: ChainState, current: readonly HopDraft[], exitProvider: string | undefined): HopDraft[] {
+/** 接続中の経路から下書きの段を作る。 */
+export function hopsFromChain(chain: ChainState): HopDraft[] {
   return relayHops(chain).map((running) => {
-    const known = current.find((hop) => hop.hopId === running.hopId);
-    const base = {
-      hopId: running.hopId,
-      provider: known && hopProvider(known, exitProvider) === running.provider ? known.provider : running.provider,
-      onFailure: running.onFailure,
-    };
+    const base = { hopId: running.hopId, provider: running.provider, onFailure: running.onFailure };
     if (running.selection === "manual") return { ...base, selection: "manual", manualLocationId: running.locationId ?? "" };
     return { ...base, selection: running.selection };
   });

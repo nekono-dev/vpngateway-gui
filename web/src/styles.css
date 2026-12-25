@@ -8,6 +8,7 @@
   --text: #1f2328;
   --text-on-accent: #ffffff;
   --accent: #0969da;
+  --link: #0969da;
   --border: #d0d7de;
   --ok: #1a7f37;
   --ok-bg: #dafbe1;
@@ -41,6 +42,7 @@
   --text: #e6edf3;
   --text-on-accent: #ffffff;
   --accent: #1f6feb;
+  --link: #6cb0ff;
   --border: #30363d;
   --ok: #3fb950;
   --ok-bg: #0f2e1a;
@@ -300,6 +302,7 @@ input[type="radio"]:not(.visually-hidden):disabled {
 select,
 textarea,
 input:not([type="checkbox"]):not([type="radio"]) {
+  background: var(--surface);
   font: inherit;
   /* スマートフォン（iOS Safari等）はフォーカスした入力欄の文字サイズが16px未満だと
      ページ全体を自動拡大するため、16px（1rem）以上にする。 */
@@ -343,23 +346,6 @@ input:not([type="checkbox"]):not([type="radio"]):focus-visible {
 
 .connection-label {
   font-size: 1.1rem;
-}
-
-.controls {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  border-left-width: 1px;
-  /* 表示する接続先が無いとき（取得中・0件・制限のみで参考一覧も無いとき）は内容に必要な高さのみを占め、
-     画面の残り高さを不要に確保しない。表示項目があるときだけ`.controls-expanded`が付き、
-     残り高さを接続先リストの内部スクロールへ吸収させる。 */
-  flex: 0 0 auto;
-}
-
-.controls-expanded {
-  /* 接続先リストの内部スクロールへ残り高さを吸収させるため、このカード自体も縮んでよいようにする。 */
-  flex: 1 1 auto;
-  min-height: 0;
 }
 
 .connect-row {
@@ -968,15 +954,33 @@ dialog [role="alert"] {
   z-index: 1000;
 }
 
-/* スマートフォン幅（他の@media (max-width: 420px)と同じ境界）では、通知を画面下部に表示する
-   ホームインジケータ等のセーフエリアを避ける。
-   PC幅は上記（右上）のまま。 */
+/* 接続・切断のボタンが右上にあるため、通知は下側に出して重ならないようにする。
+   ホームインジケータ等のセーフエリアを避ける。 */
+@media (max-width: 859px) {
+  .toast-region {
+    top: auto;
+    right: 12px;
+    bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  }
+  /* 切り替え・反映のボタンが画面の下にあるときは、その上に出す。 */
+  body:has(.route-apply) .toast-region {
+    bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+  }
+}
 @media (max-width: 420px) {
+  .toast-region {
+    left: 12px;
+    width: auto;
+  }
+}
+/* 左右に並べる幅では、経路図の下（左下）に出す。 */
+@media (min-width: 860px) {
   .toast-region {
     top: auto;
     right: auto;
-    bottom: max(12px, env(safe-area-inset-bottom, 0px));
-    left: 12px;
+    bottom: 16px;
+    left: max(16px, calc((100vw - 1080px) / 2 + 16px));
+    width: 340px;
   }
 }
 
@@ -1032,15 +1036,11 @@ dialog [role="alert"] {
 }
 
 /* 接続/切断ボタンの配置（接続状態のカードの中）:
-   接続状態の表示の左に置き、スクロールなしで押せるようにする */
+   接続状態の表示の右に置き、スクロールなしで押せるようにする */
 .status-top-row {
   display: flex;
   align-items: center;
   gap: 10px;
-}
-
-.status-top-row .connection-summary {
-  margin: 0;
 }
 
 .login-form {
@@ -1768,99 +1768,250 @@ dialog [role="alert"] {
   height: 20px;
 }
 
-/* 多段接続: 経路を横一列に並べ、押した段の設定と接続先を下に出す。 */
-.route-bar {
+/* 経路: 縦の経路図と、段・出口の設定。 */
+.route-panes {
   display: flex;
-  flex: none;
-  align-items: flex-start;
-  gap: 6px;
-  min-width: 0;
+  flex: 1 1 auto;
+  min-height: 0;
 }
-.route-bar > .hscroll {
+.route-pane {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  overflow-y: auto;
+}
+/* 接続先の一覧を持つ側は、一覧だけをスクロールさせる。 */
+.route-pane-list {
+  overflow-y: auto;
+}
+.route-pane > * {
+  flex: none;
+}
+.route-pane > .route-exit-list,
+.route-pane > .location-list {
   flex: 1 1 auto;
 }
-.route-strip {
+.route-pane > p {
+  margin: 0;
+}
+.route-exit-list {
   display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 14rem;
+}
+.route-pane > .location-list {
+  min-height: 14rem;
+}
+.route-heading {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
+  gap: 8px;
 }
-.route-strip::-webkit-scrollbar {
-  display: none;
+.route-heading h2 {
+  margin: 0 auto 0 0;
 }
-.route-arrow {
+.route-back {
+  align-self: flex-start;
+}
+.route-exit-row {
+  display: flex;
+  gap: 6px;
+}
+.route-exit-row > button {
   flex: none;
-  color: var(--muted);
-}
-.route-stop,
-.route-side-button {
-  box-sizing: border-box;
-  height: 46px;
-  padding: 2px 10px;
-  line-height: 1.25;
 }
 .route-stop {
   display: flex;
-  flex-direction: column;
-  justify-content: center;
-  max-width: 190px;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 52px;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
   text-align: left;
-}
-.route-stop > * {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .route-stop[aria-pressed="true"] {
   border-color: var(--accent);
   background: var(--tint);
-  box-shadow: inset 0 -3px 0 var(--accent);
+}
+.route-stop .badge {
+  flex: none;
+}
+.route-stop-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  line-height: 1.35;
+}
+.route-stop-text > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .route-stop-title {
   color: var(--muted);
-  font-size: 0.8125rem;
+  font-size: 0.875rem;
 }
-.route-tone-ok {
+.route-map {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.route-map > li {
+  position: relative;
+  padding: 0 0 8px 30px;
+}
+/* 縦の線と、段ごとの丸。 */
+.route-map > li::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 9px;
+  width: 3px;
+  background: var(--border);
+}
+.route-map > li::after {
+  content: "";
+  position: absolute;
+  top: 18px;
+  left: 3px;
+  box-sizing: border-box;
+  width: 15px;
+  height: 15px;
+  border: 3px solid var(--muted);
+  border-radius: 50%;
+  background: var(--page-bg);
+}
+.route-map > li.route-end {
+  color: var(--muted);
+  font-size: 0.9375rem;
+}
+.route-map > li.route-end::after {
+  top: 6px;
+  left: 5px;
+  width: 11px;
+  height: 11px;
+  background: var(--muted);
+}
+.route-map > li:first-child::before {
+  top: 12px;
+}
+.route-map > li:last-child {
+  padding-bottom: 0;
+}
+.route-map > li:last-child::before {
+  bottom: auto;
+  height: 12px;
+}
+.route-map-connected > li::before {
+  background: var(--ok);
+}
+.route-map-connected > li::after {
+  border-color: var(--ok);
+}
+.route-map-connected > li.route-end::after {
+  background: var(--ok);
+}
+.route-map > li.route-broken::after {
+  border-color: var(--danger);
+  background: var(--danger);
+}
+.route-apply {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 4px;
+}
+.route-removed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--ok-bg);
   color: var(--ok);
 }
-.route-tone-warn {
-  color: var(--warn);
+.route-removed button {
+  flex: none;
 }
-.route-tone-danger {
-  color: var(--danger);
+/* 接続できない理由。押すと、直す段の設定を開く。 */
+button.route-problem {
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font-size: inherit;
+  text-align: left;
+  text-decoration: underline;
+  white-space: normal;
 }
-.route-saved-button {
-  font-size: 0.8125rem;
+/* 経路と設定を左右に並べる（useWideLayout.ts の幅と合わせる）。 */
+@media (min-width: 860px) {
+  main:has(.route-panes) {
+    max-width: 1080px;
+  }
+  .route-panes {
+    gap: 20px;
+  }
+  .route-pane:first-child {
+    flex: 0 0 340px;
+  }
 }
 .route-hop-settings {
   display: grid;
-  margin-top: 2px;
-  flex: none;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
-/* 項目名は選択欄の枠線の上に重ね、項目名のための行を使わない。 */
-.route-hop-settings label {
-  position: relative;
-}
 .route-hop-settings label > span:first-child {
-  position: absolute;
-  z-index: 1;
-  top: -7px;
-  left: 8px;
-  padding: 0 4px;
-  background: var(--surface);
+  display: block;
   color: var(--muted);
-  font-size: 0.75rem;
-  line-height: 14px;
+  font-size: 0.875rem;
+}
+.route-hop-settings .provider-select-wrap {
+  display: block;
 }
 .route-hop-settings .provider-select {
   box-sizing: border-box;
-  padding: 8px 28px 6px 10px;
-  color: var(--text);
   text-overflow: ellipsis;
+}
+/* 稼働状況は1行にまとめ、押すと詳しい一覧を開く。 */
+.gateway-status {
+  margin-top: 6px;
+  font-size: 0.875rem;
+}
+.gateway-status summary {
+  color: var(--muted);
+  cursor: pointer;
+}
+.gateway-status summary > span + span::before {
+  content: "・";
+}
+.status-tone-ok {
+  color: var(--ok);
+}
+.status-tone-warn {
+  color: var(--warn);
+}
+.status-tone-danger {
+  color: var(--danger);
+}
+.connection-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.connection-place {
+  margin-left: 8px;
 }
 .route-login {
   display: flex;
@@ -1870,8 +2021,7 @@ dialog [role="alert"] {
 .route-login p {
   margin: 0;
 }
-.route-login .connect-row,
-.controls > .connect-row {
+.route-login .connect-row {
   align-items: center;
 }
 a.button-link {
@@ -1893,13 +2043,6 @@ a.button-link {
 }
 .location-taken .location-row > :not(input) {
   opacity: 0.55;
-}
-/* 多段と単段の切り替え。押された状態を色で示す。 */
-.multihop-toggle[aria-pressed="true"] {
-  border-color: var(--accent);
-  background: var(--tint);
-  color: var(--accent);
-  font-weight: 600;
 }
 .route-notice {
   display: flex;

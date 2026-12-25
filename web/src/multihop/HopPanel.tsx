@@ -34,23 +34,24 @@ export function HopPanel({ hop, number, provider, providers, devices, taken, cur
   const state = devices.stateOf(target);
   const loggedIn = state.kind === "ready" && state.session.loggedIn === true;
 
-  // 並べ替えと削除。専用の行を取らないよう、絞り込み欄の右（未ログインの間はログインの下）に置く。
-  const actions = active ? null : (
-    <>
-      {number > 1 ? <button type="button" aria-label={`${number}段目を入口側へ移す`} disabled={disabled} onClick={onMove}>←</button> : null}
-      <button type="button" className="danger" disabled={disabled} onClick={onRemove}>{number}段目を削除</button>
-    </>
-  );
   const login = <HopLogin key={key} target={target} providerName={provider.displayName} devices={devices} locked={disabled || loginLocked} />;
 
   return (
     <>
+      <div className="route-heading">
+        <h2>{number}段目の設定</h2>
+        {active ? null : (
+          <>
+            {number > 1 ? <button type="button" aria-label={`${number}段目を入口側へ移す`} disabled={disabled} onClick={onMove}>入口側へ</button> : null}
+            <button type="button" className="danger" disabled={disabled} onClick={onRemove}>{number}段目を削除</button>
+          </>
+        )}
+      </div>
       <div className="route-hop-settings">
         <label>
-          <span>{number}段目のベンダー</span>
+          <span>ベンダー</span>
           <span className="provider-select-wrap">
-            <select className="provider-select" value={hop.provider} disabled={disabled} onChange={(event) => onChange({ ...withDestination(hop, { selection: "provider" }), provider: event.target.value })}>
-              <option value="exit">出口と同じ</option>
+            <select className="provider-select" value={provider.id} disabled={disabled} onChange={(event) => onChange({ ...withDestination(hop, { selection: "provider" }), provider: event.target.value })}>
               {providers.map((item) => <option key={item.id} value={item.id} disabled={!item.available}>{item.displayName}</option>)}
             </select>
           </span>
@@ -65,23 +66,18 @@ export function HopPanel({ hop, number, provider, providers, devices, taken, cur
           </span>
         </label>
       </div>
-      {apply ? (
-        <div className="connect-row">
-          <button type="button" className="primary" disabled={disabled || !loggedIn} onClick={apply.run}>{apply.busy ? "つなぎ直しています..." : "この段に反映"}</button>
-          <span className="hint">出口までつなぎ直します</span>
-        </div>
-      ) : null}
       {loggedIn ? (
         <HopLocationList
           key={`${key}:${state.deviceId}`} deviceId={state.deviceId} devices={devices} hop={hop} taken={taken} currentId={currentId} disabled={disabled}
-          onSelect={(choice) => onChange(withDestination(hop, choice))} actions={actions} footer={login}
+          onSelect={(choice) => onChange(withDestination(hop, choice))} footer={login}
         />
-      ) : (
-        <>
-          {login}
-          {actions ? <div className="connect-row">{actions}</div> : null}
-        </>
-      )}
+      ) : login}
+      {apply ? (
+        <div className="route-apply">
+          <button type="button" className="primary" disabled={disabled || !loggedIn} onClick={apply.run}>{apply.busy ? "つなぎ直しています..." : `${number}段目の変更を反映`}</button>
+          <span className="hint">この段から出口までつなぎ直します。</span>
+        </div>
+      ) : null}
     </>
   );
 }

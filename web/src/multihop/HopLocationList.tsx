@@ -15,8 +15,6 @@ interface Props {
   // 接続中の接続先。
   currentId?: string;
   disabled: boolean;
-  // 絞り込み欄の右に並べる操作。
-  actions: ReactNode;
   // 一覧の末尾に置く操作。
   footer: ReactNode;
   onSelect: (choice: { selection: "provider" | "random" } | { locationId: string }) => void;
@@ -27,7 +25,7 @@ const AUTOMATIC = [
   { selection: "random", title: "ランダム", note: "つなぐたびに選び直す" },
 ] as const;
 
-export function HopLocationList({ deviceId, devices, hop, taken, currentId, disabled, onSelect, actions, footer }: Props) {
+export function HopLocationList({ deviceId, devices, hop, taken, currentId, disabled, onSelect, footer }: Props) {
   const { cachedLocations, loadLocations } = devices;
   const [locations, setLocations] = useState<HopLocation[] | undefined>(() => cachedLocations(deviceId));
   const [error, setError] = useState<ErrorContent>();
@@ -59,7 +57,6 @@ export function HopLocationList({ deviceId, devices, hop, taken, currentId, disa
     <div className="location-list">
       <div className="location-filter-row">
         <input type="search" aria-label="段の接続先を絞り込み" placeholder="国名・都市名で絞り込み" value={query} onChange={(event) => setQuery(event.target.value)} />
-        {actions}
       </div>
       <div className="location-scroll">
         <ul role="radiogroup" aria-label="段の接続先" className="location-items">

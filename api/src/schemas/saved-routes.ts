@@ -1,4 +1,4 @@
-// 責務: 名前を付けて保存した多段の経路（`/v1/saved-routes`）の TypeBox スキーマ定義。ログイン情報は含めない。
+// 責務: 名前を付けて保存した経路（`/v1/saved-routes`）の TypeBox スキーマ定義。ログイン情報は含めない。
 
 import { Type, type Static } from "@sinclair/typebox";
 import { ChainSpecSchema } from "../multihop/chain-spec.js";

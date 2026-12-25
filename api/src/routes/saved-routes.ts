@@ -1,4 +1,4 @@
-// 責務: 名前を付けて保存した多段の経路の一覧・保存・削除の HTTP API。
+// 責務: 名前を付けて保存した経路の一覧・保存・削除の HTTP API。
 
 import type { FastifyPluginAsyncTypebox } from "@fastify/type-provider-typebox";
 import { ErrorResponseSchema } from "../schemas/connection.js";

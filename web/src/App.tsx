@@ -29,6 +29,7 @@ import {
   putV1ProvidersActive,
 } from "./generated/api/default/default";
 import type { GetV1ConnectionFavorites200Item, PutV1ConnectionLocationsLocationIdFavoriteBody } from "./generated/api/endpoints.schemas";
+import { useWideLayout } from "./hooks/useWideLayout";
 import { useCityList } from "./hooks/useCityList";
 import { useServerList } from "./hooks/useServerList";
 import { useCityTab } from "./hooks/useCityTab";
@@ -39,9 +40,9 @@ import { useLocations } from "./hooks/useLocations";
 import { findCurrentLocationId } from "./locations/current-location";
 import { findCurrentAvailableLocation } from "./locations/current-available-location";
 import { HopPanel } from "./multihop/HopPanel";
-import { RouteStrip, type RouteStop } from "./multihop/RouteStrip";
+import { RouteMap, stopElementId, type RouteStop } from "./multihop/RouteMap";
 import { SavedRoutesDialog, type SavedRoute } from "./multihop/SavedRoutesDialog";
-import { describeHopDestination, formatLocationId, hopLocationId, hopProvider, hopsFromChain, matchesRunning, newHop, relayHops, type HopDraft } from "./multihop/route-draft";
+import { describeHopDestination, formatLocationId, hopLocationId, hopProvider, hopsFromChain, matchesRunning, newHop, relayHops, resolveHopProviders, type HopDraft } from "./multihop/route-draft";
 import { useHopDevices } from "./multihop/useHopDevices";
 import { useRouteDraft } from "./multihop/useRouteDraft";
 import { isAvailable, reasonOf, supportsLocationPing, usesAutoConnect } from "./capabilities/capability-state";
@@ -51,6 +52,9 @@ interface Props {
   // ハンドラを受け取るだけにする。未指定（既存のApp単体テスト等）ではログアウトボタンを出さない。
   onLogout?: () => void;
 }
+
+// 段が無いときの段の一覧（描画のたびに作り直さないため、ここに 1 つだけ置く）。
+const NO_HOPS: HopDraft[] = [];
 
 export function App({ onLogout }: Props) {
   // 利用者が接続先リストで明示的に選んだ接続先ID。未選択の間は、接続中なら現在の接続先、
@@ -65,9 +69,13 @@ export function App({ onLogout }: Props) {
   const [isLogOpen, setIsLogOpen] = useState(false);
   // ベンダーの切替中（切断を伴う。その間、接続操作を止める）。
   const [isSwitchingProvider, setIsSwitchingProvider] = useState(false);
-  // 多段の画面で選んでいる段（"exit" は出口）と、段の変更・遮断の解除の実行中の印。
-  const [selectedStop, setSelectedStop] = useState("exit");
+  // 設定を開いている段（"exit" は出口）。広い画面では、開いていなければ出口の設定を出す。
+  const [openedStop, setOpenedStop] = useState<string>();
+  const isWide = useWideLayout();
+  // 直前に削除した段を元に戻すための、削除する前の段の並び。
+  const [removed, setRemoved] = useState<{ number: number; hops: HopDraft[] }>();
   const [isSavedOpen, setIsSavedOpen] = useState(false);
+  // 段の変更・遮断の解除の実行中の印。
   const [routeBusy, setRouteBusy] = useState<"apply" | "unblock">();
   const { notifyError, notifySuccess } = useToast();
   const { data, isLoading, error: pollingError, refresh } = useDashboardPolling();
@@ -75,11 +83,9 @@ export function App({ onLogout }: Props) {
   // 操作の実行可否。最初の取得が終わるまで（data未取得）は接続先一覧を取得しない。取得に失敗しても
   // `capabilities`はundefinedのまま「制限しない」として扱う（判定できないことを理由に操作を塞がない）。
   const capabilities = data?.capabilities;
-  // 選択中のベンダー。有効なベンダーが複数あるときだけ、画面へ選択部品とベンダー名を出す。
   const providers = data?.providers;
   const activeProvider = providers?.find((provider) => provider.active);
   const activeProviderId = activeProvider?.id;
-  const activeProviderName = providers && providers.length > 1 ? activeProvider?.displayName : undefined;
   const { draft, update: updateDraft } = useRouteDraft(data?.chain, activeProviderId);
   const locations = useLocations(data !== undefined && isAvailable(capabilities, "locationList"), activeProviderId);
   // 接続先リストがプラン制限で使えないときだけ、そのプランで接続できる国の参考一覧を取得する（プラン変更でも取得し直す）。
@@ -121,10 +127,6 @@ export function App({ onLogout }: Props) {
   const connection = data?.connection ?? lastConnection.current;
   const error = pollingError ?? data?.connectionError;
 
-  // 接続操作カードは、接続先リストまたは参考一覧に実際に表示する項目があるときだけ画面の残り高さいっぱいに
-  // 広げる。取得中・0件・制限理由のみ（参考一覧も空）のときは、内容に必要な高さのみを占める。
-  const hasVisibleList = locations.locations.length > 0 || availableLocations.length > 0;
-
   // 国の一覧から直接選べる都市（都市が1つだけの国）。
   const singleCities = locations.locations.flatMap(({ country, countryName, singleCity }) => (singleCity ? [{ ...singleCity, country, countryName }] : []));
   // 現在の接続先（接続中のみ）。都市名の突き合わせには、開いている国の都市の一覧と、都市が1つだけの国の都市を使う。
@@ -134,11 +136,13 @@ export function App({ onLogout }: Props) {
   const chainConnected = chain?.state === "connected" && (relayHops(chain).length > 0 || chain.lastDrop?.action === "continued");
   // 多段の経路が切れた・つなげなかったために、通信を止めている状態。
   const chainBlocked = chain?.state === "disconnected" && chain.traffic === "blocked" && (relayHops(chain).length > 0 || chain.lastDrop !== undefined);
-  const multihop = chainConnected || chainBlocked || (connection?.status !== "connected" && draft.enabled);
-  // 接続ボタンの対象は、利用者が選んだ接続先。選んでいなければ現在の接続先、多段なら下書きの出口。
-  const targetId = selectedId ?? currentId ?? (multihop && draft.exit.provider === activeProviderId ? draft.exit.locationId : undefined);
+  // 画面に出す段。段の無い接続の間は、下書きに段が残っていても実際の経路に合わせて出さない。
+  const hops = connection?.status === "connected" && !chainConnected ? NO_HOPS : draft.hops;
+  const multihop = hops.length > 0 || chainConnected || chainBlocked;
+  // 接続ボタンの対象は、利用者が選んだ接続先。選んでいなければ現在の接続先、それも無ければ下書きの出口。
+  const targetId = selectedId ?? currentId ?? (draft.exit.provider === activeProviderId ? draft.exit.locationId : undefined);
   const target = targetId === undefined ? undefined : { id: targetId };
-  // 接続中で、対象が現在の接続先と異なるときだけ［接続先を変更］を出す。
+  // 接続中で、対象が現在の接続先と異なるときだけ、切り替えるボタンを出す。
   const canChange = connection?.status === "connected" && target !== undefined && target.id !== currentId;
 
   const isBusy = submitting !== undefined || isSwitchingProvider || routeBusy !== undefined;
@@ -146,20 +150,21 @@ export function App({ onLogout }: Props) {
   const runningExitId = currentId ?? chain?.hops.find((hop) => hop.hopId === "exit")?.locationId;
   const currentRoute: { route: SavedRoute["route"] } | { reason: string } =
     connection?.status !== "connected" ? { reason: "経路は、接続中に保存できます。" }
-    : !chainConnected || !chain ? { reason: "保存できるのは、段を通した経路だけです。" }
-    : chain.lastDrop?.action === "continued" ? { reason: "切れた段を外して続けているため、保存できません。切断して、接続し直してください。" }
+    : chainConnected && chain?.lastDrop?.action === "continued" ? { reason: "切れた段を外して続けているため、保存できません。切断して、接続し直してください。" }
     : !autoConnect && runningExitId === undefined ? { reason: "出口の接続先を確認できないため、保存できません。" }
-    : { route: { exit: { provider: activeProviderId, ...(autoConnect ? {} : { locationId: runningExitId }) }, hops: hopsFromChain(chain, draft.hops, activeProviderId) } };
+    : { route: { exit: { provider: activeProviderId, ...(autoConnect ? {} : { locationId: runningExitId }) }, hops: chainConnected && chain ? hopsFromChain(chain) : [] } };
   const hopTargets = useMemo(
-    () => (multihop ? draft.hops : []).flatMap((hop) => {
+    () => hops.flatMap((hop) => {
       const provider = hopProvider(hop, activeProviderId);
       return provider === undefined ? [] : [{ hopId: hop.hopId, provider }];
     }),
-    [multihop, draft.hops, activeProviderId],
+    [hops, activeProviderId],
   );
   const hopDevices = useHopDevices(hopTargets);
-  const selectedIndex = draft.hops.findIndex((hop) => hop.hopId === selectedStop);
-  const selectedHop = multihop && selectedIndex >= 0 ? draft.hops[selectedIndex] : undefined;
+  const selectedIndex = hops.findIndex((hop) => hop.hopId === openedStop);
+  const selectedHop = hops[selectedIndex];
+  // 狭い画面では、設定を開いている間は経路の画面と入れ替える。
+  const isEditing = selectedHop !== undefined || openedStop === "exit";
   const selectedHopProvider = selectedHop && providers?.find((provider) => provider.id === hopProvider(selectedHop, activeProviderId));
 
   /** 出口の接続先を選ぶ。接続していない間は、多段の経路の下書きにも残す（画面を開き直しても使えるように）。 */
@@ -168,81 +173,101 @@ export function App({ onLogout }: Props) {
     if (connection?.status !== "connected") updateDraft({ exit: { provider: activeProviderId, locationId } });
   }
 
-  /** 多段の画面と単段の画面を切り替える。段が無ければ、最初の段を足して選ぶ。 */
-  function toggleMultihop(): void {
-    if (connection?.status === "connected" || chainBlocked) {
-      notifyError({ summary: chainBlocked ? "通信の遮断を解除してから切り替えてください" : "切断してから切り替えてください" });
-      return;
-    }
-    if (multihop) {
-      updateDraft({ enabled: false });
-      return;
-    }
-    const hops = draft.hops.length > 0 ? draft.hops : [newHop([])];
-    updateDraft({ enabled: true, hops, ...(targetId === undefined ? {} : { exit: { provider: activeProviderId, locationId: targetId } }) });
-    setSelectedStop(hops[0].hopId);
+  /** 段か出口の設定を開く。 */
+  function openStop(id: string): void {
+    setOpenedStop(id);
+    setRemoved(undefined);
+  }
+
+  /** 設定を閉じて経路の画面へ戻る。 */
+  function closeStop(): void {
+    const id = openedStop;
+    setOpenedStop(undefined);
+    if (id) requestAnimationFrame(() => document.getElementById(stopElementId(id))?.focus());
   }
 
   function addHop(): void {
-    // 出口のすぐ手前に足す。
-    const hop = newHop(draft.hops);
-    updateDraft({ hops: [...draft.hops, hop] });
-    setSelectedStop(hop.hopId);
+    if (activeProviderId === undefined) return;
+    // 出口のすぐ手前に、出口と同じベンダーで足す。
+    const hop = newHop(draft.hops, activeProviderId);
+    updateDraft({ hops: [...draft.hops, hop], ...(targetId === undefined ? {} : { exit: { provider: activeProviderId, locationId: targetId } }) });
+    openStop(hop.hopId);
   }
 
   function removeHop(index: number): void {
-    const hops = draft.hops.filter((_, position) => position !== index);
-    updateDraft({ hops });
-    setSelectedStop(hops[Math.min(index, hops.length - 1)]?.hopId ?? "exit");
+    setRemoved({ number: index + 1, hops: draft.hops });
+    updateDraft({ hops: draft.hops.filter((_, position) => position !== index) });
+    setOpenedStop(undefined);
   }
 
   function moveTowardEntry(index: number): void {
-    const hops = [...draft.hops];
-    [hops[index - 1], hops[index]] = [hops[index], hops[index - 1]];
-    updateDraft({ hops });
+    const next = [...draft.hops];
+    [next[index - 1], next[index]] = [next[index], next[index - 1]];
+    updateDraft({ hops: next });
+  }
+
+  function nameOfProvider(id: string | undefined): string | undefined {
+    return providers?.find((provider) => provider.id === id)?.displayName ?? id;
   }
 
   /** 段の表示（接続中なら接続の状態、そうでなければログインの状態）。 */
   function describeStop(hop: HopDraft, index: number): RouteStop {
-    const title = `${index + 1}段目`;
+    const provider = hopProvider(hop, activeProviderId);
+    const base = { id: hop.hopId, title: `${index + 1}段目`, providerName: nameOfProvider(provider) };
     const destination = describeHopDestination(hop);
     const running = chain?.hops.find((item) => item.hopId === hop.hopId);
     if (chainConnected) {
-      if (!running) return { id: hop.hopId, title, destination, status: { label: "外れています", tone: "danger" } };
-      if (!matchesRunning(hop, running, activeProviderId)) return { id: hop.hopId, title, destination, status: { label: "未反映", tone: "warn" } };
+      if (!running) return { ...base, destination, status: { label: "外れています", tone: "danger" } };
+      if (!matchesRunning(hop, running, activeProviderId)) return { ...base, destination, status: { label: "未反映の変更", tone: "warn" } };
       const status = running.state === "connected" ? { label: "接続中", tone: "ok" as const } : running.state === "disconnected" ? { label: "切断", tone: "danger" as const } : { label: "確認中", tone: "muted" as const };
-      return { id: hop.hopId, title, destination: running.locationId ? formatLocationId(running.locationId) : destination, status };
+      return { ...base, destination: running.locationId ? formatLocationId(running.locationId) : destination, status };
     }
-    if (chainBlocked && chain?.lastDrop?.hopId === hop.hopId) return { id: hop.hopId, title, destination, status: { label: "切断", tone: "danger" } };
-    const provider = hopProvider(hop, activeProviderId);
+    if (chainBlocked && chain?.lastDrop?.hopId === hop.hopId) return { ...base, destination, status: { label: "切断", tone: "danger" } };
     const state = provider === undefined ? undefined : hopDevices.stateOf({ hopId: hop.hopId, provider });
-    if (state?.kind === "absent" || (state?.kind === "ready" && state.session.loggedIn === false)) return { id: hop.hopId, title, destination, status: { label: "要ログイン", tone: "warn" } };
-    return { id: hop.hopId, title, destination };
+    if (state?.kind === "absent" || (state?.kind === "ready" && state.session.loggedIn === false)) return { ...base, destination, status: { label: "ログインが必要", tone: "warn" } };
+    return { ...base, destination };
   }
 
   const exitCity = [...cityList.cities, ...singleCities, ...favorites].find((item) => item.id === targetId);
   const exitDropped = chainBlocked && chain?.lastDrop?.hopId === "exit";
-  const stops: RouteStop[] = [
-    ...draft.hops.map(describeStop),
-    {
-      id: "exit",
-      title: "出口",
-      destination: autoConnect ? "自動" : targetId === undefined ? "未選択" : exitCity && !targetId.startsWith("srv-") ? exitCity.city ?? formatLocationId(targetId) : formatLocationId(targetId),
-      ...(exitDropped ? { status: { label: "切断", tone: "danger" as const } } : canChange ? { status: { label: "未反映", tone: "warn" as const } } : connection?.status === "connected" ? { status: { label: "接続中", tone: "ok" as const } } : {}),
-    },
-  ];
+  const targetName = autoConnect ? "自動" : targetId === undefined ? "未選択" : exitCity && !targetId.startsWith("srv-") ? exitCity.city ?? formatLocationId(targetId) : formatLocationId(targetId);
+  const exitNeedsLogin = data?.session?.loggedIn === false;
+  const exitStatus: RouteStop["status"] = exitDropped ? { label: "切断", tone: "danger" }
+    : canChange ? { label: "未反映の変更", tone: "warn" }
+    : connection?.status === "connected" ? { label: "接続中", tone: "ok" }
+    : exitNeedsLogin ? { label: "ログインが必要", tone: "warn" } : undefined;
+  const stops: RouteStop[] = [...hops.map(describeStop), { id: "exit", title: "出口", providerName: activeProvider?.displayName, destination: targetName, status: exitStatus }];
+
+  /** 隣り合う段か出口が同じ接続先を使っていれば、その最初の組。同じ所へは続けてつなげない。 */
+  function findDuplicate(): { id: string; text: string } | undefined {
+    const places = [
+      ...hops.map((hop) => ({ provider: hopProvider(hop, activeProviderId), locationId: hopLocationId(hop) })),
+      { provider: activeProviderId, locationId: autoConnect ? undefined : targetId },
+    ];
+    const index = places.findIndex(({ provider, locationId }, position) => locationId !== undefined && places[position + 1]?.locationId === locationId && places[position + 1]?.provider === provider);
+    return index < 0 ? undefined : { id: stops[index].id, text: `${stops[index].title}と${stops[index + 1].title}が同じ接続先です` };
+  }
+
+  /** 接続できない理由と、直すために開く段（未接続のときだけ使う）。 */
+  function findConnectProblem(): { id: string; text: string } | undefined {
+    const login = stops.find((stop) => stop.status?.label === "ログインが必要");
+    if (login) return { id: login.id, text: `${login.title}のログインが必要です` };
+    if (!autoConnect && targetId === undefined) return { id: "exit", text: "出口の接続先を選んでください" };
+    return findDuplicate();
+  }
+  const problem = connection?.status === "connected" ? undefined : findConnectProblem();
 
   /** 選んでいる段の隣（手前の段・次の段または出口）が、同じベンダーで使っている接続先と、その理由。 */
   function takenLocations(index: number): Map<string, string> {
     const taken = new Map<string, string>();
-    const provider = hopProvider(draft.hops[index], activeProviderId);
+    const provider = hopProvider(hops[index], activeProviderId);
     const mark = (hop: HopDraft | undefined, label: string) => {
       const locationId = hop && hopLocationId(hop);
       if (hop && locationId !== undefined && hopProvider(hop, activeProviderId) === provider) taken.set(locationId, label);
     };
-    mark(draft.hops[index - 1], `${index}段目で使用中`);
-    mark(draft.hops[index + 1], `${index + 2}段目で使用中`);
-    if (index === draft.hops.length - 1 && !autoConnect && targetId !== undefined && provider === activeProviderId) taken.set(targetId, "出口で使用中");
+    mark(hops[index - 1], `${index}段目で使用中`);
+    mark(hops[index + 1], `${index + 2}段目で使用中`);
+    if (index === hops.length - 1 && !autoConnect && targetId !== undefined && provider === activeProviderId) taken.set(targetId, "出口で使用中");
     return taken;
   }
 
@@ -294,8 +319,9 @@ export function App({ onLogout }: Props) {
       }
     }
     setSelectedId(undefined);
-    updateDraft({ enabled: true, hops: route.hops, exit: route.exit });
-    setSelectedStop("exit");
+    updateDraft({ hops: resolveHopProviders(route.hops, route.exit.provider), exit: route.exit });
+    setOpenedStop(undefined);
+    setRemoved(undefined);
     notifySuccess("経路を読み込みました");
     return undefined;
   }
@@ -316,20 +342,16 @@ export function App({ onLogout }: Props) {
       notifyError({ summary: "接続先を選択してください" });
       return;
     }
-    // 多段で段があるときは、段の指定も合わせて経路として接続する。
-    const viaHops = action === "connect" && multihop && draft.hops.length > 0;
-    const needsLogin = viaHops ? stops.findIndex((stop) => stop.status?.label === "要ログイン") : -1;
-    if (needsLogin >= 0) {
-      setSelectedStop(stops[needsLogin].id);
-      notifyError({ summary: `${needsLogin + 1}段目にログインしてください` });
-      return;
-    }
+    // 段があるときは、段の指定も合わせて経路として接続する。
+    const viaHops = action === "connect" && hops.length > 0;
+    if (action === "connect") setOpenedStop(undefined);
+    setRemoved(undefined);
     setSubmitting(action);
     try {
       // 自動接続は接続先を指定せず（locationIdなし）に接続する。
       const body = !connecting ? { connect: false } : autoConnect || !target ? { connect: true } : { connect: true, locationId: target.id };
       const response = viaHops
-        ? await postV1ConnectionChain({ exit: { provider: activeProviderId, ...(autoConnect || !target ? {} : { locationId: target.id }) }, hops: draft.hops })
+        ? await postV1ConnectionChain({ exit: { provider: activeProviderId, ...(autoConnect || !target ? {} : { locationId: target.id }) }, hops })
         : await putV1Connection(body);
       if (response.status !== 200) {
         notifyError(describeApiError(response.status, response.data, `${operation}に失敗しました`));
@@ -357,6 +379,7 @@ export function App({ onLogout }: Props) {
         const connectedCountry = selectedCountry || singleCities.find((item) => item.id === target.id)?.country;
         if (connectedCountry) locations.markLastConnected(connectedCountry);
         setSelectedId(undefined);
+        updateDraft({ exit: { provider: activeProviderId, locationId: target.id } });
       }
       refresh();
     } catch (caughtError) {
@@ -419,6 +442,110 @@ export function App({ onLogout }: Props) {
     }
   }
 
+  // 段の無い、出口だけの経路か。狭い画面では、最初の画面に出口の接続先の一覧を出す。
+  const isExitOnly = !multihop;
+
+  /** 接続状態の下に添える文。接続できないときは、その理由（押すと直す所を開く）。 */
+  function statusNote() {
+    if (submitting === "connect") return hops.length > 0 ? "入口から順に接続しています（最大2分ほど）" : "接続しています";
+    if (!connection || chainBlocked) return undefined;
+    // 切れた段を外して続けている間は、残っている段だけを数える。
+    const count = (chainConnected ? relayHops(chain).length : hops.length) + 1;
+    if (connection.status === "connected") return count > 1 ? `VPN を${count}つ通しています` : "出口だけで接続しています";
+    if (problem) return problem.id === "exit" && isExitOnly ? problem.text : <button type="button" className="route-problem" onClick={() => openStop(problem.id)}>{problem.text}</button>;
+    return count > 1 ? `VPN を${count}つ通して接続します` : "出口だけで接続します";
+  }
+
+  // 出口のベンダーとログイン。ベンダーが替わったら、ログイン導線のローカルな状態（入力中のフォーム・URL提示の結果）を捨てるため、IDをkeyにして再マウントする。
+  const exitSettings = (
+    <div key={`provider-${activeProviderId}`} className="provider-card">
+      {providers ? (
+        <ProviderSelector
+          providers={providers}
+          connected={connection?.status === "connected"}
+          onSwitched={refresh}
+          onSwitchingChange={setIsSwitchingProvider}
+          disabled={isBusy}
+        />
+      ) : null}
+      <SessionCard session={data?.session} capabilities={capabilities} onChanged={refresh} />
+    </div>
+  );
+  // 出口の接続先の一覧。ベンダーが替わったら、一覧のローカルな状態（絞り込み・タブ）を捨てるため、IDをkeyにして再マウントする。
+  const exitList = (
+    <div key={`list-${activeProviderId}`} className="route-exit-list">
+      {reasonOf(capabilities, "locationList") || locations.error ? (
+    <LocationList
+      locations={[]}
+      isLoading={locations.isLoading}
+      isRefreshing={locations.isRefreshing}
+      error={locations.error}
+      selectedId={undefined}
+      currentId={undefined}
+      disabled={submitting !== undefined}
+      onSelect={() => undefined}
+      onRefresh={locations.refresh}
+      onToggleFavorite={() => undefined}
+      unavailableReason={reasonOf(capabilities, "locationList")}
+      availableLocations={availableLocations}
+      currentAvailableLocation={findCurrentAvailableLocation(connection, availableLocations)}
+      availableLocationsShowPing={supportsLocationPing(capabilities)}
+      favoritesDisabledReason={reasonOf(capabilities, "locationFavorites")}
+      refreshDisabledReason={reasonOf(capabilities, "pingMeasurement")}
+      changeAction={
+        <ConnectionActions
+        connection={connection}
+        submitting={submitting}
+        canChange={canChange}
+        capabilities={capabilities}
+        disabled={isSwitchingProvider || routeBusy !== undefined}
+        targetName={targetName}
+              onChange={() => void handleSubmit("change")}
+      />
+      }
+    />
+  ) : (
+    <>
+      <LocationBrowser
+        countries={locations.locations}
+        favorites={favorites}
+        cities={cityList.cities}
+        servers={serverList.servers}
+        isCountriesLoading={locations.isLoading}
+        isCountriesRefreshing={locations.isRefreshing}
+        onRefreshCountries={locations.refresh}
+        isLoading={cityList.isLoading}
+        isServersLoading={serverList.isLoading}
+        serverError={serverList.error}
+        isRefreshing={cityList.isRefreshing}
+        cityError={cityList.error}
+        cityTab={cityTab.tab}
+        hasServerSelection={locations.locations.find((item) => item.country === selectedCountry)?.hasServerStage ?? false}
+        disabled={submitting !== undefined}
+        selectedId={targetId}
+        currentId={currentId}
+        onSelect={selectExit}
+        onToggleCityFavorite={(cityId, favorite) => void toggleCityFavorite(cityId, favorite)}
+        onToggleServerFavorite={(serverName, favorite) => void toggleServerFavorite(serverName, favorite)}
+        onRefresh={() => void (cityList.error ? cityList.refresh() : cityList.remeasure().then((success) => { if (success) locations.refresh(); }))}
+        onCityTabChange={(tab) => void cityTab.save(tab)}
+        onCountryChange={(country) => { setSelectedCountry(country ?? ""); setSelectedCityId(""); setSelectedId(undefined); }}
+        onCityChange={(cityId) => { setSelectedCityId(cityId ?? ""); }}
+      />
+      <ConnectionActions
+        connection={connection}
+        submitting={submitting}
+        canChange={canChange}
+        capabilities={capabilities}
+        disabled={isSwitchingProvider || routeBusy !== undefined}
+        targetName={targetName}
+              onChange={() => void handleSubmit("change")}
+      />
+    </>
+  )}
+    </div>
+  );
+
   return (
     <main>
       <header className="app-header">
@@ -438,146 +565,95 @@ export function App({ onLogout }: Props) {
           ) : null}
         </HorizontalScroll>
       </header>
-      {/* ベンダーが替わったら、ログイン導線のローカルな状態（入力中のフォーム・URL提示の結果）を捨てるため、IDをkeyにして再マウントする。 */}
-      <section key={`provider-${activeProviderId}`} className="card provider-card" aria-label="VPNベンダー">
-        {providers ? (
-          <ProviderSelector
-            providers={providers}
-            connected={connection?.status === "connected"}
-            onSwitched={refresh}
-            onSwitchingChange={setIsSwitchingProvider}
-            disabled={isBusy}
-          />
-        ) : null}
-        <SessionCard session={data?.session} capabilities={capabilities} onChanged={refresh} />
-      </section>
-      <section className={connectionCardClassName(connection, isLoading, error)} aria-label="接続状態">
-        <div className="status-top-row">
-          {connection?.status === "connected" ? (
-            <DisconnectButton
-              submitting={submitting === "disconnect"}
-              capabilities={capabilities}
-              disabled={isSwitchingProvider || routeBusy !== undefined || (submitting !== undefined && submitting !== "disconnect")}
-              onDisconnect={() => void handleSubmit("disconnect")}
-            />
-          ) : null}
-          {connection && connection.status !== "connected" ? (
-            <ConnectButton
-              submitting={submitting === "connect"}
-              hasTarget={autoConnect || target !== undefined}
-              capabilities={capabilities}
-              disabled={isSwitchingProvider || routeBusy !== undefined || (submitting !== undefined && submitting !== "connect")}
-              onConnect={() => void handleSubmit("connect")}
-            />
-          ) : null}
-          {providers && connection ? (
-            <button type="button" className="multihop-toggle" aria-pressed={multihop} disabled={isBusy} onClick={toggleMultihop}>多段</button>
-          ) : null}
-          <ConnectionStatusCard connection={connection} isLoading={isLoading} error={error} providerName={activeProviderName} />
-        </div>
-        {submitting === "connect" && multihop ? <p role="status" className="hint route-notice">入口から順に接続中（最大2分ほど）</p> : null}
-        {chainBlocked && submitting === undefined ? (
-          <div role="alert" className="restriction route-notice">
-            <span>{chain?.lastDrop ? `${exitDropped ? "出口" : `${chain.lastDrop.position}段目`}が切れたため、通信を止めています。` : "多段の経路がつながっていないため、通信を止めています。"}［接続］でつなぎ直せます。</span>
-            <button type="button" disabled={isBusy} onClick={() => void unblock()}>{routeBusy === "unblock" ? "処理中..." : "遮断を解除"}</button>
+      {/* 狭い画面で設定を開いている間は、一覧に高さを譲るため出さない。 */}
+      {isWide || !isEditing ? (
+        <section className={connectionCardClassName(connection, isLoading, error)} aria-label="接続状態">
+          <div className="status-top-row">
+            <ConnectionStatusCard connection={connection} isLoading={isLoading} error={error} note={statusNote()} />
+            {connection?.status === "connected" ? (
+              <DisconnectButton
+                submitting={submitting === "disconnect"}
+                capabilities={capabilities}
+                disabled={isSwitchingProvider || routeBusy !== undefined || (submitting !== undefined && submitting !== "disconnect")}
+                onDisconnect={() => void handleSubmit("disconnect")}
+              />
+            ) : null}
+            {connection && connection.status !== "connected" ? (
+              <ConnectButton
+                submitting={submitting === "connect"}
+                hasTarget={problem === undefined}
+                capabilities={capabilities}
+                disabled={isSwitchingProvider || routeBusy !== undefined || (submitting !== undefined && submitting !== "connect")}
+                onConnect={() => void handleSubmit("connect")}
+              />
+            ) : null}
           </div>
+          {chainBlocked && submitting === undefined ? (
+            <div role="alert" className="restriction route-notice">
+              <span>{chain?.lastDrop ? `${exitDropped ? "出口" : `${chain.lastDrop.position}段目`}が切れたため、通信を止めています。` : "多段の経路がつながっていないため、通信を止めています。"}［接続］でつなぎ直せます。</span>
+              <button type="button" disabled={isBusy} onClick={() => void unblock()}>{routeBusy === "unblock" ? "処理中..." : "遮断を解除"}</button>
+            </div>
+          ) : null}
+          {chainConnected && chain?.lastDrop?.action === "continued" ? <p role="alert" className="restriction route-notice">切れた段を外して続けています。元に戻すには、切断してから接続してください。</p> : null}
+          <GatewayStatusCard gateway={data?.gateway} gatewayError={data?.gatewayError} isLoading={isLoading} />
+        </section>
+      ) : null}
+      <div className="route-panes">
+        {isWide || !isEditing ? (
+          <section className={isExitOnly && !isWide ? "route-pane route-pane-list" : "route-pane"} aria-label="経路">
+            {removed ? (
+              <div role="status" className="route-removed">
+                <span>{removed.number}段目を削除しました。</span>
+                <button type="button" disabled={isBusy} onClick={() => { updateDraft({ hops: removed.hops }); setRemoved(undefined); }}>元に戻す</button>
+              </div>
+            ) : null}
+            <RouteMap
+              stops={stops}
+              selectedId={isWide ? selectedHop?.hopId ?? "exit" : undefined}
+              compact={isExitOnly && !isWide}
+              connected={connection?.status === "connected"}
+              canAdd={!isBusy && activeProviderId !== undefined && connection !== undefined && connection.status !== "connected"}
+              onOpen={openStop}
+              onAdd={addHop}
+              onOpenSaved={() => setIsSavedOpen(true)}
+            />
+            {chainConnected ? <p className="hint">段の追加・削除・並べ替えは、切断してから行えます。</p> : null}
+            {isExitOnly && !isWide ? (exitNeedsLogin ? exitSettings : exitList) : null}
+          </section>
         ) : null}
-        {chainConnected && chain?.lastDrop?.action === "continued" ? <p role="alert" className="restriction route-notice">切れた段を外して続けています。元に戻すには、切断してから接続してください。</p> : null}
-        <GatewayStatusCard gateway={data?.gateway} gatewayError={data?.gatewayError} isLoading={isLoading} />
-      </section>
-      {/* ベンダーが替わったら、接続操作カード内のローカルな状態（絞り込み・タブ）を捨てるため、IDをkeyにして再マウントする。 */}
-      <section key={activeProviderId} className={`card controls${hasVisibleList || selectedHop ? " controls-expanded" : ""}`} aria-label="接続操作">
-        {multihop ? (
-          <RouteStrip stops={stops} selectedId={selectedHop ? selectedHop.hopId : "exit"} onSelect={setSelectedStop} canAdd={!isBusy && connection?.status !== "connected"} onAdd={addHop} onOpenSaved={() => setIsSavedOpen(true)} />
+        {isWide || isEditing ? (
+          <section className="route-pane route-pane-list" aria-label="設定">
+            {isWide ? null : <button type="button" autoFocus className="route-back" onClick={closeStop}>← 経路に戻る</button>}
+            {selectedHop && selectedHopProvider && providers ? (() => {
+              const running = chainConnected ? chain?.hops.find((hop) => hop.hopId === selectedHop.hopId) : undefined;
+              return (
+                <HopPanel
+                  hop={selectedHop}
+                  number={selectedIndex + 1}
+                  provider={selectedHopProvider}
+                  providers={providers}
+                  devices={hopDevices}
+                  taken={takenLocations(selectedIndex)}
+                  currentId={running?.provider === selectedHopProvider.id ? running.locationId : undefined}
+                  active={chainConnected}
+                  loginLocked={chainBlocked || running?.provider === selectedHopProvider.id}
+                  disabled={isBusy || (chainConnected && !running)}
+                  apply={running && !matchesRunning(selectedHop, running, activeProviderId) ? { busy: routeBusy === "apply", run: () => void applyHop(selectedHop, running.position) } : undefined}
+                  onChange={(next) => updateDraft({ hops: draft.hops.map((hop, index) => (index === selectedIndex ? next : hop)) })}
+                  onMove={() => moveTowardEntry(selectedIndex)}
+                  onRemove={() => removeHop(selectedIndex)}
+                />
+              );
+            })() : (
+              <>
+                <div className="route-heading"><h2>出口の設定</h2></div>
+                {exitSettings}
+                {exitNeedsLogin ? null : isWide || !isExitOnly ? exitList : <p className="hint">接続先は、経路の画面の一覧で選びます。</p>}
+              </>
+            )}
+          </section>
         ) : null}
-        {selectedHop && selectedHopProvider && providers ? (() => {
-          const running = chainConnected ? chain?.hops.find((hop) => hop.hopId === selectedHop.hopId) : undefined;
-          return (
-            <HopPanel
-              hop={selectedHop}
-              number={selectedIndex + 1}
-              provider={selectedHopProvider}
-              providers={providers}
-              devices={hopDevices}
-              taken={takenLocations(selectedIndex)}
-              currentId={running?.provider === selectedHopProvider.id ? running.locationId : undefined}
-              active={chainConnected}
-              loginLocked={chainBlocked || running?.provider === selectedHopProvider.id}
-              disabled={isBusy || (chainConnected && !running)}
-              apply={running && !matchesRunning(selectedHop, running, activeProviderId) ? { busy: routeBusy === "apply", run: () => void applyHop(selectedHop, running.position) } : undefined}
-              onChange={(next) => updateDraft({ hops: draft.hops.map((hop, index) => (index === selectedIndex ? next : hop)) })}
-              onMove={() => moveTowardEntry(selectedIndex)}
-              onRemove={() => removeHop(selectedIndex)}
-            />
-          );
-        })() : reasonOf(capabilities, "locationList") || locations.error ? (
-          <LocationList
-            locations={[]}
-            isLoading={locations.isLoading}
-            isRefreshing={locations.isRefreshing}
-            error={locations.error}
-            selectedId={undefined}
-            currentId={undefined}
-            disabled={submitting !== undefined}
-            onSelect={() => undefined}
-            onRefresh={locations.refresh}
-            onToggleFavorite={() => undefined}
-            unavailableReason={reasonOf(capabilities, "locationList")}
-            availableLocations={availableLocations}
-            currentAvailableLocation={findCurrentAvailableLocation(connection, availableLocations)}
-            availableLocationsShowPing={supportsLocationPing(capabilities)}
-            favoritesDisabledReason={reasonOf(capabilities, "locationFavorites")}
-            refreshDisabledReason={reasonOf(capabilities, "pingMeasurement")}
-            changeAction={
-              <ConnectionActions
-              connection={connection}
-              submitting={submitting}
-              canChange={canChange}
-              capabilities={capabilities}
-              disabled={isSwitchingProvider || routeBusy !== undefined}
-              onChange={() => void handleSubmit("change")}
-            />
-            }
-          />
-        ) : (
-          <>
-            <LocationBrowser
-              countries={locations.locations}
-              favorites={favorites}
-              cities={cityList.cities}
-              servers={serverList.servers}
-              isCountriesLoading={locations.isLoading}
-              isCountriesRefreshing={locations.isRefreshing}
-              onRefreshCountries={locations.refresh}
-              isLoading={cityList.isLoading}
-              isServersLoading={serverList.isLoading}
-              serverError={serverList.error}
-              isRefreshing={cityList.isRefreshing}
-              cityError={cityList.error}
-              cityTab={cityTab.tab}
-              hasServerSelection={locations.locations.find((item) => item.country === selectedCountry)?.hasServerStage ?? false}
-              disabled={submitting !== undefined}
-              selectedId={targetId}
-              currentId={currentId}
-              onSelect={selectExit}
-              onToggleCityFavorite={(cityId, favorite) => void toggleCityFavorite(cityId, favorite)}
-              onToggleServerFavorite={(serverName, favorite) => void toggleServerFavorite(serverName, favorite)}
-              onRefresh={() => void (cityList.error ? cityList.refresh() : cityList.remeasure().then((success) => { if (success) locations.refresh(); }))}
-              onCityTabChange={(tab) => void cityTab.save(tab)}
-              onCountryChange={(country) => { setSelectedCountry(country ?? ""); setSelectedCityId(""); setSelectedId(undefined); }}
-              onCityChange={(cityId) => { setSelectedCityId(cityId ?? ""); }}
-            />
-            <ConnectionActions
-              connection={connection}
-              submitting={submitting}
-              canChange={canChange}
-              capabilities={capabilities}
-              disabled={isSwitchingProvider || routeBusy !== undefined}
-              onChange={() => void handleSubmit("change")}
-            />
-          </>
-        )}
-      </section>
+      </div>
       <SettingsDialog open={isSettingsOpen} onClose={() => setIsSettingsOpen(false)} defaultExplicitProxyAllowedCidr={data?.gateway?.lanCidr} />
       <SavedRoutesDialog
         open={isSavedOpen}

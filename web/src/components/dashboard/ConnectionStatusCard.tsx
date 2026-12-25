@@ -1,14 +1,15 @@
 // 責務: 現在の接続状態（接続中/切断/取得中/エラー）の表示のみを行う。業務ロジックは持たない。
 // 外枠（.card）は持たず、内容のみを返す。稼働状況・接続/切断ボタンと同じカードに
 // まとめるため、外枠はApp側で1つにまとめて持つ。枠色の判定は`connectionCardClassName`を使う。
+import type { ReactNode } from "react";
 import type { ConnectionState } from "../../hooks/useDashboardPolling";
 
 interface Props {
   connection: ConnectionState | undefined;
   isLoading: boolean;
   error: string | undefined;
-  // 選択中のベンダー名。有効なベンダーが複数あるときだけ渡し、「接続中（<ベンダー名>）」の形で示す。
-  providerName?: string;
+  // 状態の下に添える文（通す VPN の数、接続できない理由など）。
+  note?: ReactNode;
 }
 
 /**
@@ -23,7 +24,7 @@ export function connectionCardClassName(connection: ConnectionState | undefined,
   return `card card-${connection.status}`;
 }
 
-export function ConnectionStatusCard({ connection, isLoading, error, providerName }: Props) {
+export function ConnectionStatusCard({ connection, isLoading, error, note }: Props) {
   if (error) {
     return (
       <div role="alert">
@@ -37,17 +38,12 @@ export function ConnectionStatusCard({ connection, isLoading, error, providerNam
     return <p>接続状態を取得中...</p>;
   }
 
+  const place = connection.status === "connected" && connection.country ? [connection.country.toUpperCase(), connection.location].filter(Boolean).join(" / ") : undefined;
   return (
-    <p className="connection-summary">
-      <strong className="connection-label">{connection.status === "connected" ? "接続中" : "切断"}</strong>
-      {providerName ? <span className="hint">（{providerName}）</span> : null}
-      {connection.status === "connected" && connection.country ? (
-        <span>
-          {" "}
-          （接続国: {connection.country.toUpperCase()}
-          {connection.location ? ` / ${connection.location}` : ""}）
-        </span>
-      ) : null}
-    </p>
+    <div className="connection-summary">
+      <strong className="connection-label">{connection.status === "connected" ? "接続中" : "未接続"}</strong>
+      {place ? <span className="connection-place">{place}</span> : null}
+      {note ? <div className="hint">{note}</div> : null}
+    </div>
   );
 }

@@ -1,4 +1,4 @@
-// 責務: 名前を付けて保存した多段の経路を、1 つの JSON ファイルへ保存する。接続中の経路（route.json）とは別に持つ。
+// 責務: 名前を付けて保存した経路（段の無い、出口だけの経路を含む）を、1 つの JSON ファイルへ保存する。接続中の経路（route.json）とは別に持つ。
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -24,13 +24,13 @@ export function readSavedRoutes(): SavedRoute[] {
   }
 }
 
-/** 経路の一覧を検査する。出口の提供元が無い・段が無い・名前の重複・件数の超過は SavedRouteError にする。 */
+/** 経路の一覧を検査する。出口の提供元が無い・名前の重複・件数の超過は SavedRouteError にする。 */
 export function assertSavedRoutes(routes: readonly SavedRoute[]): void {
   if (routes.length > MAX_SAVED_ROUTES) throw new SavedRouteError(`保存できる経路は${MAX_SAVED_ROUTES}件までです`);
   if (new Set(routes.map(({ name }) => name)).size !== routes.length) throw new SavedRouteError("経路の名前が重複しています");
   for (const { name, route } of routes) {
     if (!Value.Check(ChainSpecSchema, route)) throw new SavedRouteError(`経路「${name}」の段の指定が正しくありません`);
-    if (route.exit.provider === undefined || route.hops.length === 0) throw new SavedRouteError(`経路「${name}」に出口のベンダーか段がありません`);
+    if (route.exit.provider === undefined) throw new SavedRouteError(`経路「${name}」に出口のベンダーがありません`);
   }
 }
 

@@ -1,4 +1,4 @@
-// 責務: 多段接続の経路の下書きを保持し、接続中の経路の内容と、ブラウザへの保存に合わせる。
+// 責務: 経路の下書きを保持し、接続中の経路の内容と、ブラウザへの保存に合わせる。
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChainState } from "../hooks/useDashboardPolling";
@@ -31,7 +31,7 @@ export function useRouteDraft(chain: ChainState | undefined, exitProvider: strin
     if (signature === synced.current) return;
     synced.current = signature;
     const exit = chain.hops.find((hop) => hop.hopId === "exit");
-    update((current) => ({ enabled: true, hops: hopsFromChain(chain, current.hops, exitProvider), exit: { provider: exitProvider, locationId: exit?.locationId } }));
+    update({ hops: hopsFromChain(chain), exit: { provider: exitProvider, locationId: exit?.locationId } });
   }, [chain, exitProvider, update]);
 
   return { draft, update };

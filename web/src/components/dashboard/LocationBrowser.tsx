@@ -82,7 +82,7 @@ function SingleCityRow({ item, city, checked, connected, disabled, onSelect, onT
       <input type="radio" name="country-city" className="visually-hidden" checked={checked} disabled={disabled} onChange={() => onSelect(city.id)} />
       <span className="location-iso">{item.country.toUpperCase()}</span>
       <span className="location-name">
-        <span className="location-title"><strong>{item.countryName}</strong>{connected ? <span className="badge badge-ok">接続中</span> : null}{item.lastConnected ? <span className="badge badge-muted">前回</span> : null}</span>
+        <span className="location-title"><strong>{item.countryName}</strong>{connected ? <span className="badge badge-ok">接続中</span> : null}{item.lastConnected && !connected ? <span className="badge badge-muted">前回</span> : null}</span>
         <span className="location-sub">{withDistance(city.city, item.distanceKm)}</span>
       </span>
       {city.pingMs === undefined ? null : <span className="location-ping">{city.pingMs} ms</span>}
