@@ -73,7 +73,7 @@ describe("SettingsDialog: タブ", () => {
     const select = screen.getByRole("combobox", { name: /^Kill Switch/ });
     expect(select).toHaveValue("オン");
     await userEvent.selectOptions(select, "出口だけは保つ");
-    expect(select).toHaveAccessibleDescription(/出口だけでつなぎます/);
+    expect(select).toHaveAccessibleDescription(/無理なら出口だけ/);
     await userEvent.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => expect(api.putV1ConnectionConfig).toHaveBeenCalledWith(expect.objectContaining({ killSwitch: true, killSwitchExitFallback: true })));
   });

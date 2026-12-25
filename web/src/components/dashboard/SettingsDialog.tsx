@@ -50,8 +50,8 @@ const TAB_LABELS: Record<SettingsTab, string> = {
 };
 // Kill Switch の選択肢。設定の 2 項目（通信を止めるか・出口だけでつなぐか）の組み合わせで表す。
 const KILL_SWITCH_MODES = [
-  { label: "オフ", hint: "VPN がつながらない間は、VPN を通さずに通信します。", value: { killSwitch: false, killSwitchExitFallback: false } },
-  { label: "出口だけは保つ", hint: "多段でつながらなければ、出口だけでつなぎます。出口もつながらなければ、通信を止めます。段の「この段が切れたら」が「通信を止める」でも、出口だけでつなぎ直します。", value: { killSwitch: true, killSwitchExitFallback: true } },
+  { label: "オフ", hint: "つながらない間は、VPN を通さず通信します。", value: { killSwitch: false, killSwitchExitFallback: false } },
+  { label: "出口だけは保つ", hint: "多段が無理なら出口だけ、だめなら遮断します。", value: { killSwitch: true, killSwitchExitFallback: true } },
   { label: "オン", hint: "すべての VPN がつながるまで、通信を止めます。", value: { killSwitch: true, killSwitchExitFallback: false } },
 ] as const;
 /** 保存されている 2 項目に当たる Kill Switch の選択肢を返す。 */

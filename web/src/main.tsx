@@ -4,6 +4,8 @@ import { Root } from "./Root";
 import { AuthProvider } from "./contexts/AuthContext";
 import { ToastProvider } from "./notifications/ToastProvider";
 import { ThemeProvider } from "./contexts/ThemeContext";
+// 文字の範囲ごとに分割した Noto Sans JP。ブラウザは、画面に出た文字を含むファイルだけを自サイトから取得する。
+import "@fontsource-variable/noto-sans-jp/index.css";
 import "./styles.css";
 
 const rootElement = document.getElementById("root");

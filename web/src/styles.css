@@ -28,7 +28,7 @@
      そのグレーが濃すぎるという指摘を受け、ボタンの枠線色（--border）と同程度の薄さへ変更する
    */
   --input-border: #d0d7de;
-  font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+  font-family: "Noto Sans JP Variable", "Noto Sans JP", system-ui, -apple-system, "Segoe UI", "Hiragino Sans", sans-serif;
   color: var(--text);
   color-scheme: light;
 }
