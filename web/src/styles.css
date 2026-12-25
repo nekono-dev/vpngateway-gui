@@ -460,6 +460,63 @@ dialog .location-tabs::-webkit-scrollbar {
   gap: 8px;
 }
 
+/* 階層の一覧（国→都市→サーバ）の上部。戻るボタンの右にタブを並べる。幅が足りないときだけ折り返す。 */
+.location-back-bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 4px 8px;
+}
+
+/* 絞り込みの入力欄と［再計測］を1行に並べる。 */
+.location-filter-row {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+
+.location-filter-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.location-filter-row button {
+  flex: none;
+}
+
+/* 一覧の取得中・計測中の表示。 */
+.list-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 12px;
+  color: var(--muted);
+}
+
+.list-loading-spinner {
+  flex: none;
+  width: 1em;
+  height: 1em;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: list-loading-spin 0.8s linear infinite;
+}
+
+@keyframes list-loading-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .list-loading-spinner {
+    animation: none;
+  }
+}
+
 .location-tabs button {
   border-radius: 6px 6px 0 0;
 }
@@ -554,6 +611,45 @@ dialog .location-tabs::-webkit-scrollbar {
   flex-wrap: wrap;
   align-items: center;
   gap: 2px 6px;
+}
+
+.location-sub {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+/* 都市の一覧を開く行。選ぶ行（ラジオ）と同じ見た目にそろえ、右端の印だけで見分ける。 */
+button.location-open {
+  min-height: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+  white-space: normal;
+}
+
+button.location-open-servers {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding: 0 16px 0 10px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+
+.location-chevron {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  margin-right: 6px;
+  border: solid var(--muted);
+  border-width: 2px 2px 0 0;
+  transform: rotate(45deg);
+}
+
+.location-back-title {
+  align-self: center;
 }
 
 .location-ping {

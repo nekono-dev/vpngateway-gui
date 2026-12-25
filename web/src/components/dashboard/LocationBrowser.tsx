@@ -9,6 +9,7 @@ import { LocationBackBar } from "../../locations/LocationBackBar";
 import { formatDistance } from "../../locations/format-distance";
 import { createLocationBrowserState, locationBrowserReducer } from "../../locations/location-browser-state";
 import { CityList } from "./CityList";
+import { ListLoading } from "./ListLoading";
 import { ServerList } from "./ServerList";
 import type { ErrorContent } from "../../notifications/describe-api-error";
 
@@ -17,7 +18,15 @@ interface Props {
   favorites: GetV1ConnectionFavorites200Item[];
   cities: GetV1ConnectionLocationsCountryCities200Item[];
   servers: GetV1ConnectionLocationsCityIdServers200Item[];
+  // 国の一覧の取得中。
+  isCountriesLoading: boolean;
+  // 国の一覧の再計測中（一覧は残したまま取り直す）。
+  isCountriesRefreshing: boolean;
+  onRefreshCountries: () => void;
+  // 都市の一覧の取得中。
   isLoading: boolean;
+  isServersLoading: boolean;
+  serverError?: ErrorContent;
   isRefreshing: boolean;
   cityError: ErrorContent | undefined;
   cityTab: "fastest" | "select";
@@ -39,15 +48,60 @@ interface Props {
   onCityChange: (cityId: string | undefined) => void;
 }
 
+type Country = GetV1ConnectionLocations200Item;
+
+/** 都市が複数ある国の2行目。都市名だけが絞り込みに一致したときは、一致した都市名を出す。 */
+function describeCities(item: Country, query: string): string {
+  const cities = item.cities ?? [];
+  const word = query.toLocaleLowerCase();
+  const matched = cities.filter((name) => name.toLocaleLowerCase().includes(word));
+  if (word && !`${item.countryName} ${item.country}`.toLocaleLowerCase().includes(word) && matched.length > 0) return `一致: ${matched.join("、")}`;
+  return `${cities.length}都市`;
+}
+
+/** 国の行の2行目。距離は国名の幅を狭めないよう、都市名や都市数の後ろに続ける。 */
+function withDistance(text: string | undefined, distanceKm: number | undefined): string {
+  return [text, distanceKm === undefined ? undefined : `約 ${formatDistance(distanceKm)}`].filter((part) => part !== undefined).join("・");
+}
+
+interface SingleCityRowProps {
+  item: Country;
+  city: NonNullable<Country["singleCity"]>;
+  checked: boolean;
+  connected: boolean;
+  disabled: boolean;
+  onSelect: (cityId: string) => void;
+  onToggleFavorite: (cityId: string, favorite: boolean) => void;
+  onOpenServers: (cityId: string) => void;
+}
+
+/** 都市が1つだけの国の行。行を押すとその都市を選ぶ。サーバを選べるベンダーでは、右端からサーバの一覧へ進む。 */
+function SingleCityRow({ item, city, checked, connected, disabled, onSelect, onToggleFavorite, onOpenServers }: SingleCityRowProps) {
+  return <li className={checked ? "location-item location-selected" : "location-item"}>
+    <label className="location-row">
+      <input type="radio" name="country-city" className="visually-hidden" checked={checked} disabled={disabled} onChange={() => onSelect(city.id)} />
+      <span className="location-iso">{item.country.toUpperCase()}</span>
+      <span className="location-name">
+        <span className="location-title"><strong>{item.countryName}</strong>{connected ? <span className="badge badge-ok">接続中</span> : null}{item.lastConnected ? <span className="badge badge-muted">前回</span> : null}</span>
+        <span className="location-sub">{withDistance(city.city, item.distanceKm)}</span>
+      </span>
+      {city.pingMs === undefined ? null : <span className="location-ping">{city.pingMs} ms</span>}
+    </label>
+    <button type="button" className="star" aria-pressed={city.favorite} aria-label={city.favorite ? `${city.city}のお気に入りを解除` : `${city.city}をお気に入りに追加`} onClick={() => onToggleFavorite(city.id, !city.favorite)}>{city.favorite ? "★" : "☆"}</button>
+    {item.hasServerStage ? <button type="button" className="location-open-servers" aria-label={`${city.city}のサーバを選ぶ`} disabled={disabled} onClick={() => onOpenServers(city.id)}><span className="location-chevron" aria-hidden="true" /></button> : null}
+  </li>;
+}
+
 /** 国・都市・サーバを切り替える。取得と接続要求は親から受け取る。 */
-export function LocationBrowser({ countries, favorites, cities, servers, isLoading, isRefreshing, cityError, cityTab, hasServerSelection, disabled, onSelect, selectedId, currentId, onToggleCityFavorite, onToggleServerFavorite, onRefresh, onCityTabChange, onCountryChange, onCityChange }: Props) {
+export function LocationBrowser({ countries, favorites, cities, servers, isCountriesLoading, isCountriesRefreshing, onRefreshCountries, isLoading, isServersLoading, serverError, isRefreshing, cityError, cityTab, hasServerSelection, disabled, onSelect, selectedId, currentId, onToggleCityFavorite, onToggleServerFavorite, onRefresh, onCityTabChange, onCountryChange, onCityChange }: Props) {
   const [state, dispatch] = useReducer(locationBrowserReducer, undefined, () => createLocationBrowserState("server-selection", cityTab));
   const [query, setQuery] = useState("");
   const countryId = state.screen.type === "cities" || state.screen.type === "servers" ? state.screen.countryId : undefined;
   const cityId = state.screen.type === "servers" ? state.screen.cityId : undefined;
+  const fromCountries = state.screen.type === "servers" && state.screen.fromCountries === true;
   const city = cityId === undefined ? undefined : cities.find((item) => item.id === cityId);
   const visibleCountries = useMemo(() => countries.filter((item) =>
-    (state.countryTab === "all" || item.favorite) && `${item.countryName} ${item.country}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())), [countries, state.countryTab, query]);
+    (state.countryTab === "all" || item.favorite) && [item.countryName, item.country, ...(item.cities ?? [])].join(" ").toLocaleLowerCase().includes(query.toLocaleLowerCase())), [countries, state.countryTab, query]);
   const visibleFavorites = favorites.filter((item) => item.kind === "city" || item.kind === "server");
 
   if (state.screen.type === "countries") {
@@ -59,8 +113,15 @@ export function LocationBrowser({ countries, favorites, cities, servers, isLoadi
           <button type="button" role="tab" aria-selected={showingFavorites} className={showingFavorites ? "tab-active" : undefined} onClick={() => dispatch({ type: "set-country-tab", tab: "favorites" })}>お気に入り</button>
         </div>
       </LocationBackBar>
-      <input type="search" aria-label="国を絞り込み" placeholder="国名で絞り込み" value={query} onChange={(event) => setQuery(event.target.value)} />
+      <div className="location-filter-row">
+        <input type="search" aria-label="国・都市を絞り込み" placeholder="国名・都市名で絞り込み" value={query} onChange={(event) => setQuery(event.target.value)} />
+        {countries.some((item) => item.singleCity?.pingMs !== undefined) ? <button type="button" disabled={disabled || isCountriesRefreshing} onClick={onRefreshCountries}>{isCountriesRefreshing ? "計測中..." : "再計測"}</button> : null}
+      </div>
       <div className="location-scroll">
+        {showingFavorites
+          ? visibleFavorites.length === 0 ? <p className="hint">お気に入りはまだありません。</p> : null
+          : isCountriesLoading ? <ListLoading label="接続先を取得中..." />
+          : visibleCountries.length === 0 ? <p className="hint">{query ? "該当する国がありません。" : "接続先がありません。"}</p> : null}
         {showingFavorites ? <ul role="radiogroup" aria-label="お気に入り" className="location-items">
           {visibleFavorites.map((favorite) => <li className="location-item" key={`${favorite.kind}:${favorite.id}`}>
             <label className="location-row">
@@ -70,15 +131,21 @@ export function LocationBrowser({ countries, favorites, cities, servers, isLoadi
               {favorite.kind === "server" ? <span>{favorite.serverName}</span> : null}
             </label>
           </li>)}
-        </ul> : <ul role="radiogroup" aria-label="国" className="location-items">
-          {visibleCountries.map((item) => <li key={item.id} className="location-item">
-            <label className="location-row">
-              <input type="radio" name="country" className="visually-hidden" checked={state.screen.type !== "countries" && state.screen.countryId === item.id} disabled={disabled} onChange={() => { onCountryChange(item.country); dispatch({ type: "select-country", countryId: item.id }); }} />
-              <span className="location-iso">{item.country.toUpperCase()}</span>
-              <span className="location-name"><span className="location-title"><strong>{item.countryName}</strong>{item.lastConnected ? <span className="badge badge-muted">前回</span> : null}</span></span>
-              {item.distanceKm === undefined ? null : <span className="location-distance">約 {formatDistance(item.distanceKm)}</span>}
-            </label>
-          </li>)}
+        </ul> : <ul aria-label="国" className="location-items">
+          {visibleCountries.map((item) => item.singleCity
+            ? <SingleCityRow key={item.id} item={item} city={item.singleCity} checked={selectedId === item.singleCity.id} connected={currentId === item.singleCity.id} disabled={disabled}
+              onSelect={onSelect} onToggleFavorite={onToggleCityFavorite}
+              onOpenServers={(openCityId) => { setQuery(""); onCountryChange(item.country); onCityChange(openCityId); dispatch({ type: "open-servers", countryId: item.id, cityId: openCityId }); }} />
+            : <li key={item.id} className="location-item">
+              <button type="button" className="location-row location-open" disabled={disabled} onClick={() => { setQuery(""); onCountryChange(item.country); dispatch({ type: "select-country", countryId: item.id }); }}>
+                <span className="location-iso">{item.country.toUpperCase()}</span>
+                <span className="location-name">
+                  <span className="location-title"><strong>{item.countryName}</strong>{item.lastConnected ? <span className="badge badge-muted">前回</span> : null}</span>
+                  {item.cities || item.distanceKm !== undefined ? <span className="location-sub">{withDistance(item.cities ? describeCities(item, query) : undefined, item.distanceKm)}</span> : null}
+                </span>
+                <span className="location-chevron" aria-hidden="true" />
+              </button>
+            </li>)}
         </ul>}
       </div>
     </div>;
@@ -88,7 +155,7 @@ export function LocationBrowser({ countries, favorites, cities, servers, isLoadi
     <CityList
       cities={cities.filter((item) => `${item.city} ${item.countryName}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()))}
       isLoading={isLoading} isRefreshing={isRefreshing} error={cityError} tab={cityTab}
-      hasServerSelection={hasServerSelection} countryId={countryId} onBack={() => { onCountryChange(undefined); onCityChange(undefined); dispatch({ type: "back" }); }}
+      hasServerSelection={hasServerSelection} countryId={countryId} onBack={() => { setQuery(""); onCountryChange(undefined); onCityChange(undefined); dispatch({ type: "back" }); }}
       disabled={disabled} onTabChange={onCityTabChange} onSelect={onSelect}
       onSelectCity={(selectedCityId) => { onCityChange(selectedCityId); dispatch({ type: "select-city", cityId: selectedCityId }); }}
       onToggleFavorite={onToggleCityFavorite} onRefresh={onRefresh} selectedId={selectedId} currentId={currentId}
@@ -97,7 +164,9 @@ export function LocationBrowser({ countries, favorites, cities, servers, isLoadi
   </div>;
 
   return <div className="location-list">
-    <LocationBackBar screen={state.screen} parentName={city?.city} onBack={() => { onCityChange(undefined); dispatch({ type: "back" }); }} />
-    <ServerList servers={servers} disabled={disabled} onSelect={onSelect} onToggleFavorite={onToggleServerFavorite} selectedId={selectedId} />
+    <LocationBackBar screen={state.screen} parentName={city?.city} onBack={() => { onCityChange(undefined); if (fromCountries) onCountryChange(undefined); dispatch({ type: "back" }); }}>
+      {fromCountries ? <strong className="location-back-title">{countries.find((item) => item.id === countryId)?.singleCity?.city}</strong> : null}
+    </LocationBackBar>
+    <ServerList servers={servers} isLoading={isServersLoading} error={serverError} disabled={disabled} onSelect={onSelect} onToggleFavorite={onToggleServerFavorite} selectedId={selectedId} />
   </div>;
 }
