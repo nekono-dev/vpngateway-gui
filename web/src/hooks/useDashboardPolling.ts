@@ -53,13 +53,13 @@ export interface DashboardState {
  */
 async function settle<T>(
   request: () => Promise<{ status: number; data: unknown }>,
-  failureMessage: (status: number, data?: unknown) => string,
+  failureMessage: (status: number) => string,
 ): Promise<{ value: T; error: undefined } | { value: undefined; error: string }> {
   try {
     const response = await request();
     return response.status === 200
       ? { value: response.data as T, error: undefined }
-      : { value: undefined, error: failureMessage(response.status, response.data) };
+      : { value: undefined, error: failureMessage(response.status) };
   } catch (caughtError) {
     return { value: undefined, error: caughtError instanceof Error ? caughtError.message : String(caughtError) };
   }
@@ -78,12 +78,7 @@ async function fetchRouteState(): Promise<Omit<DashboardState, keyof AccountStat
     ),
     settle<GatewayStatus>(
       () => getV1ConnectionGateway(),
-      (status, data) => {
-        if (typeof data === "object" && data !== null && "error" in data && data.error === "gateway_protection_mismatch") {
-          return "API と Gateway の通信保護設定が一致しません";
-        }
-        return `稼働状況の取得に失敗しました (status: ${status})`;
-      },
+      (status) => `稼働状況の取得に失敗しました (status: ${status})`,
     ),
     settle<ProviderItem[]>(
       () => getV1Providers(),

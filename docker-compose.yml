@@ -36,7 +36,6 @@ services:
       VENDORS_DIR: /etc/vpngwgui/vendors
       ENABLED_PROVIDERS: ${VPN_PROVIDERS:-}
       GATEWAY_SOCKET_PATH: /run/vpngw-gateway/gateway.sock
-      GATEWAY_TLS_ENABLED: ${GATEWAY_TLS_ENABLED:-false}
       WEB_HTTPS_ENABLED: ${WEB_HTTPS_ENABLED:-false}
       PROVIDER_CACHE_DIR: /var/lib/vpngwgui-provider-cache
       STATE_DIR: /var/lib/vpngwgui
@@ -65,7 +64,6 @@ services:
       CTL_SOCKET_DIR: /var/run/vpngw-ctl
       VENDORS_DIR: /etc/vpngwgui/vendors
       GATEWAY_SOCKET_PATH: /run/vpngw-gateway/gateway.sock
-      GATEWAY_TLS_ENABLED: ${GATEWAY_TLS_ENABLED:-false}
       DNS_RELAY_PORT: ${DNS_RELAY_PORT:-53}
       LAN_IFACE: ${LAN_IFACE:-}
       # 実回線側の IF（未指定なら LAN_IFACE と同じ。LAN 役のように LAN が別の網のときは実回線を指定する）

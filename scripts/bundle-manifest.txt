@@ -12,7 +12,6 @@ api
 web
 proxy
 vendors
-compose/api-tls.yml
 compose/web-tls.yml
 compose/host-preparation.sh
 compose/gateway-entrypoint.sh
