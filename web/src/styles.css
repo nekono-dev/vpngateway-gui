@@ -8,6 +8,7 @@
   --text: #1f2328;
   --text-on-accent: #ffffff;
   --accent: #0969da;
+  --link: #0969da;
   --border: #d0d7de;
   --ok: #1a7f37;
   --ok-bg: #dafbe1;
@@ -41,6 +42,7 @@
   --text: #e6edf3;
   --text-on-accent: #ffffff;
   --accent: #1f6feb;
+  --link: #6cb0ff;
   --border: #30363d;
   --ok: #3fb950;
   --ok-bg: #0f2e1a;
@@ -300,6 +302,7 @@ input[type="radio"]:not(.visually-hidden):disabled {
 select,
 textarea,
 input:not([type="checkbox"]):not([type="radio"]) {
+  background: var(--surface);
   font: inherit;
   /* スマートフォン（iOS Safari等）はフォーカスした入力欄の文字サイズが16px未満だと
      ページ全体を自動拡大するため、16px（1rem）以上にする。 */
@@ -332,6 +335,10 @@ input:not([type="checkbox"]):not([type="radio"]):focus-visible {
   border-left-color: var(--muted);
 }
 
+.card-warn {
+  border-left-color: var(--warn);
+}
+
 .card-danger {
   border-left-color: var(--danger);
   background: var(--danger-bg);
@@ -343,23 +350,6 @@ input:not([type="checkbox"]):not([type="radio"]):focus-visible {
 
 .connection-label {
   font-size: 1.1rem;
-}
-
-.controls {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  border-left-width: 1px;
-  /* 表示する接続先が無いとき（取得中・0件・制限のみで参考一覧も無いとき）は内容に必要な高さのみを占め、
-     画面の残り高さを不要に確保しない。表示項目があるときだけ`.controls-expanded`が付き、
-     残り高さを接続先リストの内部スクロールへ吸収させる。 */
-  flex: 0 0 auto;
-}
-
-.controls-expanded {
-  /* 接続先リストの内部スクロールへ残り高さを吸収させるため、このカード自体も縮んでよいようにする。 */
-  flex: 1 1 auto;
-  min-height: 0;
 }
 
 .connect-row {
@@ -968,15 +958,33 @@ dialog [role="alert"] {
   z-index: 1000;
 }
 
-/* スマートフォン幅（他の@media (max-width: 420px)と同じ境界）では、通知を画面下部に表示する
-   ホームインジケータ等のセーフエリアを避ける。
-   PC幅は上記（右上）のまま。 */
+/* 接続・切断のボタンが右上にあるため、通知は下側に出して重ならないようにする。
+   ホームインジケータ等のセーフエリアを避ける。 */
+@media (max-width: 859px) {
+  .toast-region {
+    top: auto;
+    right: 12px;
+    bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  }
+  /* 切り替え・反映のボタンが画面の下にあるときは、その上に出す。 */
+  body:has(.route-apply) .toast-region {
+    bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+  }
+}
 @media (max-width: 420px) {
+  .toast-region {
+    left: 12px;
+    width: auto;
+  }
+}
+/* 左右に並べる幅では、経路図の下（左下）に出す。 */
+@media (min-width: 860px) {
   .toast-region {
     top: auto;
     right: auto;
-    bottom: max(12px, env(safe-area-inset-bottom, 0px));
-    left: 12px;
+    bottom: 16px;
+    left: max(16px, calc((100vw - 1080px) / 2 + 16px));
+    width: 340px;
   }
 }
 
@@ -1032,15 +1040,11 @@ dialog [role="alert"] {
 }
 
 /* 接続/切断ボタンの配置（接続状態のカードの中）:
-   接続状態の表示の左に置き、スクロールなしで押せるようにする */
+   接続状態の表示の右に置き、スクロールなしで押せるようにする */
 .status-top-row {
   display: flex;
   align-items: center;
   gap: 10px;
-}
-
-.status-top-row .connection-summary {
-  margin: 0;
 }
 
 .login-form {
@@ -1183,16 +1187,13 @@ dialog [role="alert"] {
   display: none;
 }
 
-/* 画面末尾の小さなフッター: 本リポジトリのGitHubページへのリンクのみを控えめに表示する。
-   `.controls`が展開していない（接続操作カードの内容が少ない）ときに画面内へ収まる高さに留める。 */
-.app-footer {
-  flex: none;
-  display: flex;
-  justify-content: center;
-  padding: 4px 0;
+/* GitHub ページへのリンク（ログイン画面と経路の最初の画面）。 */
+.github-link {
+  margin: 0;
+  text-align: center;
 }
 
-.app-footer a {
+.github-link a {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1201,11 +1202,11 @@ dialog [role="alert"] {
   text-decoration: none;
 }
 
-.app-footer a:hover {
+.github-link a:hover {
   color: var(--accent);
 }
 
-.app-footer svg {
+.github-link svg {
   width: 16px;
   height: 16px;
   fill: currentColor;
@@ -1215,6 +1216,8 @@ dialog [role="alert"] {
 .auth-page {
   height: 100dvh;
   display: flex;
+  flex-direction: column;
+  gap: 16px;
   align-items: center;
   justify-content: center;
   padding: 16px;
@@ -1222,8 +1225,9 @@ dialog [role="alert"] {
 }
 
 .auth-card {
+  box-sizing: border-box;
   width: 100%;
-  max-width: 360px;
+  max-width: 395px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1766,4 +1770,397 @@ dialog [role="alert"] {
 .theme-toggle svg {
   width: 20px;
   height: 20px;
+}
+
+/* 経路: 縦の経路図と、段・出口の設定。 */
+.route-panes {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.route-pane {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  overflow-y: auto;
+}
+/* 接続先の一覧を持つ側は、一覧だけをスクロールさせる。 */
+.route-pane-list {
+  overflow-y: auto;
+}
+.route-pane > * {
+  flex: none;
+}
+/* 右スワイプで戻る間は、前の画面を通常の位置に描き、今の画面を同じ大きさで上に重ねて動かす。 */
+.screen-stack {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: inherit;
+  min-height: 0;
+}
+.screen-peeking {
+  overflow: hidden;
+}
+.route-pane.screen-over,
+.location-list.screen-over {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: var(--page-bg);
+  box-shadow: 0 0 16px rgb(0 0 0 / 45%);
+}
+/* 狭い画面では、スワイプの範囲と動かす画面を、左右の余白も含めた画面の端まで広げる（中身の位置は変えない）。 */
+@media (max-width: 859.98px) {
+  main > .screen-stack,
+  .route-pane.swipe-back,
+  .location-list.swipe-back {
+    margin-inline: calc(-1 * var(--page-gutter));
+    padding-inline: var(--page-gutter);
+  }
+  .route-pane.screen-over,
+  .location-list.screen-over {
+    margin-inline: 0;
+    padding-inline: var(--page-gutter);
+  }
+}
+/* 右スワイプで戻る範囲。縦のスクロールと拡大はブラウザに任せ、横の動きだけを受け取る（スクロールする子にも要る）。 */
+.swipe-back,
+.swipe-back * {
+  touch-action: pan-y pinch-zoom;
+}
+.route-pane > .route-exit-list,
+.route-pane > .location-list {
+  flex: 1 1 auto;
+}
+.route-pane > p {
+  margin: 0;
+}
+.route-exit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 14rem;
+}
+.route-pane > .location-list {
+  min-height: 14rem;
+}
+.route-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.route-heading h2 {
+  margin: 0 auto 0 0;
+}
+.route-back {
+  align-self: flex-start;
+}
+.route-exit-row {
+  display: flex;
+  gap: 6px;
+}
+.route-exit-row > button {
+  flex: none;
+}
+.route-stop {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 52px;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  text-align: left;
+}
+.route-stop[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--tint);
+}
+.route-stop .badge {
+  flex: none;
+}
+.route-stop > button {
+  flex: none;
+  min-width: 40px;
+  min-height: 40px;
+}
+.route-editor-actions {
+  display: flex;
+  gap: 8px;
+}
+.route-editor-actions .primary {
+  flex: 1 1 auto;
+}
+.route-stop-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  line-height: 1.35;
+}
+.route-stop-text > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.route-stop-title {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.route-map {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.route-map > li {
+  position: relative;
+  padding: 0 0 8px 30px;
+}
+/* 縦の線と、段ごとの丸。 */
+.route-map > li::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 9px;
+  width: 3px;
+  background: var(--border);
+}
+.route-map > li::after {
+  content: "";
+  position: absolute;
+  top: 18px;
+  left: 3px;
+  box-sizing: border-box;
+  width: 15px;
+  height: 15px;
+  border: 3px solid var(--muted);
+  border-radius: 50%;
+  background: var(--page-bg);
+}
+.route-map > li.route-end {
+  color: var(--muted);
+  font-size: 0.9375rem;
+}
+.route-map > li.route-end::after {
+  top: 6px;
+  left: 5px;
+  width: 11px;
+  height: 11px;
+  background: var(--muted);
+}
+.route-map > li:first-child::before {
+  top: 12px;
+}
+.route-map > li:last-child {
+  padding-bottom: 0;
+}
+.route-map > li:last-child::before {
+  bottom: auto;
+  height: 12px;
+}
+.route-map-connected > li::before {
+  background: var(--ok);
+}
+.route-map-connected > li::after {
+  border-color: var(--ok);
+}
+.route-map-connected > li.route-end::after {
+  background: var(--ok);
+}
+.route-map > li.route-broken::after {
+  border-color: var(--danger);
+  background: var(--danger);
+}
+/* 接続・つなぎ直しの途中。つながった段から順に緑になる。 */
+.route-map > li.route-done::before {
+  background: var(--ok);
+}
+.route-map > li.route-done::after {
+  border-color: var(--ok);
+}
+.route-map > li.route-active::after {
+  border-color: var(--warn);
+  background: var(--warn);
+}
+.route-apply {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 4px;
+}
+.route-removed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+.route-removed button {
+  flex: none;
+}
+/* 接続できない理由。押すと、直す段の設定を開く。 */
+button.route-problem {
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font-size: inherit;
+  text-align: left;
+  text-decoration: underline;
+  white-space: normal;
+}
+/* 経路と設定を左右に並べる（useWideLayout.ts の幅と合わせる）。 */
+@media (min-width: 860px) {
+  main:has(.route-panes) {
+    max-width: 1080px;
+  }
+  .route-panes {
+    gap: 20px;
+  }
+  .route-pane:first-child {
+    flex: 0 0 340px;
+  }
+}
+.route-hop-settings {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.route-hop-settings label > span:first-child {
+  display: block;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.route-hop-settings .provider-select-wrap {
+  display: block;
+}
+.route-hop-settings .provider-select {
+  box-sizing: border-box;
+  text-overflow: ellipsis;
+}
+/* 稼働状況は1行にまとめ、押すと詳しい一覧を開く。 */
+.gateway-status {
+  margin-top: 6px;
+  font-size: 0.875rem;
+}
+.gateway-status summary {
+  color: var(--muted);
+  cursor: pointer;
+}
+.gateway-status summary > span + span::before {
+  content: "・";
+}
+.status-tone-ok {
+  color: var(--ok);
+}
+.status-tone-warn {
+  color: var(--warn);
+}
+.status-tone-danger {
+  color: var(--danger);
+}
+.connection-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.connection-place {
+  margin-left: 8px;
+}
+.connection-working,
+.connection-working + .connection-place {
+  vertical-align: middle;
+}
+.connection-working,
+.route-stop .badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.route-login {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.route-login p {
+  margin: 0;
+}
+.route-login .connect-row {
+  align-items: center;
+}
+a.button-link {
+  padding: 6px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--text-on-accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+/* 段の一覧の末尾に置く、段のログアウト。 */
+.route-logout {
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+}
+.location-taken .location-row {
+  cursor: not-allowed;
+}
+.location-taken .location-row > :not(input) {
+  opacity: 0.55;
+}
+.route-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+.saved-route-form p {
+  margin: 0;
+}
+.saved-route-form .location-filter-row {
+  width: 100%;
+}
+.saved-route-done {
+  color: var(--ok);
+}
+.saved-route-items {
+  max-height: 45dvh;
+  margin: 8px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.saved-route-items li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 12px;
+}
+.saved-route-items li + li {
+  border-top: 1px solid var(--border);
+}
+.saved-route-text {
+  display: flex;
+  flex: 1 1 200px;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }

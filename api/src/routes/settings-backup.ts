@@ -3,6 +3,7 @@
 
 import type { FastifyPluginAsyncTypebox } from "@fastify/type-provider-typebox";
 import { FavoriteLocationsError } from "../locations/favorite-locations-store.js";
+import { SavedRouteError } from "../multihop/saved-routes-store.js";
 import { ErrorResponseSchema } from "../schemas/connection.js";
 import { SettingsBackupResultSchema, SettingsBackupSchema } from "../schemas/settings-backup.js";
 import { checkSettingsBackup, exportSettingsBackup, importSettingsBackup, SettingsBackupError } from "../settings-backup/settings-backup-service.js";
@@ -12,7 +13,7 @@ import { SettingsValidationError } from "../settings/settings-store.js";
 
 /** ファイルの内容の不正なら、利用者へ返す説明を返す。それ以外の失敗は undefined。 */
 function invalidReason(error: unknown): string | undefined {
-  return error instanceof SettingsValidationError || error instanceof FavoriteLocationsError || error instanceof SettingsBackupError ? error.message : undefined;
+  return error instanceof SettingsValidationError || error instanceof FavoriteLocationsError || error instanceof SettingsBackupError || error instanceof SavedRouteError ? error.message : undefined;
 }
 
 export const registerSettingsBackupRoute: FastifyPluginAsyncTypebox = async (fastify) => {

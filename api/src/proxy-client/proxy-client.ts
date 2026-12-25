@@ -234,6 +234,8 @@ export interface ChainApplyInput {
   stages: Array<{ deviceId: string; provider: string }>;
   length: number;
   traffic: ChainTrafficMode;
+  // 通信を出す段の位置（open のときだけ。省略は出口）。
+  openTo?: number;
 }
 
 // 経路の適用の結果。成功なら通信の最大サイズ（open のときだけ）。失敗なら、遮断を確認できたか。

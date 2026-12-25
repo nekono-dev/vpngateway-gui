@@ -112,7 +112,7 @@ export function AccountSettingsForm() {
       {error ? <p role="alert">{error}</p> : null}
       {done ? <p role="status">変更しました</p> : null}
       <button type="submit" disabled={isSaving}>
-        {isSaving ? "変更中..." : "アカウントを変更"}
+        {isSaving ? "変更中" : "アカウントを変更"}
       </button>
     </form>
   );

@@ -1,8 +1,7 @@
 // 責務: 本番の経路サービスと監視を組み立てる。段ごとの計画（候補の取得・計画器・登録の確認）、段コンテナへの配置（常駐処理）、経路の適用（proxy）、ログイン確認、段の状態の問い合わせは本番の口を使い、試験では一部の口を差し替えられる。
 
 import { getActiveProvider } from "../providers/active-provider-store.js";
-import { findProvider, type Provider } from "../providers/provider-registry.js";
-import { stripAnsi } from "../lib/strip-ansi.js";
+import { findProvider } from "../providers/provider-registry.js";
 import { isCommandSuccess } from "../profile/command-success.js";
 import { resolveArgv } from "../profile/placeholder-resolver.js";
 import { parseConnectionOutput } from "../profile/response-parser.js";
@@ -11,30 +10,14 @@ import { getSettings } from "../settings/settings-store.js";
 import { ChainService, type PlanFailure, type PlanFunction } from "./chain-service.js";
 import { ChainObservation, chainObservation, ConnectionMonitor } from "./connection-monitor.js";
 import { ExitRoute, type ExitRouteDeps } from "./exit-route.js";
-import { type DeviceService, deviceIdFor, productionSlotRequest } from "./device-service.js";
+import { type DeviceService, type HopCandidatesFailure, deviceIdFor, productionSlotRequest } from "./device-service.js";
 import { createProductionDeviceService } from "./device-wiring.js";
-import { checkLoginOutput } from "./login-check.js";
+import { checkStageAccount } from "./stage-account.js";
 import { planChain, type ChainPlan } from "./chain-planner.js";
 import { err, ok, type Result } from "./result.js";
 import { routeQueue } from "./operation-queue.js";
-import type { RouteStage, RouteStageCheck } from "./route-controller.js";
+import type { RouteStage } from "./route-controller.js";
 import { loadRoute } from "./route-store.js";
-
-/** 出口の段コンテナで、ログインとプランを確かめる。account が無いベンダーは確かめられないため、ログイン済みとして扱う（今と同じ）。段の提供元は、段ごとに呼び分ける。 */
-export async function checkExitLogin(provider: Provider, stage: RouteStage): Promise<RouteStageCheck> {
-  const { profile } = provider;
-  const account = profile.actions.account;
-  if (account === undefined) return { login: "loggedIn", restricted: false };
-  const result = await executeVendorCommand(provider.id, {
-    vendor: profile.vendor,
-    binary: profile.binary,
-    resolvedArgv: resolveArgv(profile, "account", {}),
-    timeoutMs: account.timeoutMs,
-  }, stage.deviceId);
-  const output = stripAnsi(`${result.stdout}\n${result.stderr}`);
-  // プラン制限（restricted）の判定は未実装のため false（接続先の指定を制限しない）。
-  return { login: checkLoginOutput(profile, result.exitCode ?? -1, output), restricted: false };
-}
 
 /**
  * 段の接続を、段の番号で status を実行して確かめる。「接続していない」は disconnected、確かめられない（失敗・解析できない）は例外。
@@ -71,7 +54,7 @@ function exitDeps(overrides: Partial<ExitRouteDeps>): ExitRouteDeps {
   return {
     slot: productionSlotRequest(),
     applyChain: (input) => applyChain(input),
-    checkStage: checkExitLogin,
+    checkStage: (provider, stage) => checkStageAccount(provider, stage.deviceId),
     queryStage: queryStageStatus,
     activeProvider: getActiveProvider,
     registeredHops: registeredHopStages,
@@ -81,27 +64,22 @@ function exitDeps(overrides: Partial<ExitRouteDeps>): ExitRouteDeps {
   };
 }
 
+// 段の確認と候補の取得の失敗を、計画の失敗の理由へ写す。
+const inspectionFailure = { device: "not-prepared", login: "relogin-required", unknown: "login-unknown", plan: "plan-unavailable", fetch: "candidate-fetch-failed" } as const satisfies Record<HopCandidatesFailure["reason"], PlanFailure["reason"]>;
+
 /**
  * 本番の計画を作る。段ごとの候補はその段のデバイスで取り（失敗は位置つき）、登録の有無を見て、計画器で段ごとの接続先を決める。
- * 候補の取得に失敗した段は、ログインが切れていれば relogin-required、それ以外は candidate-fetch-failed にする（取得は順番待ちの中で行われる）。
+ * 今の経路には触れないため、ここで断れば接続は保たれる（取得は順番待ちの中で行われる）。
  */
 export function createHopPlanner(devices: DeviceService): PlanFunction {
   return async (spec, pinned): Promise<Result<ChainPlan, PlanFailure>> => {
     const exitProvider = spec.exit.provider ?? getActiveProvider().id;
-    const candidates = await devices.hopCandidates({ exitProvider, hops: spec.hops.map((hop) => ({ provider: hop.provider, hopId: hop.hopId })) });
-    if (!candidates.ok) {
-      const { position, reason } = candidates.error;
-      if (reason === "device") return err({ reason: "not-prepared", position });
-      // 取得に失敗した段が、ログインの切れによるかを確かめる。確かめられなければ取得の失敗とする。
-      const hop = spec.hops[position - 1];
-      const hopProvider = hop === undefined ? undefined : findProvider(hop.provider === "exit" ? exitProvider : hop.provider);
-      if (hop !== undefined && hopProvider !== undefined) {
-        const stage: RouteStage = { position, deviceId: deviceIdFor({ provider: hopProvider.id, role: "hop", hopId: hop.hopId }), provider: hopProvider.id, hopId: hop.hopId };
-        const login = await checkExitLogin(hopProvider, stage).catch(() => undefined);
-        if (login?.login === "notLoggedIn") return err({ reason: "relogin-required", position });
-      }
-      return err({ reason: "candidate-fetch-failed", position });
-    }
+    const choices = await devices.hopCandidates({
+      exitProvider,
+      hops: spec.hops.map((hop, index) => ({ provider: hop.provider, hopId: hop.hopId, kept: pinned[index] !== undefined })),
+      exitHasLocation: spec.exit.locationId !== undefined,
+    });
+    if (!choices.ok) return err({ reason: inspectionFailure[choices.error.reason], position: choices.error.position });
     const registered = new Set((await devices.listDevices()).map((device) => device.deviceId));
     const deviceFor = ({ hopId, provider }: { hopId: string; provider: string }): string | undefined => {
       const deviceId = hopId === "exit" ? deviceIdFor({ provider, role: "exit" }) : deviceIdFor({ provider, role: "hop", hopId });
@@ -109,7 +87,8 @@ export function createHopPlanner(devices: DeviceService): PlanFunction {
     };
     const planned = planChain(spec, {
       exitProvider,
-      candidates: candidates.value,
+      candidates: choices.value.map((choice) => choice.candidates),
+      restricted: choices.value.map((choice) => choice.restricted),
       rng: Math.random,
       ruleFor: (provider) => findProvider(provider)?.profile.hopSelection,
       supports: (provider) => findProvider(provider)?.profile.slotRuntime !== undefined,

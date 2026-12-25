@@ -31,7 +31,7 @@ export function ConnectButton({ submitting, hasTarget, capabilities, disabled, o
         aria-describedby={blockedReason === undefined ? undefined : reasonShownInLocationList ? "location-list-restriction" : "connect-restriction"}
         onClick={onConnect}
       >
-        {submitting ? "処理中..." : "接続"}
+        {submitting ? "処理中" : "接続"}
       </button>
       {reasonShownInLocationList ? null : <RestrictionNote id="connect-restriction" message={blockedReason} />}
     </span>

@@ -1,7 +1,7 @@
 // 責務: 経路の段の状態を 10 秒ごとに確かめ、今の意図から決まる内容を proxy に送り直す。切断を検知したら、切れた段の位置を切断の処理（遮断か段を外して継続か）に渡す。通信を止めるかは全体の Kill Switch の設定に従う（proxy が決める）。自動では再接続しない。観測の結果（段の状態・通信の扱い）は ChainObservation に残し、経路の状態の応答に使う。
 
 import type { ChainStatus } from "../schemas/connection-chain.js";
-import type { RouteChainOutcome, RouteChainRequest, RouteStage } from "./route-controller.js";
+import type { RouteChainOutcome, RouteChainRequest, RouteProgressHop, RouteStage } from "./route-controller.js";
 import type { RouteRecord } from "./route-store.js";
 
 /** 経路の通信の扱い（API の表記）。 */
@@ -16,7 +16,21 @@ export class ChainObservation {
   traffic: ChainTraffic | undefined = undefined;
   // 最後に通信を開いたときの通信の最大サイズ（開いていないときは undefined）。
   mtu: number | undefined = undefined;
+  // LAN の通信を出している段の位置（VPN から出していないときは undefined）。
+  egress: number | undefined = undefined;
   readonly hops = new Map<number, "connected" | "disconnected">();
+  // 接続・つなぎ直し・切断の途中の、段ごとの状況。途中でなければ undefined、接続先を決めている間は空。
+  progress: RouteProgressHop[] | undefined = undefined;
+
+  /** proxy へ送った内容と結果から、通信の扱いを更新する。送れなかったときは、遮断を確認できた場合だけ遮断にする。 */
+  applied(request: RouteChainRequest, outcome: RouteChainOutcome, killSwitch: boolean): void {
+    if (!outcome.ok && !outcome.blocked) return;
+    this.traffic = outcome.ok ? apiTraffic(request.traffic, killSwitch) : "blocked";
+    // 通信サイズと段の位置は、通信を開いたときの値だけを残す（閉じたら消す）。
+    const open = outcome.ok && request.traffic === "open";
+    this.mtu = open ? outcome.mtu : undefined;
+    this.egress = open ? request.openTo ?? request.length : undefined;
+  }
 }
 
 /** 監視と経路操作が共有する観測の既定の入れ物（本番は 1 つだけ使う）。 */
@@ -28,6 +42,11 @@ export function planStages(route: RouteRecord): RouteStage[] {
   return [...route.plan.hops, route.plan.exit].map((hop) => ({ position: hop.position, deviceId: hop.deviceId, provider: hop.provider, hopId: hop.hopId }));
 }
 
+/** つながっているはずの段（途中の段までの稼働なら、その段まで）。 */
+export function liveStages(route: RouteRecord): RouteStage[] {
+  return planStages(route).slice(0, route.reached);
+}
+
 /** 段の位置（計画のすべての段）。切断の観測を全段に付けるために使う。 */
 export function planPositions(route: RouteRecord): number[] {
   return planStages(route).map((stage) => stage.position);
@@ -36,11 +55,13 @@ export function planPositions(route: RouteRecord): number[] {
 /**
  * 今の意図から、proxy へ送る内容を決める。
  * 接続中は全段を段数つきで open。遮断の意図は、多段（入口のある計画）なら段なしの blocked、段数 1（出口だけ）なら段なしの off（通信の扱いは全体の Kill Switch の設定で決まる）。切断は段なしの off。
+ * 途中の段までの稼働は、その段から出す。Kill Switch が入なら許さず、遮断する。
  */
-export function routeContent(route: RouteRecord): RouteChainRequest {
+export function routeContent(route: RouteRecord, killSwitch: boolean): RouteChainRequest {
   if (route.intent === "connected" && route.plan !== undefined) {
-    const stages = planStages(route);
-    return { stages: stages.map((stage) => ({ deviceId: stage.deviceId, provider: stage.provider })), length: route.stageCount ?? stages.length, traffic: "open" };
+    if (route.reached !== undefined && killSwitch) return { stages: [], length: 1, traffic: "blocked" };
+    const stages = liveStages(route);
+    return { stages: stages.map((stage) => ({ deviceId: stage.deviceId, provider: stage.provider })), length: route.stageCount ?? stages.length, traffic: "open", ...(route.reached === undefined ? {} : { openTo: route.reached }) };
   }
   // 多段かどうかは、段を外した後も残る多段の要求のフラグで決める（段数 1 になった多段の要求も遮断は段なしの blocked）。
   const multiHop = route.multiHop === true;
@@ -56,8 +77,8 @@ function apiTraffic(mode: RouteChainRequest["traffic"], killSwitch: boolean): Ch
 }
 
 /**
- * 今の意図と Kill Switch から決まる内容を proxy に送る。成功したら通信の観測を更新する。
- * 送れなければ false を返し、観測は変えない（次の判定で再び送る）。例外は投げない。
+ * 今の意図と Kill Switch から決まる内容を proxy に送る。通信の観測を更新する。
+ * 送れなければ false を返す（次の判定で再び送る）。例外は投げない。
  */
 export async function sendRouteContent(
   route: RouteRecord,
@@ -65,18 +86,15 @@ export async function sendRouteContent(
   apply: (request: RouteChainRequest) => Promise<RouteChainOutcome>,
   observation: ChainObservation,
 ): Promise<boolean> {
-  const request = routeContent(route);
+  const request = routeContent(route, killSwitch);
   let outcome: RouteChainOutcome;
   try {
     outcome = await apply(request);
   } catch {
     return false;
   }
-  if (!outcome.ok) return false;
-  observation.traffic = apiTraffic(request.traffic, killSwitch);
-  // 通信サイズは、通信を開いたときの値だけを残す（閉じたら消す）。
-  observation.mtu = request.traffic === "open" ? outcome.mtu : undefined;
-  return true;
+  observation.applied(request, outcome, killSwitch);
+  return outcome.ok;
 }
 
 /** 監視が外の世界へ使う口。試験では偽を入れる。 */
@@ -142,7 +160,7 @@ export class ConnectionMonitor {
   private async check(): Promise<void> {
     const route = this.ports.loadRoute();
     if (route.intent === "connected" && route.plan !== undefined) {
-      const stages = planStages(route);
+      const stages = liveStages(route);
       const states = await Promise.all(stages.map((stage) => this.inquire(stage)));
       const lost = stages.filter((_, index) => states[index] === "disconnected").map((stage) => stage.position);
       if (lost.length > 0) {

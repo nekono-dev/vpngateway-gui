@@ -89,7 +89,7 @@ export function SetupPage() {
         </label>
         {error ? <p role="alert">{error}</p> : null}
         <button type="submit" disabled={isSubmitting}>
-          {isSubmitting ? "設定中..." : "設定する"}
+          {isSubmitting ? "設定中" : "設定する"}
         </button>
       </form>
     </main>

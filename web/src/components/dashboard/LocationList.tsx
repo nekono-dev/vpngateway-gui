@@ -99,7 +99,7 @@ export function LocationList({
           </details>
         ) : null}
         <button type="button" disabled={isRefreshing} onClick={onRefresh}>
-          {isRefreshing ? "取得中..." : "再取得"}
+          {isRefreshing ? "取得中" : "再取得"}
         </button>
       </div>
     );
@@ -133,7 +133,7 @@ export function LocationList({
             aria-describedby={refreshDisabledReason === undefined ? undefined : "refresh-restriction"}
             onClick={onRefresh}
           >
-            {isRefreshing ? "計測中..." : "再計測"}
+            {isRefreshing ? "計測中" : "再計測"}
           </button>
         </div>
       </HorizontalScroll>

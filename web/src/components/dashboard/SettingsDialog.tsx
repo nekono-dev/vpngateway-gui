@@ -303,9 +303,7 @@ export function SettingsDialog({
                       />
                       Kill Switch
                     </label>
-                    <p className="hint">
-                      Kill Switch は透過ゲートウェイモードにのみ適用されます。明示的プロキシのみでは Gateway 停止時の遮断を保証しません。
-                    </p>
+                    <p className="hint">すべての VPN がつながるまで、通信を止めます（透過ゲートウェイモードのみ）。</p>
                   </div>
 
                   <div className="settings-item">
@@ -605,7 +603,7 @@ export function SettingsDialog({
                     verifyEchoUrlMissing
                   }
                 >
-                  {isSaving ? "保存中..." : "保存"}
+                  {isSaving ? "保存中" : "保存"}
                 </button>
                 <button type="button" disabled={isSaving} onClick={onClose}>
                   キャンセル

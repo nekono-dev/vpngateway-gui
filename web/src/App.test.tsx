@@ -1,4 +1,4 @@
-// 責務: ダッシュボード全体（App）の動作確認。生成 API クライアントをモックし、一覧で選んだ接続先へ接続し、切断できることを確かめる。
+// 責務: ダッシュボード全体（App）の動作確認。生成 API クライアントをモックし、一覧で選んだ接続先への接続・切断と、段を通す多段の接続ができることを確かめる。
 
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -7,6 +7,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const api = vi.hoisted(() => ({
   getV1Connection: vi.fn(),
   putV1Connection: vi.fn(),
+  getV1ConnectionChain: vi.fn(),
+  postV1ConnectionChain: vi.fn(),
+  getV1ConnectionChainDevices: vi.fn(),
+  getV1ConnectionChainDevicesDeviceIdSession: vi.fn(),
+  getV1ConnectionChainDevicesDeviceIdLocations: vi.fn(),
+  getV1Providers: vi.fn(),
   getV1ConnectionLocations: vi.fn(),
   getV1ConnectionLocationsCountries: vi.fn(),
   getV1ConnectionLocationsCountryCities: vi.fn(),
@@ -23,6 +29,8 @@ const api = vi.hoisted(() => ({
   putV1ConnectionConfig: vi.fn(),
   getV1ConnectionLog: vi.fn(),
   postV1Session: vi.fn(),
+  getV1SavedRoutes: vi.fn(),
+  putV1SavedRoutes: vi.fn(),
 }));
 vi.mock("./generated/api/default/default", () => api);
 // テーマの切り替えボタンは ThemeProvider を要するため、ここではスタブに置き換える（ボタンの挙動は ThemeToggleButton の単体テストで確かめる）。
@@ -78,6 +86,7 @@ async function selectLocation(city: RegExp) {
 describe("App", () => {
 
   beforeEach(() => {
+    localStorage.clear();
     Object.values(api).forEach((mock) => mock.mockReset());
     api.getV1Connection.mockResolvedValue(disconnected);
     api.getV1ConnectionLocations.mockResolvedValue({ status: 200, data: COUNTRY_ROWS });
@@ -100,22 +109,22 @@ describe("App", () => {
   it("リストで選択した接続先へlocationIdで接続し、APIが返す接続国（と接続先）を表示、切断で消える", async () => {
     api.putV1Connection.mockResolvedValueOnce({ status: 200, data: { status: "connected", country: "us", location: "LAS VEGAS", locationId: "us-las-vegas" } });
     renderApp();
-    await screen.findByText("切断");
+    await screen.findByText("未接続");
     await selectLocation(/Las Vegas/);
 
     api.getV1Connection.mockResolvedValue({ status: 200, data: { status: "connected", country: "us", location: "LAS VEGAS", locationId: "us-las-vegas" } });
     await userEvent.click(screen.getByRole("button", { name: "接続" }));
 
     expect(api.putV1Connection).toHaveBeenCalledWith({ connect: true, locationId: "us-las-vegas" });
-    expect(await screen.findByText(/接続国: US \/ LAS VEGAS/)).toBeInTheDocument();
+    expect(await screen.findByText("US / LAS VEGAS")).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("接続しました");
-    // 接続後は都市の行に「接続中」が付く
-    expect(screen.getByRole("radio", { name: /Las Vegas/ }).closest("li")).toHaveTextContent("接続中");
+    // 接続後は都市の行に「接続済み」が付く
+    expect(screen.getByRole("radio", { name: /Las Vegas/ }).closest("li")).toHaveTextContent("接続済み");
 
     api.putV1Connection.mockResolvedValueOnce({ status: 200, data: { status: "disconnected" } });
     api.getV1Connection.mockResolvedValue(disconnected);
     await userEvent.click(screen.getByRole("button", { name: "切断" }));
-    await waitFor(() => expect(screen.queryByText(/接続国:/)).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText("US / LAS VEGAS")).not.toBeInTheDocument());
   });
 
   it("都市が1つだけの国は、国の一覧から直接選んで接続できる", async () => {
@@ -130,6 +139,70 @@ describe("App", () => {
 
     expect(api.putV1Connection).toHaveBeenCalledWith({ connect: true, locationId: "jp-tokyo" });
     expect(screen.getByRole("button", { name: /United States/ })).toHaveTextContent("2都市");
+  });
+
+  it("段を足すと、段と出口の接続先を選び、まとめて経路として接続する", async () => {
+    api.getV1Providers.mockResolvedValue({ status: 200, data: [{ id: "adguardvpn", displayName: "AdGuard VPN", active: true, available: true }] });
+    api.getV1ConnectionChainDevices.mockResolvedValue({ status: 200, data: [{ deviceId: "d1", provider: "adguardvpn", role: "hop", hopId: "hop-1" }] });
+    api.getV1ConnectionChainDevicesDeviceIdSession.mockResolvedValue({ status: 200, data: { loginMethod: "deviceUrl", loggedIn: true } });
+    api.getV1ConnectionChainDevicesDeviceIdLocations.mockResolvedValue({ status: 200, data: LOCATIONS.map(({ id, country, countryName, city, pingMs }) => ({ id, country, countryName, city, pingMs })) });
+    api.postV1ConnectionChain.mockResolvedValue({ status: 200, data: { state: "connected", traffic: "open", hops: [] } });
+    renderApp();
+    await selectLocation(/Tokyo/);
+    await userEvent.click(screen.getByRole("button", { name: "＋ 段を追加" }));
+
+    // 出口と同じ接続先は、すぐ手前の段では選べない。
+    expect(await screen.findByRole("radio", { name: /Tokyo/ })).toBeDisabled();
+    await userEvent.click(screen.getByRole("radio", { name: /Seoul/ }));
+    await userEvent.click(screen.getByRole("button", { name: "← 経路に戻る" }));
+    await userEvent.click(screen.getByRole("button", { name: "接続" }));
+
+    expect(api.postV1ConnectionChain).toHaveBeenCalledWith({
+      exit: { provider: "adguardvpn", locationId: "jp-tokyo" },
+      hops: [{ hopId: "hop-1", provider: "adguardvpn", selection: "manual", manualLocationId: "kr-seoul", onFailure: "blockAll" }],
+    });
+
+    // 経路の保存は、接続中だけできる。
+    await userEvent.click(screen.getByRole("button", { name: "保存した経路" }));
+    expect(await screen.findByText("経路は、接続中に保存できます。")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+  });
+
+  it("接続中は、つながっている経路の内容を名前を付けて保存できる", async () => {
+    api.getV1Providers.mockResolvedValue({ status: 200, data: [{ id: "adguardvpn", displayName: "AdGuard VPN", active: true, available: true }] });
+    api.getV1Connection.mockResolvedValue({ status: 200, data: { status: "connected", country: "JP", city: "Tokyo" } });
+    api.getV1ConnectionChain.mockResolvedValue({ status: 200, data: { state: "connected", traffic: "open", hops: [
+      { position: 1, hopId: "hop-1", provider: "adguardvpn", selection: "manual", locationId: "kr-seoul", onFailure: "blockAll", state: "active" },
+      { position: 2, hopId: "exit", provider: "adguardvpn", selection: "manual", locationId: "jp-tokyo", onFailure: "blockAll", state: "active" },
+    ] } });
+    api.getV1ConnectionChainDevices.mockResolvedValue({ status: 200, data: [] });
+    api.getV1SavedRoutes.mockResolvedValue({ status: 200, data: [] });
+    api.putV1SavedRoutes.mockResolvedValue({ status: 200, data: [] });
+    renderApp();
+    await userEvent.click(await screen.findByRole("button", { name: "保存した経路" }));
+    await userEvent.type(await screen.findByRole("textbox", { name: /今の経路に名前/ }), "普段の経路");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    expect(api.putV1SavedRoutes).toHaveBeenCalledWith({
+      name: "普段の経路",
+      route: {
+        exit: { provider: "adguardvpn", locationId: "jp-tokyo" },
+        hops: [{ hopId: "hop-1", provider: "adguardvpn", selection: "manual", manualLocationId: "kr-seoul", onFailure: "blockAll" }],
+      },
+    });
+  });
+
+  it("段の無い、出口だけの接続も名前を付けて保存できる", async () => {
+    api.getV1Providers.mockResolvedValue({ status: 200, data: [{ id: "adguardvpn", displayName: "AdGuard VPN", active: true, available: true }] });
+    api.getV1Connection.mockResolvedValue({ status: 200, data: { status: "connected", country: "us", location: "LAS VEGAS", locationId: "us-las-vegas" } });
+    api.getV1SavedRoutes.mockResolvedValue({ status: 200, data: [] });
+    api.putV1SavedRoutes.mockResolvedValue({ status: 200, data: [] });
+    renderApp();
+    await userEvent.click(await screen.findByRole("button", { name: "保存した経路" }));
+    await userEvent.type(await screen.findByRole("textbox", { name: /今の経路に名前/ }), "出口だけ");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    expect(api.putV1SavedRoutes).toHaveBeenCalledWith({ name: "出口だけ", route: { exit: { provider: "adguardvpn", locationId: "us-las-vegas" }, hops: [] } });
   });
 
 });

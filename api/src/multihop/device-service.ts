@@ -65,18 +65,35 @@ export interface DeviceServiceOptions {
   keptDeviceIds?: () => Set<string>;
   // 段のデバイス（deviceId）で、提供元の接続先候補と値を取る。失敗は例外（本番は location-catalog の fetchHopCandidates）。
   fetchCandidates: (provider: Provider, deviceId: string) => Promise<LocationCandidate[]>;
+  // 段のデバイスで、ログインとプランを確かめる。確かめられなければ例外か unknown。
+  checkAccount: (provider: Provider, deviceId: string) => Promise<StageAccount>;
+}
+
+// 段のログインとプラン。restricted は、プランが接続先の指定を制限するか（自動接続だけができる）。
+export interface StageAccount {
+  login: "loggedIn" | "notLoggedIn" | "unknown";
+  restricted: boolean;
 }
 
 // 段ごとの候補の指定。hops は入口から出口の順で、提供元 "exit" は出口の提供元を指す（計画器の指定と同じ）。
 export interface HopCandidatesInput {
   exitProvider: string;
-  hops: ReadonlyArray<{ provider: string; hopId: string }>;
+  // kept は、今の接続先を保つ段（確認も候補の取得もしない）。
+  hops: ReadonlyArray<{ provider: string; hopId: string; kept?: boolean }>;
+  // 出口に接続先の指定があるか。
+  exitHasLocation: boolean;
 }
 
-// 候補の取得の失敗。position は入口が 1 の段の位置（計画器の hopIndex + 1）。device は未登録、fetch は取得の失敗。
+// 1 つの段の候補。restricted の段は接続先を選べず、候補は空になる。
+export interface HopChoices {
+  restricted: boolean;
+  candidates: LocationCandidate[];
+}
+
+// 候補の取得の失敗。position は入口が 1 の段の位置（計画器の hopIndex + 1）。device は未登録、fetch は取得の失敗、login はログイン切れ、unknown はログインを確かめられなかったこと、plan はプランが出口の接続先の指定を制限していること。
 export interface HopCandidatesFailure {
   position: number;
-  reason: "device" | "fetch";
+  reason: "device" | "fetch" | "login" | "unknown" | "plan";
 }
 
 const hostGuidance = "段コンテナを準備できません。ホスト準備（常駐処理と Docker の設定）を済ませてから、もう一度お試しください。";
@@ -153,15 +170,22 @@ export class DeviceService {
   }
 
   /**
-   * 段ごとの接続先の候補を、各段のデバイスで取る（入口から順）。他の段や出口のログインには依存しない。
+   * 段ごとの接続先の候補を、各段のデバイスで取る（入口から順）。今の経路を切る前に使えない段が分かるよう、先に出口と各段のログインとプランを確かめる。
    * 未登録の段は device、取得に失敗した段は fetch として、その位置で止める（後ろの段は取らない）。
    * 副作用: 段ごとに、そのデバイスを待機へ配置してから一覧コマンドを実行する（使用中の段は配置し直さない）。配置に失敗した段は fetch として返す。
    */
-  async hopCandidates(input: HopCandidatesInput): Promise<Result<LocationCandidate[][], HopCandidatesFailure>> {
-    return this.options.exclusive<Result<LocationCandidate[][], HopCandidatesFailure>>(async () => {
-      const candidates: LocationCandidate[][] = [];
+  async hopCandidates(input: HopCandidatesInput): Promise<Result<HopChoices[], HopCandidatesFailure>> {
+    return this.options.exclusive<Result<HopChoices[], HopCandidatesFailure>>(async () => {
+      const exit = await this.accountOf(input.exitProvider, deviceIdFor({ provider: input.exitProvider, role: "exit" }));
+      if (exit.login !== "loggedIn") return err({ position: input.hops.length + 1, reason: exit.login === "notLoggedIn" ? "login" : "unknown" });
+      if (exit.restricted && input.exitHasLocation) return err({ position: input.hops.length + 1, reason: "plan" });
+      const choices: HopChoices[] = [];
       for (const [index, hop] of input.hops.entries()) {
         const position = index + 1;
+        if (hop.kept === true) {
+          choices.push({ restricted: false, candidates: [] });
+          continue;
+        }
         const providerId = hop.provider === "exit" ? input.exitProvider : hop.provider;
         const provider = this.options.findProvider(providerId);
         const deviceId = deviceIdFor({ provider: providerId, role: "hop", hopId: hop.hopId });
@@ -169,13 +193,35 @@ export class DeviceService {
         if (provider === undefined || device === undefined) return err({ position, reason: "device" });
         // 入口のデバイスは待機でないと外に届かないため、取得の前に待機へ配置する。使用中の段は置き直さない（経路が切れるため）。
         if (!this.options.usedDeviceIds().has(deviceId) && !(await this.placeIdle(device))) return err({ position, reason: "fetch" });
+        const account = await this.accountOf(providerId, deviceId);
+        if (account.login !== "loggedIn") return err({ position, reason: account.login === "notLoggedIn" ? "login" : "unknown" });
+        if (account.restricted) {
+          choices.push({ restricted: true, candidates: [] });
+          continue;
+        }
         try {
-          candidates.push(await this.options.fetchCandidates(provider, deviceId));
+          choices.push({ restricted: false, candidates: await this.options.fetchCandidates(provider, deviceId) });
         } catch {
           return err({ position, reason: "fetch" });
         }
       }
-      return ok(candidates);
+      return ok(choices);
+    });
+  }
+
+  // 段のログインとプラン。確かめられなければ unknown。
+  private async accountOf(providerId: string, deviceId: string): Promise<StageAccount> {
+    const unknown: StageAccount = { login: "unknown", restricted: false };
+    const provider = this.options.findProvider(providerId);
+    return provider === undefined ? unknown : this.options.checkAccount(provider, deviceId).catch(() => unknown);
+  }
+
+  /** 1 つの段の接続先の候補を、その段のデバイスで取る（画面の一覧用）。使用中の段は配置し直さない。取得の失敗は例外にする。 */
+  async locations(deviceId: string): Promise<LocationCandidate[]> {
+    return this.options.exclusive(async () => {
+      const { device, target } = await this.target(deviceId);
+      if (!this.options.usedDeviceIds().has(deviceId) && !(await this.placeIdle(device))) throw new DeviceError("host_not_prepared", hostGuidance);
+      return this.options.fetchCandidates(target.provider, deviceId);
     });
   }
 

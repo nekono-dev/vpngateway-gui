@@ -147,9 +147,8 @@ export function GatewayStatusCard({ gateway, gatewayError, isLoading }: Props) {
   }, false);
   const showDnsRelay = gateway?.dnsRelay !== undefined;
 
-  return (
-    <div aria-label="稼働状況">
-      <dl className="status-list">
+  const list = (
+    <dl className="status-list">
         <dt>透過ゲートウェイ</dt>
         {/* dd要素はARIA上アクセシブルネームを付けられないため、テスト（単体・E2E）が機能ごとの行を特定する目的でdata-testidを付ける。 */}
         <dd data-testid="status-transparent-gateway">{transparentGatewayView}</dd>
@@ -162,6 +161,20 @@ export function GatewayStatusCard({ gateway, gatewayError, isLoading }: Props) {
           </>
         ) : null}
       </dl>
-    </div>
+  );
+  // 取得に失敗したときは、理由が隠れないよう一覧をそのまま出す。
+  if (gatewayError || isLoading || !gateway) return <div aria-label="稼働状況">{list}</div>;
+  const summary: [string, Badge][] = [
+    ["ゲートウェイ", toBadge(gateway.transparentGateway)],
+    ["プロキシ", toExplicitProxyBadge(gateway.explicitProxy)],
+    ...(gateway.dnsRelay ? [["DNS", toDnsRelayBadge(gateway.dnsRelay)] as [string, Badge]] : []),
+  ];
+  return (
+    <details className="gateway-status" aria-label="稼働状況">
+      <summary>
+        {summary.map(([name, badge]) => <span key={name}>{name} <span className={`status-tone-${badge.tone}`}>{badge.label}</span></span>)}
+      </summary>
+      {list}
+    </details>
   );
 }

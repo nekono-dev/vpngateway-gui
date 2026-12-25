@@ -19,6 +19,7 @@ const DEFAULT_INTERVAL_MS = 5000;
  * 出力: 最新の取得結果・ローディング状態・エラーメッセージ・即時再取得関数。
  * 副作用: `document.visibilityState`が"hidden"の間はポーリングを停止し、タブが再表示された際に再開する。
  *        失敗時は直前の取得結果を保持したままerrorのみ更新する（一時的な失敗で表示が消えるのを避ける）。
+ *        前の取得が終わっていない間は次を始めない（応答を待つ要求がたまると、ブラウザの同時通信の上限で他の取得も止まるため）。
  * 例: const { data, error } = usePolling(() => fetchSomething());
  */
 export function usePolling<T>(fetcher: () => Promise<T>, intervalMs: number = DEFAULT_INTERVAL_MS): PollingResult<T> {
@@ -29,11 +30,13 @@ export function usePolling<T>(fetcher: () => Promise<T>, intervalMs: number = DE
 
   useEffect(() => {
     let cancelled = false;
+    let isFetching = false;
 
     async function poll(): Promise<void> {
-      if (document.visibilityState !== "visible") {
+      if (document.visibilityState !== "visible" || isFetching) {
         return;
       }
+      isFetching = true;
       try {
         const result = await fetcher();
         if (!cancelled) {
@@ -45,6 +48,7 @@ export function usePolling<T>(fetcher: () => Promise<T>, intervalMs: number = DE
           setError(caughtError instanceof Error ? caughtError.message : String(caughtError));
         }
       } finally {
+        isFetching = false;
         if (!cancelled) {
           setIsLoading(false);
         }

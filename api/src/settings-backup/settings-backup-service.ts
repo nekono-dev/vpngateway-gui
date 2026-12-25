@@ -5,6 +5,7 @@ import { readCityTab, saveCityTab } from "../locations/city-tab-store.js";
 import { assertFavoriteLocations, readFavoriteLocations, replaceFavoriteLocations, type FavoriteLocation } from "../locations/favorite-locations-store.js";
 import { readLastLocationId, saveLastLocationId } from "../locations/last-location-store.js";
 import { clearSavedUserCountry, readSavedUserCountry, saveUserCountry } from "../locations/user-location-store.js";
+import { assertSavedRoutes, readSavedRoutes, replaceSavedRoutes } from "../multihop/saved-routes-store.js";
 import { findProvider, getProviders } from "../providers/provider-registry.js";
 import { UserSettingsSchema, type UserSettings, type UserSettingsPatch } from "../schemas/settings.js";
 import { BACKUP_FORMAT, BACKUP_VERSION, type SettingsBackup, type SettingsBackupResult } from "../schemas/settings-backup.js";
@@ -48,6 +49,7 @@ export function exportSettingsBackup(now: Date = new Date()): SettingsBackup {
       const lastLocationId = readLastLocationId(id);
       return { id, favorites: readFavoriteLocations(id), ...(lastLocationId === undefined ? {} : { lastLocationId }), cityTab: readCityTab(id) };
     }),
+    savedRoutes: readSavedRoutes(),
   };
 }
 
@@ -115,6 +117,11 @@ export function checkSettingsBackup(backup: SettingsBackup): SettingsBackupResul
     const tabLabel = (value: "fastest" | "select"): string => (value === "fastest" ? "最速サーバ" : "サーバを選択");
     if (tab !== item.cityTab) add(`${provider.displayName}の都市一覧のタブ`, tabLabel(tab), tabLabel(item.cityTab));
   }
+  if (backup.savedRoutes !== undefined) {
+    assertSavedRoutes(backup.savedRoutes);
+    const saved = readSavedRoutes();
+    if (!same(saved, backup.savedRoutes)) add("保存した経路", `${saved.length}件`, saved.length === backup.savedRoutes.length ? `${saved.length}件（内容が変わります）` : `${backup.savedRoutes.length}件`);
+  }
   return { changes, skippedProviders };
 }
 
@@ -136,5 +143,6 @@ export async function importSettingsBackup(backup: SettingsBackup, onNotifyFailu
     if (item.lastLocationId !== undefined) saveLastLocationId(item.id, item.lastLocationId);
     saveCityTab(item.id, item.cityTab);
   }
+  if (backup.savedRoutes !== undefined) replaceSavedRoutes(backup.savedRoutes);
   return result;
 }

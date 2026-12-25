@@ -21,6 +21,8 @@ import type { ConnectionPutBody, ConnectionStatus } from "../schemas/connection.
 import { resolveConnectTarget, UnknownConnectTargetError } from "../locations/location-target.js";
 import { readCityList, saveCityList } from "../locations/city-cache-store.js";
 import { availableServers } from "../locations/server-catalog.js";
+import { readStageServers } from "../locations/location-catalog.js";
+import { deviceIdFor } from "../multihop/device-service.js";
 import { parseCityList } from "../locations/city-list-parser.js";
 import { readFavoriteLocations, removeFavoriteLocation } from "../locations/favorite-locations-store.js";
 import { toLocationId } from "../locations/location-id.js";
@@ -49,12 +51,14 @@ export async function applyConnectionChange(provider: Provider, body: Connection
   if (body.connect && body.locationId) {
     const connectAction = requireAction(profile, "connect");
     const declaration = profile.serverCatalog;
-    const loadAllServers = () => declaration ? availableServers(provider.id, declaration) : [];
+    // 入口の段は、出口とは別のログイン・別のサーバ一覧を持つため、その段の一覧を読む。
+    const isHop = deviceId !== undefined && deviceId !== deviceIdFor({ provider: provider.id, role: "exit" });
+    const loadAllServers = async () => isHop ? readStageServers(provider, deviceId) : declaration ? availableServers(provider.id, declaration) : [];
     const favorites = readFavoriteLocations(provider.id);
     const isServerId = body.locationId.startsWith("srv-");
     if (isServerId) {
       try {
-        const targetResult = await resolveConnectTarget(profile, body.locationId, { locations: [], cities: [], servers: loadAllServers(), favorites });
+        const targetResult = await resolveConnectTarget(profile, body.locationId, { locations: [], cities: [], servers: await loadAllServers(), favorites });
         if (targetResult.kind === "favoriteUnavailable") throw new PlaceholderValidationError("favorite location is no longer available");
         if (targetResult.kind === "countryFallback") {
           target = { id: body.locationId, country: targetResult.country, countryName: targetResult.country, connectName: targetResult.connectName };
@@ -98,7 +102,7 @@ export async function applyConnectionChange(provider: Provider, body: Connection
     }
     let connectTarget;
     try {
-      connectTarget = await resolveConnectTarget(profile, body.locationId, { locations: cityLocations, cities, servers: loadAllServers(), favorites });
+      connectTarget = await resolveConnectTarget(profile, body.locationId, { locations: cityLocations, cities, servers: await loadAllServers(), favorites });
     } catch (error) {
       if (error instanceof UnknownConnectTargetError) throw new PlaceholderValidationError(error.message);
       throw error;

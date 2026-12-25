@@ -9,12 +9,13 @@ import { DeviceRegistry } from "./device-registry.js";
 import { DeviceService, productionSlotRequest } from "./device-service.js";
 import { routeQueue } from "./operation-queue.js";
 import { loadRoute } from "./route-store.js";
+import { checkStageAccount } from "./stage-account.js";
 
-/** 接続中・遮断中の経路が使っている段の番号。切断済みの経路は使用中ではない。 */
+/** 接続中・遮断中の経路が使っている段の番号。切断済みの経路と、途中の段までの稼働でつながっていない段は使用中ではない（ログインし直せるように）。 */
 function usedDeviceIds(): Set<string> {
   const { route } = loadRoute();
   if (route.intent === "disconnected" || route.plan === undefined) return new Set();
-  return new Set([...route.plan.hops, route.plan.exit].map((stage) => stage.deviceId));
+  return new Set([...route.plan.hops, route.plan.exit].slice(0, route.reached).map((stage) => stage.deviceId));
 }
 
 /** 接続中・遮断中の多段の経路が使っている段の番号（段数 1 の経路は含まない）。起動時の出口の準備は、これを待機へ置き直さない。 */
@@ -43,6 +44,7 @@ function buildProductionDeviceService(): DeviceService {
     usedDeviceIds,
     exclusive: (task) => routeQueue.run(task),
     fetchCandidates: fetchHopCandidates,
+    checkAccount: checkStageAccount,
     keptDeviceIds: multiHopDeviceIds,
   });
 }

@@ -165,11 +165,14 @@ add chain inet vpngwgui_guard guard_forward { type filter hook forward priority 
 EOF
 }
 
+# LAN 機器の転送を止める。コンテナの公開ポートへの接続と、コンテナから始めた通信への応答は通す（proxy の guard-ruleset.ts と同じ規則）。
 hp_boot_guard_block_content() {
   iface=$1
   cat <<EOF
 flush chain inet vpngwgui_guard guard_forward
 flush set inet vpngwgui_guard healthy_lease4
+add rule inet vpngwgui_guard guard_forward iifname "$iface" oifname != "$iface" ct status dnat accept
+add rule inet vpngwgui_guard guard_forward iifname "$iface" oifname != "$iface" ct direction reply ct state established,related accept
 add rule inet vpngwgui_guard guard_forward iifname "$iface" drop
 EOF
 }
@@ -376,11 +379,15 @@ hp_boot_guard_verify_owned_table() {
       }
       if (section == "chain" && line ~ /^type[[:space:]]+filter[[:space:]]+hook[[:space:]]+forward[[:space:]]+priority[[:space:]]+(filter[[:space:]]+-[[:space:]]+1|-1);[[:space:]]+policy[[:space:]]+accept;$/) { chain_type++; next }
       if (section == "chain" && line == "iifname \"" iface "\" drop") { drop_rule++; next }
+      if (section == "chain" && line == "iifname \"" iface "\" oifname != \"" iface "\" ct status dnat accept") { accept_rule++; next }
+      if (section == "chain" && line == "iifname \"" iface "\" oifname != \"" iface "\" ct direction reply ct state established,related accept") { accept_rule++; next }
       if (section == "chain" && line == "iifname @healthy_lease4 return") { return_rule++; next }
       invalid = 1
     }
     END {
       if (invalid || table_count != 1 || set_count != 1 || chain_count != 1 || close_count != 3 || set_type != 1 || set_flags != 1 || chain_type != 1) exit 1
+      # 通す規則は 2 行そろっているか、入れる前の版のように 1 行も無いかのどちらか。
+      if (accept_rule != 0 && (accept_rule != 2 || drop_rule != 1)) exit 1
       if (lease_element == 0 && return_rule == 0 && drop_rule == 1) exit 0
       if (lease_element == 1 && return_rule == 1 && drop_rule == 1) exit 0
       if (lease_element == 0 && return_rule == 0 && drop_rule == 0) exit 0
@@ -396,6 +403,21 @@ hp_boot_guard_verify_table() {
   fi
   printf '%s\n' 'host-preparation: boot guard table/chain/BLOCK rule の確認に失敗しました' >&2
   return 1
+}
+
+# 通す規則が無かった版の規則ファイルを、今の内容へ置き換える。所有記録の interface で作った以前の内容と完全に一致するときだけ行う。
+hp_boot_guard_migrate_rules_file() {
+  migrate_iface=$(hp_boot_guard_recorded_iface)
+  [ -n "$migrate_iface" ] && [ ! -L "$hp_boot_guard_rules_path" ] &&
+    [ "$(stat -c '%u:%g %a' "$hp_boot_guard_rules_path" 2>/dev/null || :)" = '0:0 600' ] || return 0
+  hp_boot_guard_apply_content "$migrate_iface" | grep -v ' accept$' | cmp -s "$hp_boot_guard_rules_path" - || return 0
+  replacement=${hp_boot_guard_rules_path%/*}/.vpngwgui-boot-guard-migrate.$$.tmp
+  if ! (umask 077; set -C; hp_boot_guard_apply_content "$migrate_iface" > "$replacement") 2>/dev/null ||
+    ! chown root:root "$replacement" || ! mv -f "$replacement" "$hp_boot_guard_rules_path"; then
+    rm -f "$replacement"
+    printf '%s\n' 'host-preparation: 以前の版の boot guard rules を更新できません' >&2
+    return 1
+  fi
 }
 
 hp_apply_boot_guard() {
@@ -415,6 +437,7 @@ hp_apply_boot_guard() {
     return 1
   fi
   hp_state_initialize || return 1
+  hp_boot_guard_migrate_rules_file || return 1
   if [ "$table_exists" -eq 1 ]; then
     recorded_iface=$(hp_boot_guard_recorded_iface)
     recorded_previous=$(hp_boot_guard_previous_iface)

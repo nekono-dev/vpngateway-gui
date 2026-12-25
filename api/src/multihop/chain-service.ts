@@ -1,19 +1,19 @@
-// 責務: 経路の要求（接続・切断・状態・入口 1 段の変更）と、今の接続系の操作（出口の段コンテナに対する接続・切断・状態）を受け付ける。入口のある要求は、段ごとの計画を作ってから確立・張り直しへ渡す。状態は保存された経路（route.json）から返し、接続状態の唯一の持ち主として、経路の操作と提供元の切替を 1 本の順番待ち（routeQueue）で直列に実行する。計画は順番待ちの外で作る（候補の取得が順番待ちを使うため）。失敗は段の位置と固定の理由で返す。HTTP の形式は持たない。
+// 責務: 経路の要求（接続・切断・状態・入口 1 段の変更と追加・段の並べ替えと削除）と、今の接続系の操作（出口の段コンテナに対する接続・切断・状態）を受け付ける。入口のある要求は、段ごとの計画を作ってから確立・張り直しへ渡す。状態は保存された経路（route.json）から返し、接続状態の唯一の持ち主として、経路の操作と提供元の切替を 1 本の順番待ち（routeQueue）で直列に実行する。計画は順番待ちの外で作る（候補の取得が順番待ちを使うため）。失敗は段の位置と固定の理由で返す。HTTP の形式は持たない。
 
 import type { Provider } from "../providers/provider-registry.js";
 import type { ConnectionPutBody, ConnectionStatus } from "../schemas/connection.js";
 import type { ChainChange, ChainHopStatus, ChainStatus } from "../schemas/connection-chain.js";
-import type { ChainSpec } from "./chain-spec.js";
+import type { ChainSpec, HopSpec } from "./chain-spec.js";
 import type { ChainPlan, HopPlan } from "./chain-planner.js";
 import { routeQueue, type OperationQueue } from "./operation-queue.js";
-import { rerouteStart, type RouteFailureReason } from "./route-controller.js";
+import { rerouteStart, type RouteFailureReason, type RouteProgressHop } from "./route-controller.js";
 import { loadRoute, saveRoute, type RouteRecord } from "./route-store.js";
 import { ChainObservation } from "./connection-monitor.js";
 import { getSettings } from "../settings/settings-store.js";
 import type { Result } from "./result.js";
 
 // 計画の失敗の理由（固定の語）。拒否は確立の前に行う。
-export type PlanFailureReason = "no-candidate" | "plan-unavailable" | "not-prepared" | "adjacent-same-location" | "relogin-required" | "candidate-fetch-failed";
+export type PlanFailureReason = "no-candidate" | "plan-unavailable" | "not-prepared" | "adjacent-same-location" | "relogin-required" | "login-unknown" | "candidate-fetch-failed";
 
 // 計画の失敗。position は入口が 1 の段の位置（出口を含む並びの位置）。
 export interface PlanFailure {
@@ -50,8 +50,10 @@ export interface ExitOperations {
   establish(body: ConnectionPutBody, options?: { keepHops: boolean }): Promise<ExitEstablishResult>;
   /** 入口のある経路（計画）を確立する。接続中の経路があれば、全段を張り直す。 */
   establishRoute(input: { plan: ChainPlan; spec: ChainSpec }): Promise<ExitEstablishResult>;
-  /** 接続中の経路を、位置 from から出口まで張り直す（入口 1 段の変更）。 */
+  /** 接続中の経路を、位置 from から出口まで張り直す（入口 1 段の変更・追加・削除）。 */
   reroute(input: { plan: ChainPlan; spec: ChainSpec; from: number }): Promise<ExitEstablishResult>;
+  /** 途中の段までで稼働している経路の、残りの段をつなぐ。 */
+  retry(): Promise<ExitEstablishResult>;
   disconnect(provider?: Provider): Promise<ConnectionStatus>;
   /** 出口のログアウトの前に、多段の経路を遮断にして全段を待機に戻す（単段と別の提供元の経路には何もしない）。失敗は例外。 */
   blockForLogout(): Promise<void>;
@@ -77,10 +79,11 @@ const routeFailureStatus: Record<RouteFailureReason, { statusCode: number; error
 // 計画の失敗の理由ごとの HTTP の状態と文言。未準備は、操作の案内を文言に含める。
 const planFailureStatus: Record<PlanFailureReason, { statusCode: number; message: string }> = {
   "no-candidate": { statusCode: 422, message: "候補の接続先がありません" },
-  "plan-unavailable": { statusCode: 422, message: "プランでは使えない提供元の組み合わせです" },
+  "plan-unavailable": { statusCode: 422, message: "この段は、契約中のプランでは使えないか、接続先を選べません" },
   "not-prepared": { statusCode: 422, message: "入口が準備されていません。入口の準備を先に行ってください" },
   "adjacent-same-location": { statusCode: 422, message: "隣り合う段が同じ接続先です" },
   "relogin-required": { statusCode: 422, message: "ログインが必要です" },
+  "login-unknown": { statusCode: 422, message: "ログインの状態を確認できませんでした。1 分ほど待ってから、もう一度お試しください" },
   "candidate-fetch-failed": { statusCode: 422, message: "段の候補を取得できませんでした" },
 };
 
@@ -100,6 +103,7 @@ function toHopStatus(hop: HopPlan, state: "connected" | "disconnected"): ChainHo
     onFailure: hop.onFailure,
     ...(hop.locationId === undefined ? {} : { locationId: hop.locationId }),
     ...(hop.country === undefined ? {} : { country: hop.country }),
+    ...(hop.locationId !== undefined || hop.name === undefined ? {} : { location: hop.name }),
     state,
   };
 }
@@ -122,16 +126,20 @@ function planError(failure: PlanFailure): ChainRequestError {
  */
 export function toChainStatus(route: RouteRecord, observation: ChainObservation, killSwitch: boolean): ChainStatus {
   const connected = route.intent === "connected";
-  const multiHopBlocked = route.intent === "blocked" && route.multiHop === true;
-  const intentTraffic = connected ? "open" : multiHopBlocked || killSwitch ? "blocked" : "direct";
+  const reached = connected ? route.reached : undefined;
+  const multiHopBlocked = (route.intent === "blocked" && route.multiHop === true) || (reached !== undefined && killSwitch);
+  const intentTraffic = multiHopBlocked ? "blocked" : connected ? "open" : killSwitch ? "blocked" : "direct";
   const traffic = observation.traffic ?? intentTraffic;
-  const hops = route.plan === undefined ? [] : [...route.plan.hops, route.plan.exit].map((hop) => toHopStatus(hop, observation.hops.get(hop.position) ?? (connected ? "connected" : "disconnected")));
+  const hops = route.plan === undefined ? [] : [...route.plan.hops, route.plan.exit].map((hop) => toHopStatus(hop, hop.position > (reached ?? Number.POSITIVE_INFINITY) ? "disconnected" : observation.hops.get(hop.position) ?? (connected ? "connected" : "disconnected")));
   return {
     state: connected ? "connected" : "disconnected",
     traffic,
     hops,
+    ...(reached === undefined ? {} : { reached }),
+    ...(observation.egress === undefined ? {} : { egress: observation.egress }),
     ...(route.lastDrop === undefined ? {} : { lastDrop: route.lastDrop }),
     ...(observation.mtu === undefined ? {} : { mtu: observation.mtu }),
+    ...(observation.progress === undefined ? {} : { progress: observation.progress }),
   };
 }
 
@@ -166,7 +174,7 @@ export class ChainService {
     }
     // 計画の時点の提供元。計画は順番待ちの外で作るため、順番待ちに入るまでに提供元が切り替わりうる。
     const planProvider = this.exit.providerId();
-    const planned = await this.plan(spec, []);
+    const planned = await this.planWithProgress(spec, []);
     if (!planned.ok) throw planError(planned.error);
     const result = await this.queue.run(() => {
       // 古い提供元の計画で接続しないよう、順番待ちの中で提供元を確かめ直す。
@@ -175,6 +183,24 @@ export class ChainService {
       }
       return this.exit.establishRoute({ plan: planned.value, spec });
     });
+    if (!result.ok) throw routeError(result);
+    return this.status();
+  }
+
+  // 計画を作る。候補の取得に数秒かかるため、その間も「途中」と分かるようにする（別の操作の途中なら、その状況を残す）。
+  private async planWithProgress(spec: ChainSpec, pinned: ReadonlyArray<HopPlan | undefined>): Promise<Result<ChainPlan, PlanFailure>> {
+    const planning: RouteProgressHop[] = [];
+    this.observation.progress ??= planning;
+    try {
+      return await this.plan(spec, pinned);
+    } finally {
+      if (this.observation.progress === planning) this.observation.progress = undefined;
+    }
+  }
+
+  /** 途中の段までで稼働している経路の、残りの段をつなぐ。つながっている段は切らない。 */
+  async retry(): Promise<ChainStatus> {
+    const result = await this.queue.run(() => this.exit.retry());
     if (!result.ok) throw routeError(result);
     return this.status();
   }
@@ -265,22 +291,70 @@ export class ChainService {
         return change.selection === "manual" ? { ...base, selection: "manual" as const, manualLocationId: change.manualLocationId as string } : { ...base, selection: change.selection };
       }),
     };
-    // 変える段だけ決め直し、他の段は既存の接続先を保つ（pinned）。計画は順番待ちの外で作る。
-    const pinned = before.plan.hops.map((hop, index) => (index === hopIndex ? undefined : hop));
-    const planned = await this.plan(nextSpec, pinned);
+    // 変える段だけ決め直し、他の段は既存の接続先を保つ（pinned）。
+    return this.replan(before, nextSpec, before.plan.hops.map((hop, index) => (index === hopIndex ? undefined : hop)), position);
+  }
+
+  /**
+   * 接続中の経路の、出口のすぐ手前に段を 1 つ加える。入口側の段の接続は保ち、加えた段と出口だけをつなぎ直す。
+   * 出口だけの接続にも加えられる（多段の経路になる）。接続中でなければ、route-not-connected で拒否する。
+   */
+  async addHop(hop: HopSpec): Promise<ChainStatus> {
+    const before = loadRoute().route;
+    if (before.intent !== "connected" || before.plan === undefined || before.spec === undefined) {
+      throw new ChainRequestError(409, "route-not-connected", "経路が接続中でないため、段を追加できません");
+    }
+    const nextSpec: ChainSpec = { ...before.spec, hops: [...before.spec.hops, hop] };
+    assertUniqueHopIds(nextSpec);
+    return this.replan(before, nextSpec, [...before.plan.hops, undefined], before.plan.hops.length + 1);
+  }
+
+  /**
+   * 接続中の経路の段を並べ替える・外す。最初に変わる段より入口側の接続は保ち、そこから出口までをつなぎ直す。全ての段を外すと、出口だけの接続になる。
+   * from は今の段の名前の並び、to は変えた後の並び（入口から出口の順。from に無い名前は使えない）。from が実際の並びと違えば（ほかの操作で変わっている）、route-changed で拒否する。
+   */
+  async arrangeHops(from: readonly string[], to: readonly string[]): Promise<ChainStatus> {
+    const before = loadRoute().route;
+    if (before.intent !== "connected" || before.plan === undefined || before.spec === undefined) {
+      throw new ChainRequestError(409, "route-not-connected", "経路が接続中でないため、段を変更できません");
+    }
+    const { plan, spec } = before;
+    if (JSON.stringify(plan.hops.map((hop) => hop.hopId)) !== JSON.stringify(from)) {
+      throw new ChainRequestError(409, "route-changed", "経路が変わったため、段を変更できません。もう一度お試しください");
+    }
+    const order = to.map((hopId) => from.indexOf(hopId));
+    if (order.includes(-1) || new Set(order).size !== order.length) {
+      throw new ChainRequestError(400, "invalid_input", "段の並びの指定が正しくありません");
+    }
+    const hops = order.map((index, position) => ({ ...plan.hops[index], position: position + 1 }));
+    // 隣り合う段（出口を含む）が同じ接続先になる並びは、つなげないため先に断る。
+    const stages = [...hops, plan.exit];
+    const same = hops.findIndex((hop, index) => hop.locationId !== undefined && hop.provider === stages[index + 1].provider && hop.locationId === stages[index + 1].locationId);
+    if (same >= 0) throw planError({ reason: "adjacent-same-location", position: same + 1 });
+    return this.applyHops(before, { ...spec, hops: order.map((index) => spec.hops[index]) }, hops, 1);
+  }
+
+  /**
+   * 接続中の経路（before）を、新しい指定へ張り直す。pinned の段は既存の接続先を保ち、最初に違う段から出口までをつなぎ直す。
+   * 計画は順番待ちの外で作り、その間に経路が変わっていたら route-changed で拒否する。position は、その拒否に付ける段の位置。
+   */
+  private async replan(before: RouteRecord, nextSpec: ChainSpec, pinned: ReadonlyArray<HopPlan | undefined>, position: number): Promise<ChainStatus> {
+    const planned = await this.planWithProgress(nextSpec, pinned);
     if (!planned.ok) throw planError(planned.error);
+    return this.applyHops(before, nextSpec, planned.value.hops, position);
+  }
+
+  // 接続中の経路（before）の入口の段を hops に替え、最初に違う段から出口までをつなぎ直す。
+  private async applyHops(before: RouteRecord, nextSpec: ChainSpec, hops: HopPlan[], position: number): Promise<ChainStatus> {
     const beforeJson = JSON.stringify(before);
     const result = await this.queue.run(async () => {
       const current = loadRoute().route;
       // 計画を作った後に経路が変わっていたら（別の操作や段の切断）、古い計画で張り直さない。
-      if (JSON.stringify(current) !== beforeJson) {
+      if (JSON.stringify(current) !== beforeJson || current.plan === undefined) {
         throw new ChainRequestError(409, "route-changed", "経路が変わったため、段を変更できません。もう一度お試しください", position);
       }
-      if (current.intent !== "connected" || current.plan === undefined) {
-        throw new ChainRequestError(409, "route-not-connected", "経路が接続中でないため、段を変更できません", position);
-      }
-      // 出口の計画（保存の国・接続先名）は保つ。変えるのは入口の段だけ。
-      const nextPlan: ChainPlan = { hops: planned.value.hops, exit: current.plan.exit };
+      // 出口の計画（保存の国・接続先名）は保つ。変えるのは入口の段と、出口の位置だけ。
+      const nextPlan: ChainPlan = { hops, exit: { ...current.plan.exit, position: hops.length + 1 } };
       const from = rerouteStart(current.plan, nextPlan);
       if (from === undefined) {
         // 接続先は変わらない（選び方だけの変更）。張り直しは要らないため、指定と計画だけを保存する。

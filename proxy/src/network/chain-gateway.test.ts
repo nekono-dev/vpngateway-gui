@@ -27,6 +27,7 @@ import { isValidStageRules } from "../exec/stage-rules.js";
 
 const DEV_A = "0123456789a";
 const DEV_B = "123456789ab";
+const DEV_C = "23456789abc";
 const LAN = "enp1s0";
 const LAN_SUBNET = "192.168.3.0/24";
 const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
@@ -664,5 +665,28 @@ describe("ChainGateway（PUT /net/chain）", () => {
     expect(h.host.table).toEqual(["default via 10.213.0.3 dev vgw-l1", "unreachable default metric 1000"]);
     expect(h.host.ruleList().map((rule) => rule.priority)).toEqual([200, 201, 202, 203]);
     expect(h.scripts.at(-1)).toContain('iifname "enp1s0" oifname "vgw-l1" accept');
+  });
+
+  it("途中の段からの open: つながった段の内側の網へ LAN の通信を送り、出口の段には中継させない。先の段を外しても続けられる", async () => {
+    const [first, exit] = TWO_STAGES as [StageSpec, StageSpec];
+    const specs = [first, { deviceId: DEV_C, provider: "vendora", eth0: { address: "10.213.0.3", prefixLength: 28 }, eth1: { address: "10.213.0.18", prefixLength: 28 }, tunnel: null, defaultRoute: null }, { ...exit, eth0: { address: "10.213.0.19", prefixLength: 28 }, tunnel: null }];
+    const h = harness(specs, { bridgeAddresses: { "vgw-l1": "10.213.0.1", "vgw-l2": "10.213.0.17" } });
+
+    expect((await h.gateway.apply({ stages: refs(specs), length: 3, traffic: "open", openTo: 1 })).status).toBe(200);
+    expect(h.host.table).toEqual(["default via 10.213.0.2 dev vgw-l1", "unreachable default metric 1000"]);
+    expect(h.scripts.at(-1)).toContain('iifname "enp1s0" oifname "vgw-l1" accept');
+    expect(h.stages[1]!.applied[0]).toMatchObject({ kind: "middle-relay", routeCommands: ["ip route replace default via 10.213.0.2 dev eth0"] });
+    expect(h.stages[2]!.applied[0]!.nftScript).not.toContain("accept");
+    expect(h.gateway.currentRoute()).toMatchObject({ bridgeIface: "vgw-l1", hostSideAddress: "10.213.0.1" });
+
+    expect((await h.gateway.apply({ stages: refs(specs.slice(0, 1)), length: 3, traffic: "open", openTo: 1 })).status).toBe(200);
+    expect((await h.gateway.apply({ stages: refs(specs.slice(0, 1)), length: 3, traffic: "open" })).status).toBe(400);
+    expect((await h.gateway.apply({ stages: refs(specs.slice(0, 1)), length: 3, traffic: "open", openTo: 2 })).status).toBe(400);
+
+    // 出口の 1 つ手前の段から出すとき: 内側の網は出口の網と同じ名前だが、送り先はその段の内側の住所にする。
+    const nearExit = specs.map((spec, index) => (index === 1 ? { ...spec, tunnel: "wg2" } : spec));
+    const h2 = harness(nearExit, { bridgeAddresses: { "vgw-l1": "10.213.0.1", "vgw-l2": "10.213.0.17" } });
+    expect((await h2.gateway.apply({ stages: refs(nearExit), length: 3, traffic: "open", openTo: 2 })).status).toBe(200);
+    expect(h2.host.table).toEqual(["default via 10.213.0.18 dev vgw-l2", "unreachable default metric 1000"]);
   });
 });

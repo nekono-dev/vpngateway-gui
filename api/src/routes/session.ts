@@ -26,6 +26,7 @@ export function sessionStateOf(provider: Provider, info: SessionInfo): SessionSt
             id: info.plan.id,
             label: info.plan.label,
             ...(info.plan.usageNote === undefined ? {} : { usageNote: info.plan.usageNote }),
+            ...(info.plan.restricts.includes("connectToLocation") ? { locationRestriction: info.plan.restrictionMessage ?? "このプランでは接続先を選べません。自動で接続します。" } : {}),
           },
         }),
   };

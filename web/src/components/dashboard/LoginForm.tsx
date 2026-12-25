@@ -74,7 +74,7 @@ export function LoginForm({ isSubmitting, onSubmit }: Props) {
         </button>
       )}
       <button type="submit" className="primary" disabled={isSubmitting || username.trim() === "" || password === ""}>
-        {isSubmitting ? "ログイン中..." : "ログイン"}
+        {isSubmitting ? "ログイン中" : "ログイン"}
       </button>
     </form>
   );

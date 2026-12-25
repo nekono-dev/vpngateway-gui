@@ -9,6 +9,8 @@ services:
     build:
       context: .
       dockerfile: vendors/adguardvpn/Dockerfile
+      # 起動前の遮断（boot guard）が作成中のコンテナへの応答を止めるため、作成時だけホストの網を使う。
+      network: host
     # 実CLIのログイン情報（および永続化したmachine-id、entrypoint.sh参照）の永続化。
     # 段コンテナの作り直しでも同じ名前の保存領域を使うため、ログインが残る。
     volumes:

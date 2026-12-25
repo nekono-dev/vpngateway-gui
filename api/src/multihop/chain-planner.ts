@@ -8,9 +8,9 @@ import { err, ok, type Result } from "./result.js";
 export interface HopPlan {
   // 入口からの位置（入口が 1）。出口は段の数の次の位置になる。
   position: number;
-  // 出口の接続先を省略したときは undefined（自動接続）。段の接続先は必ず決まる。
+  // 自動接続なら undefined（接続先を省略した出口と、プランが接続先の指定を制限する段）。
   locationId?: string;
-  // 接続名と国。候補から引き継ぐ（出口は候補を使わないため、指定がなければ undefined）。
+  // 接続名と国。候補から引き継ぐ。自動接続なら、つながった後に接続の結果から入れる。
   name?: string;
   country?: string;
   provider: string;
@@ -38,6 +38,8 @@ export interface PlanInput {
   exitProvider: string;
   // 段ごとの候補。spec.hops と同じ並び（入口から）で、各段の提供元の候補だけを入れる。
   candidates: ReadonlyArray<ReadonlyArray<LocationCandidate>>;
+  // 段ごとの、プランが接続先の指定を制限するか（spec.hops と同じ並び）。制限する段は自動接続にする。
+  restricted?: ReadonlyArray<boolean>;
   rng: () => number;
   ruleFor: (provider: string) => { value: string } | undefined;
   // 提供元のプランで、多段接続に使えるか。
@@ -87,9 +89,13 @@ export function planChain(spec: ChainSpec, input: PlanInput): Result<ChainPlan, 
       return err({ kind: "plan-unavailable", hopIndex, reason: "device" });
     }
 
-    // 変えない段は、既存の接続先をそのまま使う（選び直さない）。
+    // 変えない段は、既存の接続先をそのまま使う（選び直さない）。プランが接続先の指定を制限する段は、接続先を決めない（自動接続）。
     const pinned = pins[hopIndex];
-    const selected = pinned !== undefined && pinned.locationId !== undefined
+    const restricted = pinned === undefined && input.restricted?.[hopIndex] === true;
+    if (restricted && hop.selection === "manual") return err({ kind: "plan-unavailable", hopIndex, reason: "plan" });
+    const selected: Result<Omit<LocationCandidate, "locationId"> & { locationId?: string }, HopSelectionError> = restricted
+      ? ok({ provider: declared, values: {} })
+      : pinned !== undefined
       ? ok({ locationId: pinned.locationId, provider: pinned.provider, values: {}, name: pinned.name, country: pinned.country })
       : resolveHop(hop, {
         exitProvider,
@@ -107,7 +113,7 @@ export function planChain(spec: ChainSpec, input: PlanInput): Result<ChainPlan, 
     if (deviceId === undefined || usedDeviceIds.has(deviceId)) return err({ kind: "plan-unavailable", hopIndex, reason: "device" });
     usedDeviceIds.add(deviceId);
     // 先に決めた段の接続先は、後ろの自動の段の候補から除く。
-    used.add(destinationKey(provider, selected.value.locationId));
+    if (selected.value.locationId !== undefined) used.add(destinationKey(provider, selected.value.locationId));
     planned.push({
       position: hopIndex + 1,
       locationId: selected.value.locationId,
