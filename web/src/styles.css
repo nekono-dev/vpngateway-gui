@@ -1767,3 +1767,178 @@ dialog [role="alert"] {
   width: 20px;
   height: 20px;
 }
+
+/* 多段接続: 経路を横一列に並べ、押した段の設定と接続先を下に出す。 */
+.route-bar {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+.route-bar > .hscroll {
+  flex: 1 1 auto;
+}
+.route-strip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.route-strip::-webkit-scrollbar {
+  display: none;
+}
+.route-arrow {
+  flex: none;
+  color: var(--muted);
+}
+.route-stop,
+.route-side-button {
+  box-sizing: border-box;
+  height: 52px;
+  padding: 3px 10px;
+  line-height: 1.3;
+}
+.route-stop {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  max-width: 190px;
+  text-align: left;
+}
+.route-stop > * {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.route-stop[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--tint);
+  box-shadow: inset 0 -3px 0 var(--accent);
+}
+.route-stop-title {
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+.route-tone-ok {
+  color: var(--ok);
+}
+.route-tone-warn {
+  color: var(--warn);
+}
+.route-tone-danger {
+  color: var(--danger);
+}
+.route-saved-button {
+  font-size: 0.8125rem;
+}
+.route-hop-settings {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.route-hop-settings label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+.route-hop-settings .provider-select {
+  box-sizing: border-box;
+  padding: 6px 28px 6px 10px;
+  color: var(--text);
+  text-overflow: ellipsis;
+}
+.route-hop-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.route-hop-actions:empty {
+  display: none;
+}
+.route-login {
+  flex: 1 1 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.route-login p {
+  margin: 0;
+}
+.route-login .connect-row,
+.controls > .connect-row {
+  align-items: center;
+}
+a.button-link {
+  padding: 6px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--text-on-accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+.location-taken .location-row {
+  cursor: not-allowed;
+}
+.location-taken .location-row > :not(input) {
+  opacity: 0.55;
+}
+/* 多段と単段の切り替え。押された状態を色で示す。 */
+.multihop-toggle[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--tint);
+  color: var(--accent);
+  font-weight: 600;
+}
+.route-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+.saved-route-form p {
+  margin: 0;
+}
+.saved-route-form .location-filter-row {
+  width: 100%;
+}
+.saved-route-done {
+  color: var(--ok);
+}
+.saved-route-items {
+  max-height: 45dvh;
+  margin: 8px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.saved-route-items li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 12px;
+}
+.saved-route-items li + li {
+  border-top: 1px solid var(--border);
+}
+.saved-route-text {
+  display: flex;
+  flex: 1 1 200px;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

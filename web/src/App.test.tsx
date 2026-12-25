@@ -1,4 +1,4 @@
-// 責務: ダッシュボード全体（App）の動作確認。生成 API クライアントをモックし、一覧で選んだ接続先へ接続し、切断できることを確かめる。
+// 責務: ダッシュボード全体（App）の動作確認。生成 API クライアントをモックし、一覧で選んだ接続先への接続・切断と、段を通す多段の接続ができることを確かめる。
 
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -7,6 +7,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const api = vi.hoisted(() => ({
   getV1Connection: vi.fn(),
   putV1Connection: vi.fn(),
+  getV1ConnectionChain: vi.fn(),
+  postV1ConnectionChain: vi.fn(),
+  getV1ConnectionChainDevices: vi.fn(),
+  getV1ConnectionChainDevicesDeviceIdSession: vi.fn(),
+  getV1ConnectionChainDevicesDeviceIdLocations: vi.fn(),
+  getV1Providers: vi.fn(),
   getV1ConnectionLocations: vi.fn(),
   getV1ConnectionLocationsCountries: vi.fn(),
   getV1ConnectionLocationsCountryCities: vi.fn(),
@@ -78,6 +84,7 @@ async function selectLocation(city: RegExp) {
 describe("App", () => {
 
   beforeEach(() => {
+    localStorage.clear();
     Object.values(api).forEach((mock) => mock.mockReset());
     api.getV1Connection.mockResolvedValue(disconnected);
     api.getV1ConnectionLocations.mockResolvedValue({ status: 200, data: COUNTRY_ROWS });
@@ -130,6 +137,27 @@ describe("App", () => {
 
     expect(api.putV1Connection).toHaveBeenCalledWith({ connect: true, locationId: "jp-tokyo" });
     expect(screen.getByRole("button", { name: /United States/ })).toHaveTextContent("2都市");
+  });
+
+  it("多段では、段と出口の接続先を選び、まとめて経路として接続する", async () => {
+    api.getV1Providers.mockResolvedValue({ status: 200, data: [{ id: "adguardvpn", displayName: "AdGuard VPN", active: true, available: true }] });
+    api.getV1ConnectionChainDevices.mockResolvedValue({ status: 200, data: [{ deviceId: "d1", provider: "adguardvpn", role: "hop", hopId: "hop-1" }] });
+    api.getV1ConnectionChainDevicesDeviceIdSession.mockResolvedValue({ status: 200, data: { loginMethod: "deviceUrl", loggedIn: true } });
+    api.getV1ConnectionChainDevicesDeviceIdLocations.mockResolvedValue({ status: 200, data: LOCATIONS.map(({ id, country, countryName, city, pingMs }) => ({ id, country, countryName, city, pingMs })) });
+    api.postV1ConnectionChain.mockResolvedValue({ status: 200, data: { state: "connected", traffic: "open", hops: [] } });
+    renderApp();
+    await selectLocation(/Tokyo/);
+    await userEvent.click(screen.getByRole("button", { name: "多段" }));
+
+    // 出口と同じ接続先は、すぐ手前の段では選べない。
+    expect(await screen.findByRole("radio", { name: /Tokyo/ })).toBeDisabled();
+    await userEvent.click(screen.getByRole("radio", { name: /Seoul/ }));
+    await userEvent.click(screen.getByRole("button", { name: "接続" }));
+
+    expect(api.postV1ConnectionChain).toHaveBeenCalledWith({
+      exit: { provider: "adguardvpn", locationId: "jp-tokyo" },
+      hops: [{ hopId: "hop-1", provider: "exit", selection: "manual", manualLocationId: "kr-seoul", onFailure: "blockAll" }],
+    });
   });
 
 });
