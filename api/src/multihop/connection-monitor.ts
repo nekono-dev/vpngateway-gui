@@ -1,5 +1,6 @@
 // 責務: 経路の段の状態を 10 秒ごとに確かめ、今の意図から決まる内容を proxy に送り直す。切断を検知したら、切れた段の位置を切断の処理（遮断か段を外して継続か）に渡す。通信を止めるかは全体の Kill Switch の設定に従う（proxy が決める）。自動では再接続しない。観測の結果（段の状態・通信の扱い）は ChainObservation に残し、経路の状態の応答に使う。
 
+import { GatewayUnreachableError } from "../errors.js";
 import type { ChainStatus } from "../schemas/connection-chain.js";
 import type { RouteChainOutcome, RouteChainRequest, RouteProgressHop, RouteStage } from "./route-controller.js";
 import type { RouteRecord } from "./route-store.js";
@@ -8,7 +9,7 @@ import type { RouteRecord } from "./route-store.js";
 export type ChainTraffic = ChainStatus["traffic"];
 
 const DEFAULT_INTERVAL_MS = 10_000;
-// コマンドの失敗や時間切れは、この回数だけ続けたら切断とする（「接続していない」は 1 回で切断）。
+// コマンドの失敗や時間切れは、この回数だけ続けたら切断とする（「接続していない」は 1 回で切断。Gateway に届かない間は数えない）。
 const FAILURES_TO_DISCONNECT = 2;
 
 /** 監視が観測した経路の状態。段の状態（確認できたものだけ）と、最後に proxy が受け入れた通信の扱い。 */
@@ -181,7 +182,9 @@ export class ConnectionMonitor {
       this.failures.delete(stage.position);
       this.observation.hops.set(stage.position, state);
       return state;
-    } catch {
+    } catch (error) {
+      // Gateway に届かない（再起動中など）ときは、段の状態を何も示さないため、段の失敗には数えない。
+      if (error instanceof GatewayUnreachableError) return "unknown";
       const count = (this.failures.get(stage.position) ?? 0) + 1;
       this.failures.set(stage.position, count);
       if (count < FAILURES_TO_DISCONNECT) return "unknown";

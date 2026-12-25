@@ -9,7 +9,7 @@ import { Type, type Static } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 import { GatewayStatusSchema, type GatewayStatus } from "../schemas/gateway.js";
 import { GatewaySettingsResultSchema, type GatewaySettingsResult } from "../schemas/settings.js";
-import { ProxyUnavailableError, ProxyTimeoutError, GatewayProtectionMismatchError, HostControlUnavailableError, RebootAlreadyRequestedError } from "../errors.js";
+import { GatewayUnreachableError, ProxyUnavailableError, ProxyTimeoutError, GatewayProtectionMismatchError, HostControlUnavailableError, RebootAlreadyRequestedError } from "../errors.js";
 import { loadGatewayTransportOptions } from "./gateway-tls-options.js";
 import { getActiveProvider } from "../providers/active-provider-store.js";
 
@@ -388,6 +388,8 @@ export async function requestStageTunnel(providerId: string, runnerSlot: string)
     method: "GET",
     bodyTimeout: 5000,
     headersTimeout: 5000,
+  }).catch((error: unknown) => {
+    throw toProxyClientError(error);
   });
   if (response.statusCode !== 200) {
     await response.body.text().catch(() => undefined);
@@ -599,7 +601,7 @@ const GATEWAY_UNAVAILABLE_CODES = new Set([
 /**
  * 目的: 通信エラーを、呼び出し元がHTTPステータスへ対応付けられる分類へ変換する。
  * 入力: error(undiciなどが投げた値)。
- * 出力: 到達不能・相互TLSの検証失敗はProxyUnavailableError（502）、応答タイムアウトはProxyTimeoutError（504）、それ以外は元のエラー。
+ * 出力: 到達不能・相互TLSの検証失敗はGatewayUnreachableError（ProxyUnavailableErrorの一種。502）、応答タイムアウトはProxyTimeoutError（504）、それ以外は元のエラー。
  */
 function toProxyClientError(error: unknown): Error {
   const causes: Error[] = [];
@@ -623,7 +625,7 @@ function toProxyClientError(error: unknown): Error {
     return new GatewayProtectionMismatchError("API と Gateway の通信保護設定が一致しません");
   }
   if (code !== undefined && GATEWAY_UNAVAILABLE_CODES.has(code)) {
-    return new ProxyUnavailableError("failed to connect to gateway control channel");
+    return new GatewayUnreachableError("failed to connect to gateway control channel");
   }
   if (code === "UND_ERR_HEADERS_TIMEOUT" || code === "UND_ERR_BODY_TIMEOUT" || code === "UND_ERR_ABORTED" || code === "ABORT_ERR") {
     return new ProxyTimeoutError("proxy did not respond within timeout");
