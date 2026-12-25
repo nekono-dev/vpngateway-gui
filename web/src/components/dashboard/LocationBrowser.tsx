@@ -8,7 +8,7 @@ import type {
 import { useSwipeBack } from "../../hooks/useSwipeBack";
 import { LocationBackBar } from "../../locations/LocationBackBar";
 import { formatDistance } from "../../locations/format-distance";
-import { createLocationBrowserState, locationBrowserReducer } from "../../locations/location-browser-state";
+import { createLocationBrowserState, locationBrowserReducer, type LocationBrowserScreen } from "../../locations/location-browser-state";
 import { CityList } from "./CityList";
 import { ListLoading } from "./ListLoading";
 import { ServerList } from "./ServerList";
@@ -101,8 +101,10 @@ export function LocationBrowser({ countries, favorites, cities, servers, isCount
   const cityId = state.screen.type === "servers" ? state.screen.cityId : undefined;
   const fromCountries = state.screen.type === "servers" && state.screen.fromCountries === true;
   const city = cityId === undefined ? undefined : cities.find((item) => item.id === cityId);
+  // 絞り込みの語は今の一覧のもの。スワイプ中に下に見せる国の一覧は、戻った後と同じく絞り込まない。
+  const countryQuery = state.screen.type === "countries" ? query : "";
   const visibleCountries = useMemo(() => countries.filter((item) =>
-    (state.countryTab === "all" || item.favorite) && [item.countryName, item.country, ...(item.cities ?? [])].join(" ").toLocaleLowerCase().includes(query.toLocaleLowerCase())), [countries, state.countryTab, query]);
+    (state.countryTab === "all" || item.favorite) && [item.countryName, item.country, ...(item.cities ?? [])].join(" ").toLocaleLowerCase().includes(countryQuery.toLocaleLowerCase())), [countries, state.countryTab, countryQuery]);
   const visibleFavorites = favorites.filter((item) => item.kind === "city" || item.kind === "server");
 
   /** 1 つ前の一覧へ戻る。 */
@@ -112,26 +114,26 @@ export function LocationBrowser({ countries, favorites, cities, servers, isCount
     onCityChange(undefined);
     dispatch({ type: "back" });
   }
-  const swipe = useSwipeBack(state.screen.type === "countries" ? undefined : goBack);
+  const swipe = useSwipeBack<HTMLDivElement>(state.screen.type === "countries" ? undefined : goBack);
 
-  if (state.screen.type === "countries") {
+  function renderCountries() {
     const showingFavorites = state.countryTab === "favorites";
-    return <div className="location-list">
-      <LocationBackBar screen={state.screen} onBack={() => dispatch({ type: "back" })}>
+    return <>
+      <LocationBackBar screen={{ type: "countries" }} onBack={goBack}>
         <div role="tablist" aria-label="国の表示" className="location-tabs">
           <button type="button" role="tab" aria-selected={!showingFavorites} className={!showingFavorites ? "tab-active" : undefined} onClick={() => dispatch({ type: "set-country-tab", tab: "all" })}>すべて</button>
           <button type="button" role="tab" aria-selected={showingFavorites} className={showingFavorites ? "tab-active" : undefined} onClick={() => dispatch({ type: "set-country-tab", tab: "favorites" })}>お気に入り</button>
         </div>
       </LocationBackBar>
       <div className="location-filter-row">
-        <input type="search" aria-label="国・都市を絞り込み" placeholder="国名・都市名で絞り込み" value={query} onChange={(event) => setQuery(event.target.value)} />
+        <input type="search" aria-label="国・都市を絞り込み" placeholder="国名・都市名で絞り込み" value={countryQuery} onChange={(event) => setQuery(event.target.value)} />
         {countries.some((item) => item.singleCity?.pingMs !== undefined) ? <button type="button" disabled={disabled || isCountriesRefreshing} onClick={onRefreshCountries}>{isCountriesRefreshing ? "計測中..." : "再計測"}</button> : null}
       </div>
       <div className="location-scroll">
         {showingFavorites
           ? visibleFavorites.length === 0 ? <p className="hint">お気に入りはまだありません。</p> : null
           : isCountriesLoading ? <ListLoading label="接続先を取得中..." />
-          : visibleCountries.length === 0 ? <p className="hint">{query ? "該当する国がありません。" : "接続先がありません。"}</p> : null}
+          : visibleCountries.length === 0 ? <p className="hint">{countryQuery ? "該当する国がありません。" : "接続先がありません。"}</p> : null}
         {showingFavorites ? <ul role="radiogroup" aria-label="お気に入り" className="location-items">
           {visibleFavorites.map((favorite) => <li className="location-item" key={`${favorite.kind}:${favorite.id}`}>
             <label className="location-row">
@@ -151,18 +153,17 @@ export function LocationBrowser({ countries, favorites, cities, servers, isCount
                 <span className="location-iso">{item.country.toUpperCase()}</span>
                 <span className="location-name">
                   <span className="location-title"><strong>{item.countryName}</strong>{item.lastConnected ? <span className="badge badge-muted">前回</span> : null}</span>
-                  {item.cities || item.distanceKm !== undefined ? <span className="location-sub">{withDistance(item.cities ? describeCities(item, query) : undefined, item.distanceKm)}</span> : null}
+                  {item.cities || item.distanceKm !== undefined ? <span className="location-sub">{withDistance(item.cities ? describeCities(item, countryQuery) : undefined, item.distanceKm)}</span> : null}
                 </span>
                 <span className="location-chevron" aria-hidden="true" />
               </button>
             </li>)}
         </ul>}
       </div>
-    </div>;
+    </>;
   }
 
-  if (state.screen.type === "cities") return <div className="location-list swipe-back" {...swipe}>
-    <CityList
+  const renderCities = () => <CityList
       cities={cities.filter((item) => `${item.city} ${item.countryName}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()))}
       isLoading={isLoading} isRefreshing={isRefreshing} error={cityError} tab={cityTab}
       hasServerSelection={hasServerSelection} countryId={countryId} onBack={goBack}
@@ -170,13 +171,22 @@ export function LocationBrowser({ countries, favorites, cities, servers, isCount
       onSelectCity={(selectedCityId) => { onCityChange(selectedCityId); dispatch({ type: "select-city", cityId: selectedCityId }); }}
       onToggleFavorite={onToggleCityFavorite} onRefresh={onRefresh} selectedId={selectedId} currentId={currentId}
       query={query} onQueryChange={setQuery}
-    />
-  </div>;
+    />;
 
-  return <div className="location-list swipe-back" {...swipe}>
+  const renderServers = () => <>
     <LocationBackBar screen={state.screen} parentName={city?.city} onBack={goBack}>
       {fromCountries ? <strong className="location-back-title">{countries.find((item) => item.id === countryId)?.singleCity?.city}</strong> : null}
     </LocationBackBar>
     <ServerList servers={servers} isLoading={isServersLoading} error={serverError} disabled={disabled} onSelect={onSelect} onToggleFavorite={onToggleServerFavorite} selectedId={selectedId} />
+  </>;
+
+  const screens: Record<LocationBrowserScreen["type"], () => JSX.Element> = { countries: renderCountries, cities: renderCities, servers: renderServers };
+  const current = state.screen.type;
+  const previous = current === "cities" || fromCountries ? "countries" : "cities";
+  // スワイプで戻る間は、前の一覧を下に描き、今の一覧を上に重ねて動かす。
+  return <div className={`location-list screen-stack${swipe.peeking ? " screen-peeking" : ""}${current === "countries" ? "" : " swipe-back"}`} {...swipe.handlers}>
+    {(swipe.peeking ? [previous, current] as const : [current]).map((type) => (
+      <div key={type} ref={type === current ? swipe.screenRef : undefined} className={swipe.peeking && type === current ? "location-list screen-over" : "location-list"}>{screens[type]()}</div>
+    ))}
   </div>;
 }

@@ -201,8 +201,9 @@ export function App({ onLogout }: Props) {
     if (id) requestAnimationFrame(() => document.getElementById(stopElementId(id))?.focus());
   }
 
-  // 狭い画面では、設定の画面から右スワイプでも戻れる。
-  const swipe = useSwipeBack(!isWide && isEditing ? closeStop : undefined);
+  // 狭い画面では、設定の画面から右スワイプでも戻れる。動かしている間は、下に経路の画面を出す。
+  const swipe = useSwipeBack<HTMLElement>(!isWide && isEditing ? closeStop : undefined);
+  const showsRoute = isWide || !isEditing || swipe.peeking;
 
   function addHop(): void {
     if (activeProviderId === undefined) return;
@@ -594,100 +595,102 @@ export function App({ onLogout }: Props) {
           ) : null}
         </HorizontalScroll>
       </header>
-      {/* 狭い画面で設定を開いている間は、一覧に高さを譲るため出さない。 */}
-      {isWide || !isEditing ? (
-        <section className={connectionCardClassName(connection, isLoading, error)} aria-label="接続状態">
-          <div className="status-top-row">
-            <ConnectionStatusCard connection={connection} isLoading={isLoading} error={error} note={statusNote()} />
-            {connection?.status === "connected" ? (
-              <DisconnectButton
-                submitting={submitting === "disconnect"}
-                capabilities={capabilities}
-                disabled={isSwitchingProvider || routeBusy !== undefined || (submitting !== undefined && submitting !== "disconnect")}
-                onDisconnect={() => void handleSubmit("disconnect")}
-              />
-            ) : null}
-            {connection && connection.status !== "connected" ? (
-              <ConnectButton
-                submitting={submitting === "connect"}
-                hasTarget={problem === undefined}
-                capabilities={capabilities}
-                disabled={isSwitchingProvider || routeBusy !== undefined || (submitting !== undefined && submitting !== "connect")}
-                onConnect={() => void handleSubmit("connect")}
-              />
-            ) : null}
-          </div>
-          {chainBlocked && submitting === undefined ? (
-            <div role="alert" className="restriction route-notice">
-              <span>{chain?.lastDrop ? `${exitDropped ? "出口" : `${chain.lastDrop.position}段目`}が切れたため、通信を止めています。` : "多段の経路がつながっていないため、通信を止めています。"}［接続］でつなぎ直せます。</span>
-              <button type="button" disabled={isBusy} onClick={() => void unblock()}>{routeBusy === "unblock" ? "処理中..." : "遮断を解除"}</button>
+      <div className={swipe.peeking ? "screen-stack screen-peeking" : "screen-stack"}>
+        {/* 狭い画面で設定を開いている間は、一覧に高さを譲るため出さない。 */}
+        {showsRoute ? (
+          <section className={connectionCardClassName(connection, isLoading, error)} aria-label="接続状態">
+            <div className="status-top-row">
+              <ConnectionStatusCard connection={connection} isLoading={isLoading} error={error} note={statusNote()} />
+              {connection?.status === "connected" ? (
+                <DisconnectButton
+                  submitting={submitting === "disconnect"}
+                  capabilities={capabilities}
+                  disabled={isSwitchingProvider || routeBusy !== undefined || (submitting !== undefined && submitting !== "disconnect")}
+                  onDisconnect={() => void handleSubmit("disconnect")}
+                />
+              ) : null}
+              {connection && connection.status !== "connected" ? (
+                <ConnectButton
+                  submitting={submitting === "connect"}
+                  hasTarget={problem === undefined}
+                  capabilities={capabilities}
+                  disabled={isSwitchingProvider || routeBusy !== undefined || (submitting !== undefined && submitting !== "connect")}
+                  onConnect={() => void handleSubmit("connect")}
+                />
+              ) : null}
             </div>
-          ) : null}
-          {chainConnected && chain?.lastDrop?.action === "continued" ? <p role="alert" className="restriction route-notice">切れた段を外して続けています。元に戻すには、切断してから接続してください。</p> : null}
-          <GatewayStatusCard gateway={data?.gateway} gatewayError={data?.gatewayError} isLoading={isLoading} />
-        </section>
-      ) : null}
-      <div className="route-panes">
-        {isWide || !isEditing ? (
-          <section className={isExitOnly && !isWide ? "route-pane route-pane-list" : "route-pane"} aria-label="経路">
-            {removed ? (
-              <div role="status" className="route-removed">
-                <span>{removed.number}段目を削除しました。</span>
-                <button type="button" disabled={isBusy} onClick={() => { updateDraft({ hops: removed.hops }); setRemoved(undefined); }}>元に戻す</button>
+            {chainBlocked && submitting === undefined ? (
+              <div role="alert" className="restriction route-notice">
+                <span>{chain?.lastDrop ? `${exitDropped ? "出口" : `${chain.lastDrop.position}段目`}が切れたため、通信を止めています。` : "多段の経路がつながっていないため、通信を止めています。"}［接続］でつなぎ直せます。</span>
+                <button type="button" disabled={isBusy} onClick={() => void unblock()}>{routeBusy === "unblock" ? "処理中..." : "遮断を解除"}</button>
               </div>
             ) : null}
-            <RouteMap
-              stops={stops}
-              selectedId={isWide ? selectedHop?.hopId ?? "exit" : undefined}
-              compact={isExitOnly && !isWide}
-              connected={connection?.status === "connected"}
-              canAdd={!isBusy && activeProviderId !== undefined && connection !== undefined && (!isConnected || (chain !== undefined && !pendingHop && chain.lastDrop?.action !== "continued"))}
-              onOpen={openStop}
-              onAdd={addHop}
-              onOpenSaved={() => setIsSavedOpen(true)}
-            />
-            {chainConnected ? <p className="hint">段の削除・並べ替えは、切断してから行えます。</p> : null}
-            {isExitOnly && !isWide ? (exitNeedsLogin ? exitSettings : exitList) : null}
+            {chainConnected && chain?.lastDrop?.action === "continued" ? <p role="alert" className="restriction route-notice">切れた段を外して続けています。元に戻すには、切断してから接続してください。</p> : null}
+            <GatewayStatusCard gateway={data?.gateway} gatewayError={data?.gatewayError} isLoading={isLoading} />
           </section>
         ) : null}
-        {isWide || isEditing ? (
-          <section className="route-pane route-pane-list swipe-back" aria-label="設定" {...swipe}>
-            {isWide ? null : <button type="button" autoFocus className="route-back" onClick={closeStop}>← 経路に戻る</button>}
-            {selectedHop && selectedHopProvider && providers ? (() => {
-              const isPending = selectedHop === pendingHop;
-              const running = chainConnected ? chain?.hops.find((hop) => hop.hopId === selectedHop.hopId) : undefined;
-              return (
-                <HopPanel
-                  hop={selectedHop}
-                  number={selectedIndex + 1}
-                  provider={selectedHopProvider}
-                  providers={providers}
-                  devices={hopDevices}
-                  taken={takenLocations(selectedIndex)}
-                  currentId={running?.provider === selectedHopProvider.id ? running.locationId : undefined}
-                  loginLocked={chainBlocked || running?.provider === selectedHopProvider.id}
-                  disabled={isBusy || (chainConnected && !running && !isPending)}
-                  apply={isPending
-                    ? { label: `${selectedIndex + 1}段目を経路に加える`, hint: "この段と出口をつなぎ直します。その間は通信が止まり、失敗すると止めたままになります。", busy: routeBusy === "apply", run: () => void applyHop(selectedHop) }
-                    : running && !matchesRunning(selectedHop, running, activeProviderId)
-                      ? { label: `${selectedIndex + 1}段目の変更を反映`, hint: "この段から出口までつなぎ直します。", busy: routeBusy === "apply", run: () => void applyHop(selectedHop, running.position) }
-                      : undefined}
-                  onChange={(next) => isPending ? setAddedHop(next) : updateDraft({ hops: draft.hops.map((hop, index) => (index === selectedIndex ? next : hop)) })}
-                  onMove={isConnected || selectedIndex === 0 ? undefined : () => moveTowardEntry(selectedIndex)}
-                  onRemove={isConnected && !isPending ? undefined : () => removeHop(selectedIndex)}
-                />
-              );
-            })() : (
-              <>
-                <div className="route-heading"><h2>出口の設定</h2></div>
-                {exitSettings}
-                {exitNeedsLogin ? null : isWide || !isExitOnly ? exitList : <p className="hint">接続先は、経路の画面の一覧で選びます。</p>}
-              </>
-            )}
-          </section>
-        ) : null}
+        <div className="route-panes">
+          {showsRoute ? (
+            <section className={isExitOnly && !isWide ? "route-pane route-pane-list" : "route-pane"} aria-label="経路">
+              {removed ? (
+                <div role="status" className="route-removed">
+                  <span>{removed.number}段目を削除しました。</span>
+                  <button type="button" disabled={isBusy} onClick={() => { updateDraft({ hops: removed.hops }); setRemoved(undefined); }}>元に戻す</button>
+                </div>
+              ) : null}
+              <RouteMap
+                stops={stops}
+                selectedId={isWide ? selectedHop?.hopId ?? "exit" : undefined}
+                compact={isExitOnly && !isWide}
+                connected={connection?.status === "connected"}
+                canAdd={!isBusy && activeProviderId !== undefined && connection !== undefined && (!isConnected || (chain !== undefined && !pendingHop && chain.lastDrop?.action !== "continued"))}
+                onOpen={openStop}
+                onAdd={addHop}
+                onOpenSaved={() => setIsSavedOpen(true)}
+              />
+              {chainConnected ? <p className="hint">段の削除・並べ替えは、切断してから行えます。</p> : null}
+              {isExitOnly && !isWide ? (exitNeedsLogin ? exitSettings : exitList) : null}
+            </section>
+          ) : null}
+          {isWide || isEditing ? (
+            <section ref={swipe.screenRef} className={`route-pane route-pane-list swipe-back${swipe.peeking ? " screen-over" : ""}`} aria-label="設定" {...swipe.handlers}>
+              {isWide ? null : <button type="button" autoFocus className="route-back" onClick={closeStop}>← 経路に戻る</button>}
+              {selectedHop && selectedHopProvider && providers ? (() => {
+                const isPending = selectedHop === pendingHop;
+                const running = chainConnected ? chain?.hops.find((hop) => hop.hopId === selectedHop.hopId) : undefined;
+                return (
+                  <HopPanel
+                    hop={selectedHop}
+                    number={selectedIndex + 1}
+                    provider={selectedHopProvider}
+                    providers={providers}
+                    devices={hopDevices}
+                    taken={takenLocations(selectedIndex)}
+                    currentId={running?.provider === selectedHopProvider.id ? running.locationId : undefined}
+                    loginLocked={chainBlocked || running?.provider === selectedHopProvider.id}
+                    disabled={isBusy || (chainConnected && !running && !isPending)}
+                    apply={isPending
+                      ? { label: `${selectedIndex + 1}段目を経路に加える`, hint: "この段と出口をつなぎ直します。その間は通信が止まり、失敗すると止めたままになります。", busy: routeBusy === "apply", run: () => void applyHop(selectedHop) }
+                      : running && !matchesRunning(selectedHop, running, activeProviderId)
+                        ? { label: `${selectedIndex + 1}段目の変更を反映`, hint: "この段から出口までつなぎ直します。", busy: routeBusy === "apply", run: () => void applyHop(selectedHop, running.position) }
+                        : undefined}
+                    onChange={(next) => isPending ? setAddedHop(next) : updateDraft({ hops: draft.hops.map((hop, index) => (index === selectedIndex ? next : hop)) })}
+                    onMove={isConnected || selectedIndex === 0 ? undefined : () => moveTowardEntry(selectedIndex)}
+                    onRemove={isConnected && !isPending ? undefined : () => removeHop(selectedIndex)}
+                  />
+                );
+              })() : (
+                <>
+                  <div className="route-heading"><h2>出口の設定</h2></div>
+                  {exitSettings}
+                  {exitNeedsLogin ? null : isWide || !isExitOnly ? exitList : <p className="hint">接続先は、経路の画面の一覧で選びます。</p>}
+                </>
+              )}
+            </section>
+          ) : null}
+        </div>
+        {isEditing && !swipe.peeking ? null : <GithubLink />}
       </div>
-      {isEditing ? null : <GithubLink />}
       <SettingsDialog open={isSettingsOpen} onClose={() => setIsSettingsOpen(false)} defaultExplicitProxyAllowedCidr={data?.gateway?.lanCidr} />
       <SavedRoutesDialog
         open={isSavedOpen}

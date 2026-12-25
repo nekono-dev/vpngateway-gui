@@ -1789,6 +1789,26 @@ dialog [role="alert"] {
 .route-pane > * {
   flex: none;
 }
+/* 右スワイプで戻る間は、前の画面を通常の位置に描き、今の画面を同じ大きさで上に重ねて動かす。 */
+.screen-stack {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: inherit;
+  min-height: 0;
+}
+.screen-peeking {
+  overflow: hidden;
+}
+.route-pane.screen-over,
+.location-list.screen-over {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: var(--page-bg);
+  box-shadow: 0 0 16px rgb(0 0 0 / 45%);
+}
 /* 右スワイプで戻る範囲。縦のスクロールと拡大はブラウザに任せ、横の動きだけを受け取る（スクロールする子にも要る）。 */
 .swipe-back,
 .swipe-back * {
