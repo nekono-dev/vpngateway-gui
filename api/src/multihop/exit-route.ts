@@ -28,7 +28,7 @@ export interface ExitRouteDeps {
   slot: Pick<SlotRequest, "place">;
   applyChain: (input: ChainApplyInput) => Promise<ChainApplyOutcome>;
   checkStage: (provider: Provider, stage: RouteStage) => Promise<RouteStageCheck>;
-  // 段の接続を確かめる（起動時の引き継ぎが使う）。確かめられなければ例外。
+  // 段の接続を確かめる（起動時の引き継ぎと、出口の切断に気づいたときに使う）。確かめられなければ例外。
   queryStage: (stage: RouteStage) => Promise<"connected" | "disconnected">;
   activeProvider: () => Provider;
   // 観測の入れ物（通信の扱いと段の状態）。既定は新しい入れ物。本番は監視と共有する。
@@ -278,14 +278,18 @@ export class ExitRoute {
     // 多段の経路が保存されているときは、単段向けの照合（不一致で保存を消す）を使わない。計画の出口の国と接続先名を返す。
     const { route } = loadRoute();
     const observed = hasMultiRoute(route) ? multiExitStatus(parsed, route) : reconcileLocation(provider.id, parsed, deviceId);
-    // 状態の取得が先に切断を見つけた場合も、監視と同じ切断の処理を行う（順番待ちの中で呼ばれる）。出口の段の位置で扱う。
-    if (observed.status === "disconnected") await this.handleDisconnected([this.exitPosition()]);
+    // 状態の取得が先に切断を見つけた場合も、監視と同じ切断の処理を行う（順番待ちの中で呼ばれる）。
+    if (observed.status === "disconnected") await this.handleDisconnected(await this.lostWithExit());
     return observed;
   }
 
-  // 保存された経路の出口の段の位置。経路が無ければ 1。
-  private exitPosition(): number {
-    return loadRoute().route.plan?.exit.position ?? 1;
+  // 出口の切断に気づいたときの、切れた段の位置。手前の段が切れて出口が巻き込まれた場合があるため、手前の段も確かめる（確かめられない段は含めない）。経路が無ければ 1。
+  private async lostWithExit(): Promise<number[]> {
+    const { route } = loadRoute();
+    const exit = route.plan?.exit.position ?? 1;
+    const before = liveStages(route).filter((stage) => stage.position < exit);
+    const states = await Promise.all(before.map((stage) => this.deps.queryStage(stage).catch(() => "unknown" as const)));
+    return [...before.filter((_, index) => states[index] === "disconnected").map((stage) => stage.position), exit];
   }
 
   /**
