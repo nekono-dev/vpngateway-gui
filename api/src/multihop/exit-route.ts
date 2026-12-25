@@ -20,7 +20,7 @@ import { ChainRequestError, routeError, type ExitEstablishResult } from "./chain
 import { ChainObservation, planPositions, planStages, sendRouteContent } from "./connection-monitor.js";
 import { getSettings } from "../settings/settings-store.js";
 import { loadRoute, saveRoute, singleExitRoute, type RouteRecord } from "./route-store.js";
-import { NotAttemptedError, RouteController, type RouteChainRequest, type RouteChainOutcome, type RouteFailureReason, type RoutePorts, type RouteResult, type RouteStage, type RouteStageCheck } from "./route-controller.js";
+import { NotAttemptedError, RouteController, type RouteChainRequest, type RouteChainOutcome, type RouteFailureReason, type RoutePorts, type RouteProgressHop, type RouteResult, type RouteStage, type RouteStageCheck } from "./route-controller.js";
 import type { SlotRequest } from "./slot-request.js";
 
 // 段コンテナに対する外の口。試験では偽の常駐処理と偽の proxy を入れる。
@@ -74,6 +74,10 @@ class ExitPorts implements RoutePorts {
       ...(placement === undefined ? {} : { placement }),
       restart: options.restart,
     });
+  }
+
+  progress(hops: RouteProgressHop[] | undefined): void {
+    if (this.deps.observation) this.deps.observation.progress = hops;
   }
 
   registeredHops(): Promise<RouteStage[]> {
@@ -212,8 +216,11 @@ export class ExitRoute {
   private readonly observation: ChainObservation;
   private readonly killSwitch: () => boolean;
 
-  constructor(private readonly deps: ExitRouteDeps) {
+  private readonly deps: ExitRouteDeps;
+
+  constructor(deps: ExitRouteDeps) {
     this.observation = deps.observation ?? new ChainObservation();
+    this.deps = { ...deps, observation: this.observation };
     this.killSwitch = deps.killSwitch ?? (() => getSettings().killSwitch);
   }
 

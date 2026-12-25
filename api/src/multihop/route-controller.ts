@@ -43,6 +43,14 @@ export interface RouteAuditEntry {
 // 段の接続の命令を実行する前に失敗したことを示す。この段は接続を試みていないので、切断の対象にしない。
 export class NotAttemptedError extends Error {}
 
+// 経路の操作の途中の、段ごとの状況。waiting は順番待ち、retrying は接続に失敗して 1 回だけやり直している間。
+export type RouteStepState = "waiting" | "preparing" | "connecting" | "retrying" | "connected" | "disconnecting" | "disconnected" | "failed";
+export interface RouteProgressHop {
+  position: number;
+  hopId: string;
+  state: RouteStepState;
+}
+
 // 外の世界への口。試験では偽の proxy と偽の常駐処理を入れる。
 export interface RoutePorts {
   // 段を配置する（placement が無ければ待機）。restart が真なら再起動を伴う。
@@ -59,6 +67,8 @@ export interface RoutePorts {
   audit(entry: RouteAuditEntry): void;
   // 登録済みの入口の段（位置は使わない）。確立・張り直しの前に、新しい経路に無いものを待機に戻すために使う。省略時は無し。
   registeredHops?(): Promise<RouteStage[]>;
+  // 途中の状況を知らせる（入口から出口の順の全段）。操作が終わったら undefined。省略時は知らせない。
+  progress?(hops: RouteProgressHop[] | undefined): void;
 }
 
 // 確立・張り直しの結果。成功は通信の最大サイズ（あれば）。失敗は段の位置と理由、待機に戻れたか、遮断が残っているか。
@@ -97,6 +107,14 @@ export function rerouteStart(previous: ChainPlan, next: ChainPlan): number | und
   return undefined;
 }
 
+// 確立・張り直しの共通の手順への指定。
+interface RunMode {
+  during: "off" | "blocked";
+  previouslyConnected: boolean;
+  previousRedo: RouteStage[];
+  restart: string[];
+}
+
 function toStage(hop: HopPlan): RouteStage {
   return {
     position: hop.position,
@@ -125,7 +143,36 @@ export class RouteController {
   // 確立に成功した経路の段（切断の対象）。確立・張り直しの開始と失敗で消す。
   private active: RouteStage[] | undefined;
 
+  // 途中の状況を知らせる段の並びと、段の端末ごとの状況。
+  private shown: RouteStage[] = [];
+  private readonly states = new Map<string, RouteStepState>();
+
   constructor(private readonly ports: RoutePorts) {}
+
+  // 段の並びと最初の状況を決め、処理の間だけ途中の状況を知らせる。
+  private async tracked<T>(stages: RouteStage[], initial: (stage: RouteStage) => RouteStepState, run: () => Promise<T>): Promise<T> {
+    this.shown = [...stages].sort((a, b) => a.position - b.position);
+    this.states.clear();
+    for (const stage of stages) this.states.set(stage.deviceId, initial(stage));
+    this.report();
+    try {
+      return await run();
+    } finally {
+      this.ports.progress?.(undefined);
+    }
+  }
+
+  // 段の状況を変えて知らせる。並びに無い段（外れた段）は知らせない。つながらなかった段は、後始末の間もその状況を残す。
+  private show(stage: RouteStage, state: RouteStepState): void {
+    const current = this.states.get(stage.deviceId);
+    if (current === undefined || current === "failed") return;
+    this.states.set(stage.deviceId, state);
+    this.report();
+  }
+
+  private report(): void {
+    this.ports.progress?.(this.shown.map((stage) => ({ position: stage.position, hopId: stage.hopId, state: this.states.get(stage.deviceId) ?? "waiting" })));
+  }
 
   /** 計画の経路を確立する。失敗したら後始末をして段の位置と理由を返す。通信は確立の途中まで off。 */
   async establish(plan: ChainPlan, multiHop = false): Promise<RouteResult> {
@@ -163,10 +210,11 @@ export class RouteController {
     // 切れた段は、次に使う前に再起動する（切断を検知した段は、切断に失敗した段と同じ扱い）。
     const restart = lost.map((hop) => hop.deviceId);
     const stageList = allHops.map(toStage);
+    const startState = (stage: RouteStage): RouteStepState => (restart.includes(stage.deviceId) ? "failed" : "connected");
 
     // 段数 1 の経路（出口だけ）の切断は、通信を Kill Switch の設定に任せる。
     if (route.multiHop !== true) {
-      const teardown = await this.teardown(stageList, stageList, "off", restart);
+      const teardown = await this.tracked(stageList, startState, () => this.teardown(stageList, stageList, "off", restart));
       return { ...route, intent: teardown.blocked ? "blocked" : "disconnected" };
     }
 
@@ -174,8 +222,10 @@ export class RouteController {
     const blockCause = lost.find((hop) => hop.position === allHops.length || hop.onFailure === "blockAll");
     if (blockCause !== undefined) {
       // 全段の切断処理に入る前に遮断を送る（切断の間も、開いたままの通信を止めるため）。送れなくても、後始末の中で再び遮断を送る。
-      await this.applyRoute({ stages: [], length: 1, traffic: "blocked" });
-      await this.teardown(stageList, stageList, "blocked", restart);
+      await this.tracked(stageList, startState, async () => {
+        await this.applyRoute({ stages: [], length: 1, traffic: "blocked" });
+        await this.teardown(stageList, stageList, "blocked", restart);
+      });
       this.ports.audit({ action: "block", position: blockCause.position, deviceId: blockCause.deviceId, result: "ok" });
       return { ...route, intent: "blocked", lastDrop: { position: blockCause.position, hopId: blockCause.hopId, action: "blocked", at } };
     }
@@ -200,7 +250,11 @@ export class RouteController {
 
   // 確立と張り直しの共通の手順。位置 from から出口までの段を、位置の昇順（外側の 1 から出口の n へ）に接続する。from より入口側の段は、接続済みとして扱う。
   // previousRedo は旧経路の位置 from 以降の段。previouslyConnected が真なら、それを内側から切断して待機に戻してから、新経路の段を置く。
-  private async run(plan: ChainPlan, from: number, mode: { during: "off" | "blocked"; previouslyConnected: boolean; previousRedo: RouteStage[]; restart: string[] }): Promise<RouteResult> {
+  private run(plan: ChainPlan, from: number, mode: RunMode): Promise<RouteResult> {
+    return this.tracked([...plan.hops, plan.exit].map(toStage), (stage) => (stage.position < from ? "connected" : "waiting"), () => this.runSteps(plan, from, mode));
+  }
+
+  private async runSteps(plan: ChainPlan, from: number, mode: RunMode): Promise<RouteResult> {
     // 入口から出口の順（位置の昇順）。
     const stages = [...plan.hops, plan.exit].map(toStage);
     const length = stages.length;
@@ -223,6 +277,7 @@ export class RouteController {
     this.active = undefined;
 
     const fail = async (position: number, reason: RouteFailureReason, proxyBlocked: boolean): Promise<RouteResult> => {
+      this.show(stages[position - 1], "failed");
       if (proxyBlocked) {
         this.ports.audit({ action: "block", position, deviceId: stages[position - 1].deviceId, result: "ok" });
       }
@@ -239,7 +294,9 @@ export class RouteController {
     if (mode.previouslyConnected) {
       // 切断は内側（位置の大きい側、出口から）から行う。
       for (const stage of [...mode.previousRedo].sort((a, b) => b.position - a.position)) {
+        this.show(stage, "disconnecting");
         const disconnected = await attempt(() => this.ports.disconnect(stage));
+        this.show(stage, "waiting");
         this.ports.audit({ action: "disconnect", position: stage.position, deviceId: stage.deviceId, result: disconnected ? "ok" : "failed" });
         if (!disconnected) restart.add(stage.deviceId);
       }
@@ -248,6 +305,7 @@ export class RouteController {
 
     // 2. 新経路の張り直す段と、外れた旧い段を待機に置き、ログインとプランを確かめられるようにする。
     for (const stage of [...redo, ...released]) {
+      this.show(stage, "preparing");
       // 前の経路に無い登録済みの入口は位置を持たないため、失敗の位置は張り直しの始まり（from）にする。
       if (!(await this.placeStage(stage, undefined, restart.has(stage.deviceId)))) return fail(Math.max(stage.position, from), "placement-failed", false);
     }
@@ -267,6 +325,7 @@ export class RouteController {
 
     // 5. 位置の昇順（外側から出口へ）に、全段の一覧を段数つきで送って（通信は during のまま）から接続する。
     for (const stage of ascending) {
+      this.show(stage, "connecting");
       const outcome = await this.applyRoute({ stages: all, length, traffic: during });
       if (!outcome.ok) return fail(stage.position, "chain-apply-failed", outcome.blocked);
       const connectOutcome = await this.connectWithRetry(stage, { position: stage.position, length }, all, during);
@@ -274,6 +333,7 @@ export class RouteController {
       if (connectOutcome === "notAttempted") return fail(stage.position, "connect-failed", false);
       connected.push(stage);
       if (connectOutcome === "failed") return fail(stage.position, "connect-failed", false);
+      this.show(stage, "connected");
     }
 
     // 6. 全段が揃ったら、通信を通す（応答の通信サイズを測り直した結果を返す）。
@@ -287,6 +347,7 @@ export class RouteController {
   private async connectWithRetry(stage: RouteStage, placement: { position: number; length: number }, all: Array<{ deviceId: string; provider: string }>, during: "off" | "blocked"): Promise<"connected" | "failed" | "notAttempted"> {
     const first = await this.connectOnce(stage);
     if (first !== "failed") return first;
+    this.show(stage, "retrying");
     if (!(await this.placeStage(stage, placement, true))) return "failed";
     const resent = await this.applyRoute({ stages: all, length: placement.length, traffic: during });
     if (!resent.ok) return "failed";
@@ -301,7 +362,7 @@ export class RouteController {
     const target = stages ?? this.active;
     this.active = undefined;
     if (target === undefined) return { returnedToIdle: true, blocked: false };
-    return this.teardown(target, target, finalTraffic);
+    return this.tracked(target, () => "connected", () => this.teardown(target, target, finalTraffic));
   }
 
   // 後始末: つながっている段（targets）を内側（出口側、位置の大きい順）から切断し、proxy を段なしに戻して通信を finalTraffic にし、全段（stages）を待機に戻す。切断に失敗した段は再起動して待機に戻す。
@@ -312,7 +373,9 @@ export class RouteController {
     const inner = [...targets].sort((a, b) => b.position - a.position);
     const disconnectFailed = new Set<string>(restart);
     for (const stage of inner) {
+      this.show(stage, "disconnecting");
       const disconnected = await attempt(() => this.ports.disconnect(stage));
+      this.show(stage, "disconnected");
       this.ports.audit({ action: "disconnect", position: stage.position, deviceId: stage.deviceId, result: disconnected ? "ok" : "failed" });
       if (!disconnected) disconnectFailed.add(stage.deviceId);
     }

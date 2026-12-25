@@ -6,7 +6,7 @@ import type { ChainChange, ChainHopStatus, ChainStatus } from "../schemas/connec
 import type { ChainSpec, HopSpec } from "./chain-spec.js";
 import type { ChainPlan, HopPlan } from "./chain-planner.js";
 import { routeQueue, type OperationQueue } from "./operation-queue.js";
-import { rerouteStart, type RouteFailureReason } from "./route-controller.js";
+import { rerouteStart, type RouteFailureReason, type RouteProgressHop } from "./route-controller.js";
 import { loadRoute, saveRoute, type RouteRecord } from "./route-store.js";
 import { ChainObservation } from "./connection-monitor.js";
 import { getSettings } from "../settings/settings-store.js";
@@ -132,6 +132,7 @@ export function toChainStatus(route: RouteRecord, observation: ChainObservation,
     hops,
     ...(route.lastDrop === undefined ? {} : { lastDrop: route.lastDrop }),
     ...(observation.mtu === undefined ? {} : { mtu: observation.mtu }),
+    ...(observation.progress === undefined ? {} : { progress: observation.progress }),
   };
 }
 
@@ -166,7 +167,7 @@ export class ChainService {
     }
     // 計画の時点の提供元。計画は順番待ちの外で作るため、順番待ちに入るまでに提供元が切り替わりうる。
     const planProvider = this.exit.providerId();
-    const planned = await this.plan(spec, []);
+    const planned = await this.planWithProgress(spec, []);
     if (!planned.ok) throw planError(planned.error);
     const result = await this.queue.run(() => {
       // 古い提供元の計画で接続しないよう、順番待ちの中で提供元を確かめ直す。
@@ -177,6 +178,17 @@ export class ChainService {
     });
     if (!result.ok) throw routeError(result);
     return this.status();
+  }
+
+  // 計画を作る。候補の取得に数秒かかるため、その間も「途中」と分かるようにする（別の操作の途中なら、その状況を残す）。
+  private async planWithProgress(spec: ChainSpec, pinned: ReadonlyArray<HopPlan | undefined>): Promise<Result<ChainPlan, PlanFailure>> {
+    const planning: RouteProgressHop[] = [];
+    this.observation.progress ??= planning;
+    try {
+      return await this.plan(spec, pinned);
+    } finally {
+      if (this.observation.progress === planning) this.observation.progress = undefined;
+    }
   }
 
   /** 経路の切断を要求する。経路が切断の意図なら何もせず切断を返す。それ以外（接続中・遮断中）は出口の切断を行う。 */
@@ -288,7 +300,7 @@ export class ChainService {
    * 計画は順番待ちの外で作り、その間に経路が変わっていたら route-changed で拒否する。position は、その拒否に付ける段の位置。
    */
   private async replan(before: RouteRecord, nextSpec: ChainSpec, pinned: ReadonlyArray<HopPlan | undefined>, position: number): Promise<ChainStatus> {
-    const planned = await this.plan(nextSpec, pinned);
+    const planned = await this.planWithProgress(nextSpec, pinned);
     if (!planned.ok) throw planError(planned.error);
     const beforeJson = JSON.stringify(before);
     const result = await this.queue.run(async () => {

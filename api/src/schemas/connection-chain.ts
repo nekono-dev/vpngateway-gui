@@ -33,6 +33,25 @@ export const ChainStatusSchema = Type.Object({
     }),
   ),
   mtu: Type.Optional(Type.Integer()),
+  progress: Type.Optional(
+    Type.Array(
+      Type.Object({
+        position: Type.Integer({ minimum: 1 }),
+        hopId: Type.String(),
+        state: Type.Union([
+          Type.Literal("waiting"),
+          Type.Literal("preparing"),
+          Type.Literal("connecting"),
+          Type.Literal("retrying"),
+          Type.Literal("connected"),
+          Type.Literal("disconnecting"),
+          Type.Literal("disconnected"),
+          Type.Literal("failed"),
+        ]),
+      }),
+      { description: "接続・つなぎ直し・切断の途中だけ付く、段ごとの状況（入口から出口の順）。接続先を決めている間は空" },
+    ),
+  ),
 });
 
 /** 経路の失敗の応答。error は固定の理由の語、position は段の位置（ChainStatus と同じ数え方。入口が 1、出口が最後）で、段に紐づく失敗のときだけ付く。 */

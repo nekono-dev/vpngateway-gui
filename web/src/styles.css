@@ -1965,6 +1965,17 @@ dialog [role="alert"] {
   border-color: var(--danger);
   background: var(--danger);
 }
+/* 接続・つなぎ直しの途中。つながった段から順に緑になる。 */
+.route-map > li.route-done::before {
+  background: var(--ok);
+}
+.route-map > li.route-done::after {
+  border-color: var(--ok);
+}
+.route-map > li.route-active::after {
+  border-color: var(--warn);
+  background: var(--warn);
+}
 .route-apply {
   display: flex;
   flex: none;
@@ -2051,6 +2062,16 @@ button.route-problem {
 }
 .connection-place {
   margin-left: 8px;
+}
+.connection-working,
+.connection-working + .connection-place {
+  vertical-align: middle;
+}
+.connection-working,
+.route-stop .badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .route-login {
   display: flex;

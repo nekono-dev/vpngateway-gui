@@ -1,7 +1,7 @@
 // 責務: 経路の段の状態を 10 秒ごとに確かめ、今の意図から決まる内容を proxy に送り直す。切断を検知したら、切れた段の位置を切断の処理（遮断か段を外して継続か）に渡す。通信を止めるかは全体の Kill Switch の設定に従う（proxy が決める）。自動では再接続しない。観測の結果（段の状態・通信の扱い）は ChainObservation に残し、経路の状態の応答に使う。
 
 import type { ChainStatus } from "../schemas/connection-chain.js";
-import type { RouteChainOutcome, RouteChainRequest, RouteStage } from "./route-controller.js";
+import type { RouteChainOutcome, RouteChainRequest, RouteProgressHop, RouteStage } from "./route-controller.js";
 import type { RouteRecord } from "./route-store.js";
 
 /** 経路の通信の扱い（API の表記）。 */
@@ -17,6 +17,8 @@ export class ChainObservation {
   // 最後に通信を開いたときの通信の最大サイズ（開いていないときは undefined）。
   mtu: number | undefined = undefined;
   readonly hops = new Map<number, "connected" | "disconnected">();
+  // 接続・つなぎ直し・切断の途中の、段ごとの状況。途中でなければ undefined、接続先を決めている間は空。
+  progress: RouteProgressHop[] | undefined = undefined;
 }
 
 /** 監視と経路操作が共有する観測の既定の入れ物（本番は 1 つだけ使う）。 */

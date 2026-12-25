@@ -31,6 +31,7 @@ import {
   putV1ProvidersActive,
 } from "./generated/api/default/default";
 import type { GetV1ConnectionFavorites200Item, PutV1ConnectionLocationsLocationIdFavoriteBody } from "./generated/api/endpoints.schemas";
+import { useLiveChain } from "./hooks/useLiveChain";
 import { useSwipeBack } from "./hooks/useSwipeBack";
 import { useWideLayout } from "./hooks/useWideLayout";
 import { useCityList } from "./hooks/useCityList";
@@ -46,6 +47,7 @@ import { HopPanel } from "./multihop/HopPanel";
 import { RouteMap, stopElementId, type RouteStop } from "./multihop/RouteMap";
 import { SavedRoutesDialog, type SavedRoute } from "./multihop/SavedRoutesDialog";
 import { describeHopDestination, formatLocationId, hopLocationId, hopProvider, hopsFromChain, matchesRunning, newHop, relayHops, resolveHopProviders, type HopDraft } from "./multihop/route-draft";
+import { describeProgress, withProgress } from "./multihop/route-progress";
 import { useHopDevices } from "./multihop/useHopDevices";
 import { useRouteDraft } from "./multihop/useRouteDraft";
 import { isAvailable, reasonOf, supportsLocationPing, usesAutoConnect } from "./capabilities/capability-state";
@@ -85,6 +87,17 @@ export function App({ onLogout }: Props) {
   const { notifyError, notifySuccess } = useToast();
   const { data, isLoading, error: pollingError, refresh } = useDashboardPolling();
   useChainDropNotice(data?.chain);
+  const operating = submitting !== undefined || routeBusy !== undefined;
+  const progress = useLiveChain(operating, refresh);
+  // 途中の処理が終わってから、新しい接続状態が届くまでの間は真（古い状態へ一度戻って見えるのを防ぐ）。
+  const [staleData, setStaleData] = useState<typeof data>();
+  const inProgress = operating || progress !== undefined;
+  const [wasInProgress, setWasInProgress] = useState(false);
+  if (wasInProgress !== inProgress) {
+    setWasInProgress(inProgress);
+    setStaleData(inProgress ? undefined : data);
+  }
+  const isWorking = inProgress || (staleData !== undefined && staleData === data && pollingError === undefined);
   // 操作の実行可否。最初の取得が終わるまで（data未取得）は接続先一覧を取得しない。取得に失敗しても
   // `capabilities`はundefinedのまま「制限しない」として扱う（判定できないことを理由に操作を塞がない）。
   const capabilities = data?.capabilities;
@@ -160,7 +173,7 @@ export function App({ onLogout }: Props) {
   // 接続中で、対象が現在の接続先と異なるときだけ、切り替えるボタンを出す。
   const canChange = connection?.status === "connected" && target !== undefined && target.id !== currentId;
 
-  const isBusy = submitting !== undefined || isSwitchingProvider || routeBusy !== undefined;
+  const isBusy = isWorking || isSwitchingProvider;
   // 名前を付けて保存できる経路。つながることを確かめた経路だけを残すため、接続中の経路の内容を使う（まだ反映していない下書きの変更は含めない）。
   const runningExitId = currentId ?? chain?.hops.find((hop) => hop.hopId === "exit")?.locationId;
   const currentRoute: { route: SavedRoute["route"] } | { reason: string } =
@@ -265,7 +278,21 @@ export function App({ onLogout }: Props) {
     : canChange ? { label: "未反映の変更", tone: "warn" }
     : connection?.status === "connected" ? { label: "接続中", tone: "ok" }
     : exitNeedsLogin ? { label: "ログインが必要", tone: "warn" } : undefined;
-  const stops: RouteStop[] = [...hops.map(describeStop), { id: "exit", title: "出口", providerName: activeProvider?.displayName, destination: targetName, status: exitStatus }];
+  const baseStops: RouteStop[] = [...hops.map(describeStop), { id: "exit", title: "出口", providerName: activeProvider?.displayName, destination: targetName, status: exitStatus }];
+
+  const stops = withProgress(baseStops, progress);
+
+  /** 接続・つなぎ直し・切断の途中の、題名と今していること。途中でなければ undefined。 */
+  function describeWork(): { title: string; detail: string } | undefined {
+    if (!isWorking) return undefined;
+    const closing = submitting === "disconnect" || routeBusy === "unblock";
+    // ほかの画面からの操作では操作の種類が分からないため、段の状況から切断かを見分ける。
+    const closingElsewhere = !operating && progress !== undefined && progress.some((hop) => hop.state === "disconnecting" || hop.state === "disconnected") && progress.every((hop) => ["connected", "disconnecting", "disconnected"].includes(hop.state));
+    const title = closing || closingElsewhere ? "切断しています" : isConnected ? "つなぎ直しています" : "接続しています";
+    if (progress) return { title, detail: describeProgress(baseStops, progress) };
+    return { title, detail: !operating ? "接続の状態を確認しています" : closing ? "経路を閉じています" : "準備しています" };
+  }
+  const work = describeWork();
 
   /** 隣り合う段か出口が同じ接続先を使っていれば、その最初の組。同じ所へは続けてつなげない。 */
   function findDuplicate(): { id: string; text: string } | undefined {
@@ -303,6 +330,8 @@ export function App({ onLogout }: Props) {
   /** 接続中の経路の 1 つの段へ、下書きの指定を反映する（その段から出口までつなぎ直す）。position が無ければ、出口のすぐ手前に新しく加える。 */
   async function applyHop(hop: HopDraft, position?: number): Promise<void> {
     const operation = position === undefined ? "段の追加" : "段の変更";
+    // 途中の状況が見えるよう、狭い画面では経路の画面へ戻る。
+    if (!isWide) setOpenedStop(undefined);
     setRouteBusy("apply");
     try {
       const locationId = hopLocationId(hop);
@@ -374,7 +403,8 @@ export function App({ onLogout }: Props) {
     }
     // 段があるときは、段の指定も合わせて経路として接続する。
     const viaHops = action === "connect" && hops.length > 0;
-    if (action === "connect") setOpenedStop(undefined);
+    // 途中の状況が見えるよう、狭い画面では接続先の切り替えでも経路の画面へ戻る。
+    if (action === "connect" || (action === "change" && !isWide)) setOpenedStop(undefined);
     setRemoved(undefined);
     setSubmitting(action);
     try {
@@ -477,7 +507,6 @@ export function App({ onLogout }: Props) {
 
   /** 接続状態の下に添える文。接続できないときは、その理由（押すと直す所を開く）。 */
   function statusNote() {
-    if (submitting === "connect") return hops.length > 0 ? "入口から順に接続しています（最大2分ほど）" : "接続しています";
     if (!connection || chainBlocked) return undefined;
     // 切れた段を外して続けている間は、残っている段だけを数える。
     const count = (isConnected ? relayHops(chain).length : hops.length) + 1;
@@ -528,7 +557,7 @@ export function App({ onLogout }: Props) {
         submitting={submitting}
         canChange={canChange}
         capabilities={capabilities}
-        disabled={isSwitchingProvider || routeBusy !== undefined}
+        disabled={isBusy}
         targetName={targetName}
               onChange={() => void handleSubmit("change")}
       />
@@ -567,7 +596,7 @@ export function App({ onLogout }: Props) {
         submitting={submitting}
         canChange={canChange}
         capabilities={capabilities}
-        disabled={isSwitchingProvider || routeBusy !== undefined}
+        disabled={isBusy}
         targetName={targetName}
               onChange={() => void handleSubmit("change")}
       />
@@ -598,14 +627,14 @@ export function App({ onLogout }: Props) {
       <div className={swipe.peeking ? "screen-stack screen-peeking" : "screen-stack"}>
         {/* 狭い画面で設定を開いている間は、一覧に高さを譲るため出さない。 */}
         {showsRoute ? (
-          <section className={connectionCardClassName(connection, isLoading, error)} aria-label="接続状態">
+          <section className={isWorking ? "card" : connectionCardClassName(connection, isLoading, error)} aria-label="接続状態">
             <div className="status-top-row">
-              <ConnectionStatusCard connection={connection} isLoading={isLoading} error={error} note={statusNote()} />
+              <ConnectionStatusCard connection={connection} isLoading={isLoading} error={error} note={statusNote()} work={work} />
               {connection?.status === "connected" ? (
                 <DisconnectButton
                   submitting={submitting === "disconnect"}
                   capabilities={capabilities}
-                  disabled={isSwitchingProvider || routeBusy !== undefined || (submitting !== undefined && submitting !== "disconnect")}
+                  disabled={isBusy}
                   onDisconnect={() => void handleSubmit("disconnect")}
                 />
               ) : null}
@@ -614,12 +643,12 @@ export function App({ onLogout }: Props) {
                   submitting={submitting === "connect"}
                   hasTarget={problem === undefined}
                   capabilities={capabilities}
-                  disabled={isSwitchingProvider || routeBusy !== undefined || (submitting !== undefined && submitting !== "connect")}
+                  disabled={isBusy}
                   onConnect={() => void handleSubmit("connect")}
                 />
               ) : null}
             </div>
-            {chainBlocked && submitting === undefined ? (
+            {chainBlocked && (!isWorking || routeBusy === "unblock") ? (
               <div role="alert" className="restriction route-notice">
                 <span>{chain?.lastDrop ? `${exitDropped ? "出口" : `${chain.lastDrop.position}段目`}が切れたため、通信を止めています。` : "多段の経路がつながっていないため、通信を止めています。"}［接続］でつなぎ直せます。</span>
                 <button type="button" disabled={isBusy} onClick={() => void unblock()}>{routeBusy === "unblock" ? "処理中..." : "遮断を解除"}</button>
@@ -643,6 +672,7 @@ export function App({ onLogout }: Props) {
                 selectedId={isWide ? selectedHop?.hopId ?? "exit" : undefined}
                 compact={isExitOnly && !isWide}
                 connected={connection?.status === "connected"}
+                working={isWorking}
                 canAdd={!isBusy && activeProviderId !== undefined && connection !== undefined && (!isConnected || (chain !== undefined && !pendingHop && chain.lastDrop?.action !== "continued"))}
                 onOpen={openStop}
                 onAdd={addHop}
