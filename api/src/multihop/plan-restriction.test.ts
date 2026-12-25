@@ -38,6 +38,7 @@ describe("接続先を選べないプラン", () => {
     const ready = { login: "loggedIn", restricted: false } as const;
     expect(await inspect({ ...ready, restricted: true }, ready)).toEqual({ result: { ok: true, value: [{ restricted: true, candidates: [] }] }, fetched: 0 });
     expect((await inspect({ ...ready, login: "notLoggedIn" }, ready)).result).toEqual({ ok: false, error: { position: 1, reason: "login" } });
+    expect((await inspect(ready, { ...ready, login: "unknown" })).result).toEqual({ ok: false, error: { position: 2, reason: "unknown" } });
     expect((await inspect(ready, { ...ready, restricted: true })).result).toEqual({ ok: false, error: { position: 2, reason: "plan" } });
   });
 });

@@ -13,7 +13,7 @@ import { getSettings } from "../settings/settings-store.js";
 import type { Result } from "./result.js";
 
 // 計画の失敗の理由（固定の語）。拒否は確立の前に行う。
-export type PlanFailureReason = "no-candidate" | "plan-unavailable" | "not-prepared" | "adjacent-same-location" | "relogin-required" | "candidate-fetch-failed";
+export type PlanFailureReason = "no-candidate" | "plan-unavailable" | "not-prepared" | "adjacent-same-location" | "relogin-required" | "login-unknown" | "candidate-fetch-failed";
 
 // 計画の失敗。position は入口が 1 の段の位置（出口を含む並びの位置）。
 export interface PlanFailure {
@@ -83,6 +83,7 @@ const planFailureStatus: Record<PlanFailureReason, { statusCode: number; message
   "not-prepared": { statusCode: 422, message: "入口が準備されていません。入口の準備を先に行ってください" },
   "adjacent-same-location": { statusCode: 422, message: "隣り合う段が同じ接続先です" },
   "relogin-required": { statusCode: 422, message: "ログインが必要です" },
+  "login-unknown": { statusCode: 422, message: "ログインの状態を確認できませんでした。1 分ほど待ってから、もう一度お試しください" },
   "candidate-fetch-failed": { statusCode: 422, message: "段の候補を取得できませんでした" },
 };
 

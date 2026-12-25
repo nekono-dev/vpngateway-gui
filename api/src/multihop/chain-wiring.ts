@@ -65,7 +65,7 @@ function exitDeps(overrides: Partial<ExitRouteDeps>): ExitRouteDeps {
 }
 
 // 段の確認と候補の取得の失敗を、計画の失敗の理由へ写す。
-const inspectionFailure = { device: "not-prepared", login: "relogin-required", plan: "plan-unavailable", fetch: "candidate-fetch-failed" } as const satisfies Record<HopCandidatesFailure["reason"], PlanFailure["reason"]>;
+const inspectionFailure = { device: "not-prepared", login: "relogin-required", unknown: "login-unknown", plan: "plan-unavailable", fetch: "candidate-fetch-failed" } as const satisfies Record<HopCandidatesFailure["reason"], PlanFailure["reason"]>;
 
 /**
  * 本番の計画を作る。段ごとの候補はその段のデバイスで取り（失敗は位置つき）、登録の有無を見て、計画器で段ごとの接続先を決める。
