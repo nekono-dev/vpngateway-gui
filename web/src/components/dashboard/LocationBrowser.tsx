@@ -127,7 +127,7 @@ export function LocationBrowser({ countries, favorites, cities, servers, isCount
       </LocationBackBar>
       <div className="location-filter-row">
         <input type="search" aria-label="国・都市を絞り込み" placeholder="国名・都市名で絞り込み" value={countryQuery} onChange={(event) => setQuery(event.target.value)} />
-        {countries.some((item) => item.singleCity?.pingMs !== undefined) ? <button type="button" disabled={disabled || isCountriesRefreshing} onClick={onRefreshCountries}>{isCountriesRefreshing ? "計測中..." : "再計測"}</button> : null}
+        {countries.some((item) => item.singleCity?.pingMs !== undefined) ? <button type="button" disabled={disabled || isCountriesRefreshing} onClick={onRefreshCountries}>{isCountriesRefreshing ? "計測中" : "再計測"}</button> : null}
       </div>
       <div className="location-scroll">
         {showingFavorites

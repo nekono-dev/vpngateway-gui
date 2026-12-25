@@ -22,7 +22,7 @@ export function DisconnectButton({ submitting, capabilities, disabled, onDisconn
         aria-describedby={disconnectReason === undefined ? undefined : "disconnect-restriction"}
         onClick={onDisconnect}
       >
-        {submitting ? "処理中..." : "切断"}
+        {submitting ? "処理中" : "切断"}
       </button>
       <RestrictionNote id="disconnect-restriction" message={disconnectReason} />
     </span>

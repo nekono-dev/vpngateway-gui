@@ -129,7 +129,7 @@ export function RebootDialog({ open, onClose }: Props) {
           {error ? <p role="alert">{error}</p> : null}
           <div className="dialog-actions">
             <button type="submit" disabled={isSubmitting}>
-              {isSubmitting ? "依頼中..." : "再起動"}
+              {isSubmitting ? "依頼中" : "再起動"}
             </button>
             <button type="button" disabled={isSubmitting} onClick={onClose}>
               キャンセル

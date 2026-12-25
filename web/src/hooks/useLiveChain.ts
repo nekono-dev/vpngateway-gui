@@ -43,9 +43,13 @@ export function useLiveChain(operating: boolean, onChange: () => void): LiveChai
   const settled = live.data === undefined || live.data.progress !== undefined ? undefined : JSON.stringify([live.data.state, live.data.traffic, live.data.hops, live.data.reached, live.data.lastDrop]);
   const seen = useRef<string>();
   useEffect(() => {
-    if (settled === undefined) return;
+    if (settled === undefined) {
+      // 途中を見たら、終わったときに必ず知らせる（途中から開いた画面や、元と同じ状態に戻ったときも含む）。
+      if (progress !== undefined) seen.current = "";
+      return;
+    }
     if (seen.current !== undefined && seen.current !== settled) latest.current();
     seen.current = settled;
-  }, [settled]);
+  }, [settled, progress]);
   return live.data && progress ? { ...live.data, progress } : undefined;
 }

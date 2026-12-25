@@ -37,7 +37,7 @@ export function ConnectionActions({ connection, submitting, canChange, capabilit
         aria-describedby={changeReason === undefined ? undefined : "change-restriction"}
         onClick={onChange}
       >
-        {submitting === "change" ? "処理中..." : `出口を ${targetName} に切り替える`}
+        {submitting === "change" ? "処理中" : `出口を ${targetName} に切り替える`}
       </button>
       <RestrictionNote id="change-restriction" message={changeReason} />
     </div>

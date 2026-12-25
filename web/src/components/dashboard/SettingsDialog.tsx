@@ -303,12 +303,7 @@ export function SettingsDialog({
                       />
                       Kill Switch
                     </label>
-                    <p className="hint">
-                      オンにすると、VPN がつながるまで通信を止めます。複数の VPN を通す経路では、全部の段がつながるまで止めます。オフの間は、つながった段から順に通信を出し、つながらない段があっても、つながった段までで続けます。
-                    </p>
-                    <p className="hint">
-                      Kill Switch は透過ゲートウェイモードにのみ適用されます。明示的プロキシのみでは Gateway 停止時の遮断を保証しません。
-                    </p>
+                    <p className="hint">すべての VPN がつながるまで、通信を止めます（透過ゲートウェイモードのみ）。</p>
                   </div>
 
                   <div className="settings-item">
@@ -608,7 +603,7 @@ export function SettingsDialog({
                     verifyEchoUrlMissing
                   }
                 >
-                  {isSaving ? "保存中..." : "保存"}
+                  {isSaving ? "保存中" : "保存"}
                 </button>
                 <button type="button" disabled={isSaving} onClick={onClose}>
                   キャンセル

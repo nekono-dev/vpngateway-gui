@@ -42,7 +42,7 @@ export function CityList({ cities, isLoading, isRefreshing, error, tab, hasServe
       </LocationBackBar>
       <div className="location-filter-row">
         {onQueryChange ? <input type="search" aria-label="都市を絞り込み" placeholder="都市名で絞り込み" value={query ?? ""} onChange={(event) => onQueryChange(event.target.value)} /> : null}
-        {error ? null : <button type="button" disabled={disabled || isLoading || isRefreshing} onClick={onRefresh}>{isRefreshing && !isLoading ? "計測中..." : "再計測"}</button>}
+        {error ? null : <button type="button" disabled={disabled || isLoading || isRefreshing} onClick={onRefresh}>{isRefreshing && !isLoading ? "計測中" : "再計測"}</button>}
       </div>
     </>
   );
@@ -56,7 +56,7 @@ export function CityList({ cities, isLoading, isRefreshing, error, tab, hasServe
         <div role="alert" className="location-error">
           <strong>{error.summary}</strong>
           {error.detail ? <details><summary>詳細</summary><pre>{error.detail}</pre></details> : null}
-          <button type="button" disabled={isRefreshing} onClick={onRefresh}>{isRefreshing ? "取得中..." : "再取得"}</button>
+          <button type="button" disabled={isRefreshing} onClick={onRefresh}>{isRefreshing ? "取得中" : "再取得"}</button>
         </div>
       </div>
     );

@@ -120,7 +120,7 @@ export function SessionCard({ session, capabilities, onChanged }: Props) {
         ) : null}
         {showLoginButton ? (
           <button type="button" className="primary" disabled={isSubmitting} onClick={handleLoginButtonClick}>
-            {isSubmitting ? "処理中..." : "ログイン"}
+            {isSubmitting ? "処理中" : "ログイン"}
           </button>
         ) : null}
       </div>

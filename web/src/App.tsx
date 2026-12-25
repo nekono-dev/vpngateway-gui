@@ -730,7 +730,7 @@ export function App({ onLogout }: Props) {
             {chainBlocked && (!isWorking || routeBusy === "unblock") ? (
               <div role="alert" className="restriction route-notice">
                 <span>{chain?.lastDrop ? `${exitDropped ? "出口" : `${chain.lastDrop.position}段目`}が切れたため、通信を止めています。` : "多段の経路がつながっていないため、通信を止めています。"}［接続］でつなぎ直せます。</span>
-                <button type="button" disabled={isBusy} onClick={() => void unblock()}>{routeBusy === "unblock" ? "処理中..." : "遮断を解除"}</button>
+                <button type="button" disabled={isBusy} onClick={() => void unblock()}>{routeBusy === "unblock" ? "処理中" : "遮断を解除"}</button>
               </div>
             ) : null}
             {chainConnected && chain?.lastDrop?.action === "continued" ? <p role="alert" className="restriction route-notice">切れた段を外して続けています。元に戻すには、切断してから接続してください。</p> : null}

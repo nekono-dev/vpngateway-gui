@@ -99,7 +99,7 @@ export function HopLogin({ target, providerName, devices, locked }: Props) {
     return (
       <div className="route-logout">
         <button type="button" disabled={busy !== undefined} onClick={() => void logout(state.deviceId)}>
-          {busy === "logout" ? "処理中..." : "この段からログアウト"}
+          {busy === "logout" ? "処理中" : "この段からログアウト"}
         </button>
       </div>
     );
@@ -116,7 +116,7 @@ export function HopLogin({ target, providerName, devices, locked }: Props) {
       <div className="connect-row">
         {waiting && link.loginUrl ? <a className="button-link" href={link.loginUrl} target="_blank" rel="noreferrer">認証ページを開く</a> : null}
         <button type="button" className={waiting ? undefined : "primary"} disabled={busy !== undefined || locked} onClick={() => void start()}>
-          {busy === "login" ? "準備中..." : waiting ? "やり直す" : "段にログイン"}
+          {busy === "login" ? "準備中" : waiting ? "やり直す" : "段にログイン"}
         </button>
         {waiting ? <span className="hint">許可されるのを待っています...</span> : null}
       </div>

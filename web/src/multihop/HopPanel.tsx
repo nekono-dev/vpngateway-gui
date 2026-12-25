@@ -69,7 +69,7 @@ export function HopPanel({ hop, number, provider, providers, devices, taken, cur
       ) : login}
       {apply ? (
         <div className="route-apply">
-          <button type="button" className="primary" disabled={disabled || !loggedIn} onClick={apply.run}>{apply.busy ? "つなぎ直しています..." : apply.label}</button>
+          <button type="button" className="primary" disabled={disabled || !loggedIn} onClick={apply.run}>{apply.busy ? "つなぎ直しています" : apply.label}</button>
           <span className="hint">{apply.hint}</span>
         </div>
       ) : null}

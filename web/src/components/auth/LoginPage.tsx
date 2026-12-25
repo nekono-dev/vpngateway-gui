@@ -105,7 +105,7 @@ export function LoginPage() {
         </label>
         {error ? <p role="alert">{error}</p> : null}
         <button type="submit" disabled={isSubmitting}>
-          {isSubmitting ? "ログイン中..." : "ログイン"}
+          {isSubmitting ? "ログイン中" : "ログイン"}
         </button>
       </form>
       <GithubLink />
