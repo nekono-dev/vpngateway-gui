@@ -122,7 +122,7 @@ hp_remove_slot_networks() {
   done
 }
 
-# DOCKER-USER から段コンテナの固定の規則 4 行を外し、利用者の規則は残す。
+# DOCKER-USER から段コンテナの固定の規則 5 行を外し、利用者の規則は残す。
 # 1 回の iptables-restore（--noflush）で置き換えるため、途中で規則が半端に消えた状態は外から見えない。
 hp_remove_slot_fixed_rules() {
   if ! hp_remove_slot_listing=$(iptables -w -S DOCKER-USER 2>/dev/null); then
@@ -133,11 +133,11 @@ hp_remove_slot_fixed_rules() {
     }
     return 0
   fi
-  # 規則 1・2 は LAN 名に依らず、規則 3・4 は共通の形で外す。
+  # 規則 2・3 は LAN 名に依らず、規則 1・4・5 は共通の形で外す。
   hp_remove_slot_rules=$(hp_slot_fixed_rule_lines "")
-  hp_remove_slot_r1=$(printf '%s\n' "$hp_remove_slot_rules" | sed -n 1p)
   hp_remove_slot_r2=$(printf '%s\n' "$hp_remove_slot_rules" | sed -n 2p)
-  hp_remove_slot_user=$(printf '%s\n' "$hp_remove_slot_listing" | hp_slot_user_rules_from_listing "$hp_remove_slot_r1" "$hp_remove_slot_r2")
+  hp_remove_slot_r3=$(printf '%s\n' "$hp_remove_slot_rules" | sed -n 3p)
+  hp_remove_slot_user=$(printf '%s\n' "$hp_remove_slot_listing" | hp_slot_user_rules_from_listing "$hp_remove_slot_r2" "$hp_remove_slot_r3")
   hp_remove_slot_all_count=$(printf '%s\n' "$hp_remove_slot_listing" | grep -c '^-A DOCKER-USER ' || :)
   hp_remove_slot_user_count=$(printf '%s\n' "$hp_remove_slot_user" | grep -c '^-A DOCKER-USER ' || :)
   if [ "$hp_remove_slot_all_count" -eq "$hp_remove_slot_user_count" ]; then
