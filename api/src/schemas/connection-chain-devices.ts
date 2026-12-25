@@ -23,6 +23,15 @@ export const ChainDeviceSchema = Type.Object({
 });
 export type ChainDevice = Static<typeof ChainDeviceSchema>;
 
+// 段で選べる接続先。一覧の並びは提供元の順（AdGuard は応答時間、Proton はサーバの混み具合の良い順）。
+export const ChainDeviceLocationSchema = Type.Object({
+  id: Type.String(),
+  country: Type.String(),
+  countryName: Type.String(),
+  city: Type.Optional(Type.String()),
+  pingMs: Type.Optional(Type.Number()),
+});
+
 // 削除できたデバイスの番号。
 export const ChainDeviceRemovedSchema = Type.Object({
   deviceId: Type.String(),

@@ -12,6 +12,9 @@ export interface LocationCandidate {
   // 接続名と国。計画と保存に引き継ぐ（無い候補は undefined のまま）。
   name?: string;
   country?: string;
+  // 画面の一覧に出す国名と都市名。
+  countryName?: string;
+  city?: string;
 }
 
 export interface HopSelectionContext {

@@ -4,6 +4,7 @@
 import { Type, type Static } from "@sinclair/typebox";
 import { LOCATION_ID_PATTERN } from "../locations/location-id.js";
 import { CityTabSchema, FavoriteItemRequestSchema } from "./location.js";
+import { SavedRoutesSchema } from "./saved-routes.js";
 import { UserSettingsPatchSchema } from "./settings.js";
 import { ThemePreferenceSchema } from "./ui-preferences.js";
 
@@ -28,6 +29,8 @@ export const SettingsBackupSchema = Type.Object({
   // 利用者の場所（国コード）。書き出し元で未保存なら無い。
   userCountry: Type.Optional(Type.String({ pattern: "^[A-Z]{2,3}$" })),
   providers: Type.Array(ProviderBackupSchema, { maxItems: 32 }),
+  // 名前を付けて保存した多段の経路。無いファイルは、読み込み先の今の経路を残す。
+  savedRoutes: Type.Optional(SavedRoutesSchema),
 });
 export type SettingsBackup = Static<typeof SettingsBackupSchema>;
 

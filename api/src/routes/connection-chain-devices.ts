@@ -5,7 +5,7 @@ import type { FastifyReply } from "fastify";
 import { Type } from "@sinclair/typebox";
 import { CommandExecutionError } from "../errors.js";
 import { DeviceError, type DeviceErrorCode, type DeviceService } from "../multihop/device-service.js";
-import { ChainDeviceParamsSchema, ChainDevicePrepareSchema, ChainDeviceRemovedSchema, ChainDeviceSchema, type ChainDevice } from "../schemas/connection-chain-devices.js";
+import { ChainDeviceLocationSchema, ChainDeviceParamsSchema, ChainDevicePrepareSchema, ChainDeviceRemovedSchema, ChainDeviceSchema, type ChainDevice } from "../schemas/connection-chain-devices.js";
 import { SessionLoginBodySchema, SessionResponseSchema, SessionStateSchema } from "../schemas/session.js";
 import { Nullable } from "../lib/typebox-nullable.js";
 import { ErrorResponseSchema } from "../schemas/connection.js";
@@ -71,6 +71,24 @@ export const registerConnectionChainDeviceRoute: FastifyPluginAsyncTypebox<{ dev
           return reply.code(502).send({ error: "host_not_prepared", message: result.guidance });
         }
         return viewOf(result.device);
+      } catch (error) {
+        return fail(reply, error);
+      }
+    },
+  );
+
+  fastify.get(
+    "/v1/connection/chain/devices/:deviceId/locations",
+    { schema: { params: ChainDeviceParamsSchema, response: { 200: Type.Array(ChainDeviceLocationSchema), 403: ErrorResponseSchema, ...sessionOperationErrors } } },
+    async (request, reply) => {
+      try {
+        return (await devices.locations(request.params.deviceId)).map(({ locationId, country, countryName, city, values }) => ({
+          id: locationId,
+          country: country ?? "",
+          countryName: countryName ?? country ?? locationId,
+          ...(city === undefined ? {} : { city }),
+          ...(values.ping === undefined ? {} : { pingMs: values.ping }),
+        }));
       } catch (error) {
         return fail(reply, error);
       }

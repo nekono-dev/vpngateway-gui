@@ -40,8 +40,13 @@ export function serversInCity(
 
 /** キャッシュから有効な通常サーバを返す。接続先の解決と都市の一覧で同じ条件を使う。 */
 export function availableServers(providerId: string, declaration: ServerCatalogDef): ServerRecord[] {
-  const catalog = readCatalog(providerId, declaration) as Record<string, unknown>;
-  const rows = catalog[declaration.list] as unknown[];
+  return parseServers(readCatalog(providerId, declaration), declaration);
+}
+
+/** 読み取り済みのサーバ一覧（JSON をパースした値）から、有効な通常サーバを返す。一覧や行の形が想定と違えば例外にする。 */
+export function parseServers(catalog: unknown, declaration: ServerCatalogDef): ServerRecord[] {
+  const rows = (catalog as Record<string, unknown> | null)?.[declaration.list];
+  if (!Array.isArray(rows)) throw new Error(`invalid server catalog: expected array at ${declaration.list}`);
   const result: ServerRecord[] = [];
   for (const item of rows) {
     if (typeof item !== "object" || item === null || Array.isArray(item)) {

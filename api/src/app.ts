@@ -20,6 +20,7 @@ import { registerOperatorSessionRoute } from "./routes/operator-session.js";
 import { registerVerificationsRoute } from "./routes/verifications.js";
 import { registerGatewayRebootRoute } from "./routes/gateway-reboot.js";
 import { registerUiPreferencesRoute } from "./routes/ui-preferences.js";
+import { registerSavedRoutesRoute } from "./routes/saved-routes.js";
 import { registerSettingsBackupRoute } from "./routes/settings-backup.js";
 import { registerUserLocationRoute } from "./routes/user-location.js";
 import { requireOperatorSession } from "./auth/require-operator-session.js";
@@ -191,6 +192,7 @@ export function buildApp(options: { webHttpsEnabled?: boolean; logger?: FastifyS
   app.register(registerUiPreferencesRoute);
   app.register(registerUserLocationRoute);
   app.register(registerSettingsBackupRoute);
+  app.register(registerSavedRoutesRoute);
 
   return app;
 }

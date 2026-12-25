@@ -179,6 +179,15 @@ export class DeviceService {
     });
   }
 
+  /** 1 つの段の接続先の候補を、その段のデバイスで取る（画面の一覧用）。使用中の段は配置し直さない。取得の失敗は例外にする。 */
+  async locations(deviceId: string): Promise<LocationCandidate[]> {
+    return this.options.exclusive(async () => {
+      const { device, target } = await this.target(deviceId);
+      if (!this.options.usedDeviceIds().has(deviceId) && !(await this.placeIdle(device))) throw new DeviceError("host_not_prepared", hostGuidance);
+      return this.options.fetchCandidates(target.provider, deviceId);
+    });
+  }
+
   /** デバイスのログイン状態を、そのデバイスで確かめる。 */
   async sessionStatus(deviceId: string): Promise<{ provider: Provider; info: SessionInfo }> {
     return this.options.exclusive(async () => {

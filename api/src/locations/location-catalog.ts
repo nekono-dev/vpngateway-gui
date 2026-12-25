@@ -7,6 +7,8 @@ import type { LocationCandidate } from "../multihop/hop-selector.js";
 import { deviceIdFor } from "../multihop/device-service.js";
 import { readStageCacheFile } from "../proxy-client/proxy-client.js";
 import { fetchLocations } from "./location-fetcher.js";
+import { toLocationId } from "./location-id.js";
+import { parseServers, type ServerRecord } from "./server-catalog.js";
 import type { ParsedLocation } from "./location-list-parser.js";
 
 export type LocationCatalog = Readonly<Record<string, ReadonlyArray<LocationCandidate>>>;
@@ -86,7 +88,10 @@ function toCandidates(provider: Provider, locations: ReadonlyArray<ParsedLocatio
         (countryFallback && location.city === undefined ? declared.byCountry.get(location.country) : undefined);
       if (score !== undefined) values[declaration.value] = score;
     }
-    return { locationId: location.id, provider: provider.id, values };
+    return {
+      locationId: location.id, provider: provider.id, values, country: location.country, countryName: location.countryName,
+      ...(location.city === undefined ? {} : { city: location.city }),
+    };
   });
 }
 
@@ -99,6 +104,27 @@ export async function buildLocationCatalog(providers: ReadonlyArray<Provider>): 
   return Object.fromEntries(entries);
 }
 
+/** 段のデバイスのサーバ一覧（宣言されたキャッシュ）から、有効な通常サーバを読む。宣言が無い提供元は空。 */
+export async function readStageServers(provider: Provider, deviceId: string): Promise<ServerRecord[]> {
+  const declaration = provider.profile.serverCatalog;
+  if (declaration === undefined) return [];
+  return parseServers(JSON.parse(await readStageCacheFile(provider.id, deviceId, declaration.file)), declaration);
+}
+
+// サーバの一覧から、国の一覧にある国の都市ごとに候補を作る。比較の値は、その都市で最も小さい Score。
+function cityCandidates(provider: Provider, countries: ReadonlyArray<ParsedLocation>, servers: ReadonlyArray<ServerRecord>, valueName: string): LocationCandidate[] {
+  const names = new Map(countries.map((country) => [country.country, country.countryName]));
+  const result = new Map<string, LocationCandidate>();
+  // servers は Score の昇順なので、都市ごとに最初の 1 台が最小になる。
+  for (const { country, city, score } of servers) {
+    const countryName = names.get(country);
+    const locationId = toLocationId(country, city);
+    if (countryName === undefined || city === "" || result.has(locationId)) continue;
+    result.set(locationId, { locationId, provider: provider.id, values: { [valueName]: score }, country, countryName, city });
+  }
+  return [...result.values()];
+}
+
 /**
  * 目的: 段のデバイス（deviceId の段コンテナ）で、その提供元の接続先候補と比較の値を取る。
  * 入力: provider（段の提供元）、deviceId（段のデバイスの番号。待機の位置で呼ぶ前提）。
@@ -109,6 +135,11 @@ export async function buildLocationCatalog(providers: ReadonlyArray<Provider>): 
 export async function fetchHopCandidates(provider: Provider, deviceId: string): Promise<LocationCandidate[]> {
   const locations = await fetchLocations(provider, deviceId);
   const declaration = provider.profile.hopSelection;
+  const serverCatalog = provider.profile.serverCatalog;
+  if (declaration?.source === "cacheFile" && serverCatalog !== undefined && locations.every((location) => location.city === undefined)) {
+    // 国単位の一覧しか持たない提供元。接続は都市単位で指定するため、段のサーバ一覧から都市ごとの候補を作る。
+    return cityCandidates(provider, locations, await readStageServers(provider, deviceId), declaration.value);
+  }
   const declared = declaration?.source === "cacheFile"
     ? parseDeclaredValues(await readStageCacheFile(provider.id, deviceId, declaration.file), declaration)
     : noDeclaredValues;
