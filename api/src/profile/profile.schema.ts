@@ -212,6 +212,9 @@ export const SlotRuntimeSchema = Type.Object(
     cacheDir: Type.Optional(Type.String({ pattern: "^/[^\\u0000-\\u001f\\u007f]*$", maxLength: 255 })),
     // 段コンテナに渡す装置（ホストの `/dev` 配下の絶対パス）。`..` を含まない。空配列を許す。
     devices: Type.Array(Type.String({ pattern: "^/dev/(?!.*\\.\\.)[A-Za-z0-9_][A-Za-z0-9_./-]*$", maxLength: 255 })),
+    // 段コンテナの起動処理を root で始めるか（省略時は UID/GID 10001 で始める）。CLI が必要とするサービスを
+    // コンテナ内で起動するために root が要るベンダーだけ true にする。起動処理は、CLI を動かす本体を 10001 へ落とすこと。
+    startAsRoot: Type.Optional(Type.Boolean()),
   },
   { additionalProperties: false },
 );

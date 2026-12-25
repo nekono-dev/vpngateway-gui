@@ -71,7 +71,8 @@ runtime_schema='(.slotRuntime | type == "object")
     and (.name | type == "string" and test("^[a-z0-9][a-z0-9_-]{0,63}\\z"))
     and (.path | type == "string" and test("^/[A-Za-z0-9_./-]{1,200}\\z"))))
   and (.slotRuntime.devices | type == "array" and all(.[]; type == "string" and test("^/dev/[A-Za-z0-9/_-]{1,100}\\z")))
-  and (.slotRuntime.cacheDir == null or (.slotRuntime.cacheDir | type == "string" and test("^/[A-Za-z0-9_./-]{1,200}\\z")))'
+  and (.slotRuntime.cacheDir == null or (.slotRuntime.cacheDir | type == "string" and test("^/[A-Za-z0-9_./-]{1,200}\\z")))
+  and (.slotRuntime.startAsRoot == null or (.slotRuntime.startAsRoot | type == "boolean"))'
 
 # 依頼や登録を読む。記号リンク・通常ファイル以外は開かない。
 # 開いた記述子が通常ファイルで、今のパスと同じ実体で、上限バイト以下のときだけ、記述子から内容を読む。
@@ -174,6 +175,8 @@ load_runtime() {
   runtime_devices=$(jq -r '.slotRuntime.devices[]' "$profile")
   # 一覧キャッシュの置き場。宣言がなければ空（段コンテナへ渡さない）。
   runtime_cache_dir=$(jq -r '.slotRuntime.cacheDir // empty' "$profile")
+  # 起動時の利用者。既定は proxy と同じ 10001。root で始める宣言があるベンダーだけ root にする。
+  if [ "$(jq -r '.slotRuntime.startAsRoot // false' "$profile")" = true ]; then runtime_user=0:0; else runtime_user=10001:10001; fi
 }
 
 # 外の網が無ければ作る。
@@ -292,8 +295,9 @@ ensure_slot() {
   if ! write_resolv "$device"; then reason='resolv.conf could not be written'; return 1; fi
   net0_arg="name=$net0,driver-opt=com.docker.network.endpoint.ifname=eth0"
   if [ -n "$eth0_ip" ]; then net0_arg="$net0_arg,ip=$eth0_ip"; fi
-  # 段コンテナのランナーは proxy と同じ UID/GID 10001 で動かす（作る UDS を proxy が読めるように。旧ランナーの user: 10001:10001 と同じ）
-  set -- --name "$container" --user 10001:10001 \
+  # 段コンテナのランナーは proxy と同じ UID/GID 10001 で動かす（作る UDS を proxy が読めるように）。
+  # root で始めるベンダーは、起動処理がランナーを 10001 へ落とす。
+  set -- --name "$container" --user "$runtime_user" \
     --network "$net0_arg" \
     --mac-address "$mac" --restart always --init --cap-add NET_ADMIN --sysctl net.ipv4.ip_forward=1 \
     --env "CTL_SOCKET_PATH=$control_socket" \

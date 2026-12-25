@@ -39,4 +39,6 @@ ENV CTL_SOCKET_PATH=/var/run/vpngw-ctl/runner-protonvpn.sock
 RUN mkdir -p /var/run/vpngw-ctl /home/vpngwgui/.config/Proton && chown 10001:10001 /var/run/vpngw-ctl
 # サーバカタログ（VPN/serverlist.json）の書き込み先。本番の CLI のキャッシュと同じ位置（vendors/protonvpn/compose.yml の proton-cache に対応）
 RUN mkdir -p /home/vpngwgui/.cache/Proton && chown -R 10001:10001 /home/vpngwgui
-CMD ["node", "dist/runner.js"]
+# 常駐処理は profile.json の startAsRoot により root で起動する。本番の entrypoint.sh と同じく、ランナーは 10001 へ落として動かす
+ENV HOME=/home/vpngwgui
+CMD ["setpriv", "--reuid=10001", "--regid=10001", "--init-groups", "node", "dist/runner.js"]
