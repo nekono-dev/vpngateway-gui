@@ -24,7 +24,8 @@ import { installGatewayStopHandlers } from "./network/gateway-stop-guard.js";
 import { getLanIpv4Address, getLanSubnetCidr } from "./network/lan-subnet.js";
 import { PolicyRouting } from "./network/policy-routing.js";
 import { DnsRelayController } from "./dns-relay/dns-relay-controller.js";
-import { createProductionChainGateway, holdDnsRouteIfMarked } from "./network/chain-wiring.js";
+import { createProductionChainGateway } from "./network/chain-wiring.js";
+import { createExitSourceGuard } from "./network/exit-source-guard.js";
 import { SettingsRequestQueue } from "./settings-request-queue.js";
 import { createGatewayRequestHandler } from "./gateway-channel/gateway-routes.js";
 import { handleConnectionCheck } from "./gateway-channel/connection-check.js";
@@ -114,9 +115,9 @@ const explicitProxyController = new ExplicitProxyController({
   onEvent: (event) => logAuditEvent(event),
 });
 
-// 起動時に遮断中の印が残っていれば、DNS 中継も遮断にする（API が経路を送り直すまで）。
-// 制御ソケットを公開する（下の listenOnGatewaySocket）より前に、確認が終わるまで待つ。
-await holdDnsRouteIfMarked(blockedMarker, dnsRelayController);
+// 起動の直後は、VPN に接続中かどうかがまだ分からない。API が経路を送る（PUT /net/chain）まで DNS 中継を遮断にし、
+// 接続中の再起動で問い合わせが実回線へ出ないようにする。
+if (chainGateway !== undefined) dnsRelayController.setRoute({ traffic: "blocked" });
 
 const verificationRuntime = createVerificationRuntime({
   gatewayController,
@@ -193,6 +194,7 @@ const handleGatewayRequest = createGatewayRequestHandler({
   dnsRelayController,
   explicitProxyController,
   chainGateway,
+  ensureExitSourceGuard: LAN_IFACE !== undefined && lanCidr !== undefined ? createExitSourceGuard(LAN_IFACE, lanCidr) : undefined,
   settingsRequestQueue,
   lanAddress,
   lanCidr,

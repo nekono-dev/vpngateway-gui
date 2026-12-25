@@ -127,7 +127,8 @@ function forwardTcp(server: string, port: number, query: Buffer, timeoutMs: numb
  * 目的: フォールバック先（平文DNS）へ転送する。UDPで問い合わせ、応答が切り詰められていればTCPで再取得する。
  *      指定順に試し、最初に得られた応答を返す。
  * 入力: servers(IPv4アドレスの一覧), query(DNSクエリ), timeoutMs(1サーバあたりのタイムアウト), port(既定53。テスト用),
- *      localAddress(送信元アドレス。省略時はOSが選ぶ。切り詰め後のTCPの取り直しも同じ送信元を使う)。
+ *      localAddress(送信元アドレスを返す関数。undefinedならOSが選ぶ。送るたびに呼ぶので、途中で経路が遮断されたら、
+ *      例外を投げて以後の送信を止められる。省略時は常にOSが選ぶ)。
  * 出力: 応答メッセージ。
  * 失敗時の方針: すべてのサーバで失敗した場合は例外。
  */
@@ -136,14 +137,14 @@ export async function forwardPlain(
   query: Buffer,
   timeoutMs = UPSTREAM_TIMEOUT_MS,
   port = 53,
-  localAddress?: string,
+  localAddress: () => string | undefined = () => undefined,
 ): Promise<Buffer> {
   let lastError: Error = new Error("no fallback server");
   for (const server of servers) {
     try {
-      const response = await forwardUdp(server, port, query, timeoutMs, localAddress);
+      const response = await forwardUdp(server, port, query, timeoutMs, localAddress());
       const truncated = response.length >= 4 && (response.readUInt16BE(2) & 0x0200) !== 0;
-      return truncated ? await forwardTcp(server, port, query, timeoutMs, localAddress) : response;
+      return truncated ? await forwardTcp(server, port, query, timeoutMs, localAddress()) : response;
     } catch (error) {
       lastError = error instanceof Error ? error : new Error(String(error));
     }
