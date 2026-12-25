@@ -58,7 +58,7 @@ find "$bundle" -type d \( -name node_modules -o -name dist -o -name dist-server 
 find "$bundle" -type f \( -name '*.test.*' -o -name '*.key' -o -name '*.pem' -o -name '*.p12' -o -name '*.pfx' \) -exec rm -f {} \;
 find "$bundle" -type f \( -name .env -o -name '.env.*' \) ! -path "$bundle/.env.example" -exec rm -f {} \;
 
-for required in docker-compose.yml .env.example README.md LICENSE LICENSE-jp package.json package-lock.json tsconfig.base.json \
+for required in docker-compose.yml .env.example README.md LICENSE docs/LICENSE-jp package.json package-lock.json tsconfig.base.json \
   compose/web-tls.yml compose/api-tls.yml compose/host-preparation.sh compose/gateway-entrypoint.sh \
   compose/host-preparation/common.sh compose/host-preparation/docker-forward.sh compose/host-preparation/docker-install.sh vendors/adguardvpn/compose.yml vendors/protonvpn/compose.yml \
   api/Dockerfile web/Dockerfile proxy/Dockerfile
