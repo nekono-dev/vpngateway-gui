@@ -7,7 +7,7 @@ import type { SlotRequestResult } from "./slot-request.js";
 // 失敗の理由（固定の語）。ベンダーの出力や例外の文面は結果に入れない（秘密を伏せるため）。
 export type RouteFailureReason = "relogin-required" | "login-unknown" | "plan-unavailable" | "placement-failed" | "chain-apply-failed" | "connect-failed";
 
-// 経路の 1 段。position は入口から 1 始まりで、出口は段数 n。locationId が無い段は自動接続（出口だけ）。
+// 経路の 1 段。position は入口から 1 始まりで、出口は段数 n。locationId が無い段は自動接続。
 export interface RouteStage {
   position: number;
   deviceId: string;

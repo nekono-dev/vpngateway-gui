@@ -29,6 +29,8 @@ export const SessionStateSchema = Type.Object({
       label: Type.String(),
       // プラン単位の利用者向け補足情報（例: 今月分の残りデータ通信量）。取得できたときのみ含む。
       usageNote: Type.Optional(Type.String()),
+      // プランが接続先の指定を制限するときだけ付く、その説明（自動接続だけができる）。
+      locationRestriction: Type.Optional(Type.String()),
     }),
   ),
 });

@@ -114,3 +114,9 @@ export function describeHopDestination(hop: HopDraft): string {
   if (hop.selection === "manual") return formatLocationId(hop.manualLocationId);
   return hop.selection === "random" ? "ランダム" : "おまかせ";
 }
+
+/** 接続中の段の接続先の表示名。自動接続の段は、つながった接続先を添える。どちらも無ければ fallback。 */
+export function describeRunningDestination(running: RunningHop, fallback: string): string {
+  if (running.locationId) return formatLocationId(running.locationId);
+  return running.location ? `自動（${running.location}）` : fallback;
+}

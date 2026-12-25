@@ -79,7 +79,7 @@ const routeFailureStatus: Record<RouteFailureReason, { statusCode: number; error
 // 計画の失敗の理由ごとの HTTP の状態と文言。未準備は、操作の案内を文言に含める。
 const planFailureStatus: Record<PlanFailureReason, { statusCode: number; message: string }> = {
   "no-candidate": { statusCode: 422, message: "候補の接続先がありません" },
-  "plan-unavailable": { statusCode: 422, message: "プランでは使えない提供元の組み合わせです" },
+  "plan-unavailable": { statusCode: 422, message: "この段は、契約中のプランでは使えないか、接続先を選べません" },
   "not-prepared": { statusCode: 422, message: "入口が準備されていません。入口の準備を先に行ってください" },
   "adjacent-same-location": { statusCode: 422, message: "隣り合う段が同じ接続先です" },
   "relogin-required": { statusCode: 422, message: "ログインが必要です" },
@@ -102,6 +102,7 @@ function toHopStatus(hop: HopPlan, state: "connected" | "disconnected"): ChainHo
     onFailure: hop.onFailure,
     ...(hop.locationId === undefined ? {} : { locationId: hop.locationId }),
     ...(hop.country === undefined ? {} : { country: hop.country }),
+    ...(hop.locationId !== undefined || hop.name === undefined ? {} : { location: hop.name }),
     state,
   };
 }

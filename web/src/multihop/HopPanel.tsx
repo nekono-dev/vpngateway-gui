@@ -1,5 +1,6 @@
 // 責務: 選んだ 1 つの段の設定（ベンダー・切れたときの動作・ログイン・並べ替え・削除）と、その段の接続先の一覧の組み立て。
 
+import { useEffect } from "react";
 import type { ProviderItem } from "../hooks/useDashboardPolling";
 import { HopLocationList } from "./HopLocationList";
 import { HopLogin } from "./HopLogin";
@@ -33,6 +34,14 @@ export function HopPanel({ hop, number, provider, providers, devices, taken, cur
   const state = devices.stateOf(target);
   const loggedIn = state.kind === "ready" && state.session.loggedIn === true;
 
+  const restriction = loggedIn ? state.session.plan?.locationRestriction : undefined;
+
+  // 接続先を選べないプランの段に以前の指定が残っていれば、おまかせに直す（指定したままでは接続を断られるため）。
+  const mustReset = restriction !== undefined && hop.selection === "manual" && !disabled;
+  useEffect(() => {
+    if (mustReset) onChange(withDestination(hop, { selection: "provider" }));
+  }, [mustReset, hop, onChange]);
+
   const login = <HopLogin key={key} target={target} providerName={provider.displayName} devices={devices} locked={disabled || loginLocked} />;
 
   return (
@@ -61,7 +70,12 @@ export function HopPanel({ hop, number, provider, providers, devices, taken, cur
           </span>
         </label>
       </div>
-      {loggedIn ? (
+      {restriction !== undefined ? (
+        <>
+          <p role="note" className="restriction">{restriction}</p>
+          {login}
+        </>
+      ) : loggedIn ? (
         <HopLocationList
           key={`${key}:${state.deviceId}`} deviceId={state.deviceId} devices={devices} hop={hop} taken={taken} currentId={currentId} disabled={disabled}
           onSelect={(choice) => onChange(withDestination(hop, choice))} footer={login}

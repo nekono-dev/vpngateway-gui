@@ -48,6 +48,8 @@ class ExitPorts implements RoutePorts {
   status: ConnectionStatus | undefined;
   // 出口の段の接続の結果（経路の保存の出口の接続先の名前と国に使う）。
   exitStatus: ConnectionStatus | undefined;
+  // 自動接続の段の、つながった接続先（段の番号ごと）。
+  readonly autoPlaces = new Map<string, Pick<HopPlan, "name" | "country">>();
   failed = false;
   error: unknown;
   // 経路の適用（proxy）が失敗したか。後始末で通信を止められたかの確認に使う。
@@ -119,6 +121,7 @@ class ExitPorts implements RoutePorts {
       if (status.status !== "connected") throw new CommandExecutionError("connect command did not connect", -1, "");
       this.status = status;
       if (stage.hopId === "exit") this.exitStatus = status;
+      else if (stage.locationId === undefined) this.autoPlaces.set(stage.deviceId, { name: status.location, country: status.country });
     } catch (error) {
       this.remember(error);
       // 接続先の検査など、命令を実行する前の失敗は、この段を切断の対象にしない（今と同じく CLI を呼ばない）。
@@ -173,6 +176,11 @@ function exitPlanAt(position: number, providerId: string, locationId: string | u
 // 出口 1 段（段数 1）の計画。
 function exitPlan(providerId: string, locationId: string | undefined): ChainPlan {
   return { hops: [], exit: exitPlanAt(1, providerId, locationId) };
+}
+
+// 自動接続の段に、つながった接続先の名前と国を入れる（つなぎ直していない段は、前の値のまま）。
+function withAutoPlaces(plan: ChainPlan, ports: ExitPorts): ChainPlan {
+  return { ...plan, hops: plan.hops.map((hop) => ({ ...hop, ...ports.autoPlaces.get(hop.deviceId) })) };
 }
 
 // 多段の経路の保存を作る（接続中・遮断）。出口の接続先の名前と国は、出口の接続の結果から引き継ぐ。
@@ -295,7 +303,7 @@ export class ExitRoute {
     // 多段の経路は経路の保存を、ここで書く（接続処理の保存を止める）。段数 1 の経路は、今と同じく接続処理の保存に任せる。
     const ports = new ExitPorts(this.deps, route.multiHop !== true);
     const next = await new RouteController(ports).handleDrop(route, positions, new Date().toISOString());
-    saveRoute(next);
+    saveRoute(next.plan === undefined ? next : { ...next, plan: withAutoPlaces(next.plan, ports) });
     await this.settle();
     // 切断の意図になったときは、古い計画の全段を切断として観測に残す（settle は切断の意図の観測を消すため、送った後に書く）。
     if (next.intent !== "connected") {
@@ -330,7 +338,7 @@ export class ExitRoute {
     }
     const ports = new ExitPorts(this.deps, route.multiHop !== true);
     const result = await new RouteController(ports).establish(route.plan, route.multiHop === true);
-    if (result.ok) saveRoute({ ...route, reached: result.partial?.reached });
+    if (result.ok) saveRoute({ ...route, plan: withAutoPlaces(route.plan, ports), reached: result.partial?.reached });
     // 張り直せなかった。状態は切断、意図は遮断（計画は残す）。
     else saveRoute(this.releases(result, route.multiHop === true) ? { version: 1, intent: "disconnected" } : { ...route, intent: "blocked" });
     await this.settle();
@@ -433,7 +441,7 @@ export class ExitRoute {
     if (result.ok) {
       this.observation.hops.clear();
       if (outcome.multiHop && outcome.spec !== undefined) {
-        saveRoute(multiRecord("connected", outcome.plan, outcome.spec, ports.exitStatus, result.partial?.reached));
+        saveRoute(multiRecord("connected", withAutoPlaces(outcome.plan, ports), outcome.spec, ports.exitStatus, result.partial?.reached));
       } else if (!ports.persist) {
         // 段数 1 の経路を、多段の経路の保存の後に作り直したとき（接続処理は保存しないため、ここで保存する）。
         saveRoute(singleExitRoute("connected", { provider: outcome.provider.id, deviceId: outcome.plan.exit.deviceId, ...(outcome.body.locationId === undefined ? {} : { locationId: outcome.body.locationId }), ...(ports.exitStatus?.location === undefined ? {} : { name: ports.exitStatus.location }), ...(ports.exitStatus?.country === undefined ? {} : { country: ports.exitStatus.country }) }));

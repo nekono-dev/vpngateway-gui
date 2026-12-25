@@ -9,6 +9,7 @@ import { DeviceRegistry } from "./device-registry.js";
 import { DeviceService, productionSlotRequest } from "./device-service.js";
 import { routeQueue } from "./operation-queue.js";
 import { loadRoute } from "./route-store.js";
+import { checkStageAccount } from "./stage-account.js";
 
 /** 接続中・遮断中の経路が使っている段の番号。切断済みの経路と、途中の段までの稼働でつながっていない段は使用中ではない（ログインし直せるように）。 */
 function usedDeviceIds(): Set<string> {
@@ -43,6 +44,7 @@ function buildProductionDeviceService(): DeviceService {
     usedDeviceIds,
     exclusive: (task) => routeQueue.run(task),
     fetchCandidates: fetchHopCandidates,
+    checkAccount: checkStageAccount,
     keptDeviceIds: multiHopDeviceIds,
   });
 }

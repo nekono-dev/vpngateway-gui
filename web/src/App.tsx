@@ -49,7 +49,7 @@ import { HopPanel } from "./multihop/HopPanel";
 import { RouteEditor } from "./multihop/RouteEditor";
 import { RouteMap, stopElementId, type RouteStop } from "./multihop/RouteMap";
 import { SavedRoutesDialog, type SavedRoute } from "./multihop/SavedRoutesDialog";
-import { describeHopDestination, formatLocationId, hopLocationId, hopProvider, hopsFromChain, matchesRunning, newHop, relayHops, resolveHopProviders, type HopDraft } from "./multihop/route-draft";
+import { describeHopDestination, describeRunningDestination, formatLocationId, hopLocationId, hopProvider, hopsFromChain, matchesRunning, newHop, relayHops, resolveHopProviders, type HopDraft } from "./multihop/route-draft";
 import { describeProgress, describeTraffic, withProgress } from "./multihop/route-progress";
 import { useHopDevices } from "./multihop/useHopDevices";
 import { useRouteDraft } from "./multihop/useRouteDraft";
@@ -290,9 +290,9 @@ export function App({ onLogout }: Props) {
     if (chainConnected && hop !== pendingHop) {
       if (!running) return { ...base, destination, status: { label: "外れています", tone: "danger" } };
       if (!matchesRunning(hop, running, activeProviderId)) return { ...base, destination, status: { label: "未反映の変更", tone: "warn" } };
-      if (running.position > (reached ?? running.position)) return { ...base, destination: running.locationId ? formatLocationId(running.locationId) : destination, status: needsLogin ? { label: "ログインが必要", tone: "warn" } : { label: "未接続", tone: "danger" } };
+      if (running.position > (reached ?? running.position)) return { ...base, destination: describeRunningDestination(running, destination), status: needsLogin ? { label: "ログインが必要", tone: "warn" } : { label: "未接続", tone: "danger" } };
       const status = running.state === "connected" ? { label: "接続済み", tone: "ok" as const } : running.state === "disconnected" ? { label: "切断", tone: "danger" as const } : { label: "確認中", tone: "muted" as const };
-      return { ...base, destination: running.locationId ? formatLocationId(running.locationId) : destination, status };
+      return { ...base, destination: describeRunningDestination(running, destination), status };
     }
     if (chainBlocked && chain?.lastDrop?.hopId === hop.hopId) return { ...base, destination, status: { label: "切断", tone: "danger" } };
     if (needsLogin) return { ...base, destination, status: { label: "ログインが必要", tone: "warn" } };

@@ -15,6 +15,7 @@ export const ChainHopStatusSchema = Type.Object({
   onFailure: Type.Union([Type.Literal("dropHop"), Type.Literal("blockAll")]),
   locationId: Type.Optional(Type.String()),
   country: Type.Optional(Type.String()),
+  location: Type.Optional(Type.String({ description: "自動接続の段の、つながった接続先の表示名（locationId があれば付かない）" })),
   state: StateSchema,
 });
 
