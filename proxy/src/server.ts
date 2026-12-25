@@ -25,6 +25,7 @@ import { getLanIpv4Address, getLanSubnetCidr } from "./network/lan-subnet.js";
 import { PolicyRouting } from "./network/policy-routing.js";
 import { DnsRelayController } from "./dns-relay/dns-relay-controller.js";
 import { createProductionChainGateway, holdDnsRouteIfMarked } from "./network/chain-wiring.js";
+import { createExitSourceGuard } from "./network/exit-source-guard.js";
 import { SettingsRequestQueue } from "./settings-request-queue.js";
 import { createGatewayRequestHandler } from "./gateway-channel/gateway-routes.js";
 import { handleConnectionCheck } from "./gateway-channel/connection-check.js";
@@ -193,6 +194,7 @@ const handleGatewayRequest = createGatewayRequestHandler({
   dnsRelayController,
   explicitProxyController,
   chainGateway,
+  ensureExitSourceGuard: LAN_IFACE !== undefined && lanCidr !== undefined ? createExitSourceGuard(LAN_IFACE, lanCidr) : undefined,
   settingsRequestQueue,
   lanAddress,
   lanCidr,

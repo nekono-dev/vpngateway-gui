@@ -19,9 +19,6 @@ export interface DnsRoute {
   sourceAddress?: string;
 }
 
-// 問い合わせに使う送信元。blocked は問い合わせない（遮断）、undefined は送信元を指定しない（設定に従う）。
-type OutboundSource = { blocked: true } | { blocked: false; localAddress: string | undefined };
-
 export interface DnsRelayConfig {
   excludedDomains: readonly string[];
   upstreamUrl: string;
@@ -85,7 +82,8 @@ export class DnsRelay {
   }
 
   /**
-   * 目的: 経路の扱いを更新する。次の問い合わせから有効になる（処理中の問い合わせは、受け取った時点の扱いで完了する）。
+   * 目的: 経路の扱いを更新する。次の送信から有効になる（処理中の問い合わせも、
+   *      代替サーバへの出し直しなど、これから送る分は新しい扱いに従う。送信済みの分の再送は exit-source-guard.ts の規則が止める）。
    * 入力: route(経路の扱いと、open のときの送信元アドレス)。
    * 既定は { traffic: "off" }（設定に従う。今の動き）。
    */
@@ -93,12 +91,16 @@ export class DnsRelay {
     this.route = route;
   }
 
-  // 今の経路から問い合わせの送信元を決める。「通す」で送信元が読めていなければ遮断と同じく問い合わせない（フェイルクローズ）。
-  private outboundSource(): OutboundSource {
-    if (this.route.traffic === "off") return { blocked: false, localAddress: undefined };
-    if (this.route.traffic === "blocked" || this.route.sourceAddress === undefined) return { blocked: true };
-    return { blocked: false, localAddress: this.route.sourceAddress };
+  // 今、上流へ問い合わせてよいか。「通す」で送信元が読めていなければ遮断と同じく問い合わせない（フェイルクローズ）。
+  private isBlocked(): boolean {
+    return this.route.traffic === "blocked" || (this.route.traffic === "open" && this.route.sourceAddress === undefined);
   }
+
+  // 今の経路から問い合わせの送信元を決める（undefined は送信元を指定しない）。遮断なら例外。送信の直前に毎回呼ぶ。
+  private readonly outboundSource = (): string | undefined => {
+    if (this.isBlocked()) throw new Error("dns route blocked");
+    return this.route.traffic === "open" ? this.route.sourceAddress : undefined;
+  };
 
   /**
    * 目的: クライアントのIPから、DHCPサーバ・ルータが配る名前（例: `Macmini.lan.`）を逆引き（PTR）で得る。
@@ -108,12 +110,11 @@ export class DnsRelay {
   private async lookupClientName(clientIp: string): Promise<string | undefined> {
     const servers = this.config.clientNameServers;
     if (servers.length === 0) return undefined;
-    const source = this.outboundSource();
-    if (source.blocked) return undefined;
+    if (this.isBlocked()) return undefined;
     const query = buildPtrQuery(clientIp, Math.floor(Math.random() * 0x10000));
     if (query === undefined) return undefined;
     const plain = this.deps.plain ?? forwardPlain;
-    const response = await plain(servers, query, NAME_LOOKUP_TIMEOUT_MS, PLAIN_DNS_PORT, source.localAddress);
+    const response = await plain(servers, query, NAME_LOOKUP_TIMEOUT_MS, PLAIN_DNS_PORT, this.outboundSource);
     const answer = parseAnswer(response);
     return answer !== undefined && answer.rcode === 0 ? answer.ptrNames[0] : undefined;
   }
@@ -137,13 +138,12 @@ export class DnsRelay {
       return buildNxdomain(query, question);
     }
     // 遮断、または「通す」で出口のアドレスが読めていないときは、上流にもクライアント名の逆引きにも問い合わせずに失敗を返す。
-    const source = this.outboundSource();
-    if (source.blocked) return buildServfail(query, question);
+    if (this.isBlocked()) return buildServfail(query, question);
     const clientId = await this.clientIds.resolve(clientIp);
 
     let response: Buffer;
     try {
-      response = await this.forward(query, clientId, source.localAddress);
+      response = await this.forward(query, clientId);
     } catch {
       return buildServfail(query, question);
     }
@@ -161,15 +161,17 @@ export class DnsRelay {
     return response;
   }
 
-  private async forward(query: Buffer, clientId: string, localAddress: string | undefined): Promise<Buffer> {
+  private async forward(query: Buffer, clientId: string): Promise<Buffer> {
     const doh = this.deps.doh ?? forwardDoh;
     const plain = this.deps.plain ?? forwardPlain;
     const { upstreamUrl, upstreamCaPem, failureMode, fallbackServers } = this.config;
 
     if (upstreamUrl.length === 0) {
       // 上流が未設定なら、フォールバック先を通常の上流として使う（ClientIDは付けられない）。
-      return plain(fallbackServers, query, UPSTREAM_TIMEOUT_MS, PLAIN_DNS_PORT, localAddress);
+      return plain(fallbackServers, query, UPSTREAM_TIMEOUT_MS, PLAIN_DNS_PORT, this.outboundSource);
     }
+    // クライアント名の逆引きを待つ間に遮断されていたら、ここで例外になる（上流の障害としては数えない）。
+    const localAddress = this.outboundSource();
     try {
       const response = await doh(upstreamUrl, upstreamCaPem, query, clientId, UPSTREAM_TIMEOUT_MS, localAddress);
       this.setUpstreamState("ok");
@@ -177,8 +179,9 @@ export class DnsRelay {
     } catch (error) {
       this.setUpstreamState("failing", error instanceof Error ? error.message : String(error));
       if (failureMode === "fallback" && fallbackServers.length > 0) {
+        this.outboundSource();
         this.deps.onFallback();
-        return plain(fallbackServers, query, UPSTREAM_TIMEOUT_MS, PLAIN_DNS_PORT, localAddress);
+        return plain(fallbackServers, query, UPSTREAM_TIMEOUT_MS, PLAIN_DNS_PORT, this.outboundSource);
       }
       throw error;
     }
