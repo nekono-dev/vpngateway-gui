@@ -92,6 +92,8 @@ interface RequestCtx {
   nftUnsettled: boolean;
   // 開く・設定に従う形の nft（openExit）を通ったか。通らずに終わったときだけ、最後に印を消す。
   opened: boolean;
+  // 経路を変え始める直前に呼ぶ（変更のない適用では呼ばない）。
+  beforeChange: () => void;
   // この要求で、遮断の入口（印の保存と guard の BLOCK の確認）を通ったか。開く側の nft の前提（P2）に使う。
   blockConfirmed: boolean;
   // 出口の網のホスト側アドレス（段がある適用で読んだもの）。成功したときの経路の記録に使う。
@@ -425,7 +427,8 @@ export interface ChainRouteSnapshot {
 
 export interface ChainGateway {
   // 本文（未検査の値）を受け取り、経路の内容に実物を合わせる。検査は内部で行う。例外は投げない。
-  apply(value: unknown): Promise<ChainApplyResult>;
+  // beforeChange は、経路を変え始める直前と、失敗の後始末の前に呼ぶ（複数回ありうる）。今の経路のままで変更が要らなければ呼ばない。
+  apply(value: unknown, beforeChange?: () => void): Promise<ChainApplyResult>;
   // 最後に適用に成功した経路。適用の途中・失敗のあとは undefined（未確認）。
   currentRoute(): ChainRouteSnapshot | undefined;
 }
@@ -708,6 +711,7 @@ export function createChainGateway(deps: ChainGatewayDependencies): ChainGateway
   // 閉じる（遮断）の唯一の入口: 要求より前の OFF/LEASE を無効にし、印を保存し、guard が BLOCK を確認してから、呼び出し側が nft を遮断にする（I2）。
   // 印の保存・guard の確認のどちらかが失敗・期限切れなら段の失敗にし、nft の遮断へ進ませない。
   const engageBlock = async (ctx: RequestCtx, budget: TimeBudget): Promise<void> => {
+    ctx.beforeChange();
     deps.guard.invalidatePendingWrites();
     if (!(await trySaveMarker(budget.ms()))) throw step("marker_save_failed");
     const held = await settleWithin(() => deps.guard.holdBlockedIfMarked(), budget.ms());
@@ -747,6 +751,7 @@ export function createChainGateway(deps: ChainGatewayDependencies): ChainGateway
   // 例外は投げず、必ず 409 を返す。blocked は、印の保存・guard の BLOCK・nft の遮断・LAN の撤去の全てを確認できたときだけ真。
   const failClosed = async (req: ChainApplyRequest, reason: string, ctx: RequestCtx): Promise<ChainApplyResult> => {
     try {
+      ctx.beforeChange();
       for (const stage of req.stages) recorded.delete(stage.deviceId);
       deps.guard.invalidatePendingWrites();
       const end = Date.now() + cleanupGraceMs;
@@ -854,7 +859,9 @@ export function createChainGateway(deps: ChainGatewayDependencies): ChainGateway
       const stagesNeed = planned.some((stage) => !stageSynced(stage));
       const needsTeardown = host === undefined ? true : hostPresent(host) || stagesNeed;
       if (!needsTeardown) {
-        await openExit(ctx, "off", bridge, budget, lastExit !== `off:${bridge}`);
+        // すでに設定に従う形なら何もしない（定期の送り直しのたびに、LAN の通信を一瞬止めないため）。guard が遮断したままなら、開き直す。
+        const settled = lastExit === `off:${bridge}` && !deps.guard.holdsBlock();
+        if (!settled) await openExit(ctx, "off", bridge, budget, lastExit !== `off:${bridge}`);
       } else {
         await engageBlock(ctx, budget);
         requireNft(ctx, await setExit(ctx, "blocked", bridge, budget.ms()));
@@ -864,7 +871,7 @@ export function createChainGateway(deps: ChainGatewayDependencies): ChainGateway
       }
       budget.ms();
     }
-    // 開く操作を経ずに終わり（変更なしの通す）、印が残っていれば、消して guard を決め直す。印が無ければ何もしない。
+    // 開く操作を経ずに終わり（変更なしの通す・設定に従う）、印が残っていれば、消して guard を決め直す。印が無ければ何もしない。
     if (req.traffic !== "blocked" && !ctx.opened && (await markerPresent(budget))) await releaseBlockedMarker(budget);
     const body: ChainApplyResponse = {
       stages: req.stages.map((ref, index) => ({ deviceId: ref.deviceId, tunnelInterface: statuses[index]!.tunnelIface })),
@@ -879,9 +886,9 @@ export function createChainGateway(deps: ChainGatewayDependencies): ChainGateway
   };
 
   // 1 件の処理は、例外を含めて必ず結果を返す（次の要求の待ちを止めないため）。要求全体の期限を、この処理の開始から数える。
-  const execute = async (req: ChainApplyRequest): Promise<ChainApplyResult> => {
+  const execute = async (req: ChainApplyRequest, beforeChange: () => void): Promise<ChainApplyResult> => {
     lastRoute = undefined;
-    const ctx: RequestCtx = { deadlineAt: Date.now() + requestTimeoutMs, ipUnconfirmed: false, nftUnsettled: false, opened: false, blockConfirmed: false };
+    const ctx: RequestCtx = { deadlineAt: Date.now() + requestTimeoutMs, ipUnconfirmed: false, nftUnsettled: false, opened: false, beforeChange, blockConfirmed: false };
     try {
       const result = await run(req, ctx, deadlineBudget(ctx.deadlineAt));
       lastRoute = { length: req.length, traffic: req.traffic, bridgeIface: openBridgeNameFor(req), hostSideAddress: ctx.hostSideAddress };
@@ -900,13 +907,13 @@ export function createChainGateway(deps: ChainGatewayDependencies): ChainGateway
     currentRoute(): ChainRouteSnapshot | undefined {
       return lastRoute === undefined ? undefined : { ...lastRoute };
     },
-    apply(value: unknown): Promise<ChainApplyResult> {
+    apply(value: unknown, beforeChange: () => void = () => undefined): Promise<ChainApplyResult> {
       // 待ちの上限は、本文の検査より前に判定する（満杯のときに、大きな本文を検査させないため）。
       if (pending >= QUEUE_MAX_PENDING) return Promise.resolve({ status: 429, body: { error: "chain_busy" } });
       const parsed = parseChainApplyRequest(value);
       if (parsed === undefined) return Promise.resolve({ status: 400, body: { error: "invalid_request_shape" } });
       pending += 1;
-      const result = tail.then(() => execute(parsed));
+      const result = tail.then(() => execute(parsed, beforeChange));
       tail = result.then(
         () => undefined,
         () => undefined,

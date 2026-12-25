@@ -3,6 +3,9 @@
 
 export class ProxyUnavailableError extends Error {}
 
+// Gateway の制御の通信そのものに届かない（再起動中など）。段コンテナの停止（502）とは区別する。
+export class GatewayUnreachableError extends ProxyUnavailableError {}
+
 export class ProxyTimeoutError extends Error {}
 
 export class GatewayProtectionMismatchError extends Error {}
