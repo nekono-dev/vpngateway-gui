@@ -1789,6 +1789,11 @@ dialog [role="alert"] {
 .route-pane > * {
   flex: none;
 }
+/* 右スワイプで戻る範囲。縦のスクロールと拡大はブラウザに任せ、横の動きだけを受け取る（スクロールする子にも要る）。 */
+.swipe-back,
+.swipe-back * {
+  touch-action: pan-y pinch-zoom;
+}
 .route-pane > .route-exit-list,
 .route-pane > .location-list {
   flex: 1 1 auto;

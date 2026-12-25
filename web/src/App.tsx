@@ -31,6 +31,7 @@ import {
   putV1ProvidersActive,
 } from "./generated/api/default/default";
 import type { GetV1ConnectionFavorites200Item, PutV1ConnectionLocationsLocationIdFavoriteBody } from "./generated/api/endpoints.schemas";
+import { useSwipeBack } from "./hooks/useSwipeBack";
 import { useWideLayout } from "./hooks/useWideLayout";
 import { useCityList } from "./hooks/useCityList";
 import { useServerList } from "./hooks/useServerList";
@@ -199,6 +200,9 @@ export function App({ onLogout }: Props) {
     setOpenedStop(undefined);
     if (id) requestAnimationFrame(() => document.getElementById(stopElementId(id))?.focus());
   }
+
+  // 狭い画面では、設定の画面から右スワイプでも戻れる。
+  const swipe = useSwipeBack(!isWide && isEditing ? closeStop : undefined);
 
   function addHop(): void {
     if (activeProviderId === undefined) return;
@@ -647,7 +651,7 @@ export function App({ onLogout }: Props) {
           </section>
         ) : null}
         {isWide || isEditing ? (
-          <section className="route-pane route-pane-list" aria-label="設定">
+          <section className="route-pane route-pane-list swipe-back" aria-label="設定" {...swipe}>
             {isWide ? null : <button type="button" autoFocus className="route-back" onClick={closeStop}>← 経路に戻る</button>}
             {selectedHop && selectedHopProvider && providers ? (() => {
               const isPending = selectedHop === pendingHop;

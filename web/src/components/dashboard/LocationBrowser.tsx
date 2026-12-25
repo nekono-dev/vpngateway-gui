@@ -5,6 +5,7 @@ import type {
   GetV1ConnectionLocationsCountryCities200Item,
   GetV1ConnectionLocationsCityIdServers200Item,
 } from "../../generated/api/endpoints.schemas";
+import { useSwipeBack } from "../../hooks/useSwipeBack";
 import { LocationBackBar } from "../../locations/LocationBackBar";
 import { formatDistance } from "../../locations/format-distance";
 import { createLocationBrowserState, locationBrowserReducer } from "../../locations/location-browser-state";
@@ -104,6 +105,15 @@ export function LocationBrowser({ countries, favorites, cities, servers, isCount
     (state.countryTab === "all" || item.favorite) && [item.countryName, item.country, ...(item.cities ?? [])].join(" ").toLocaleLowerCase().includes(query.toLocaleLowerCase())), [countries, state.countryTab, query]);
   const visibleFavorites = favorites.filter((item) => item.kind === "city" || item.kind === "server");
 
+  /** 1 つ前の一覧へ戻る。 */
+  function goBack(): void {
+    if (state.screen.type === "cities") setQuery("");
+    if (state.screen.type === "cities" || fromCountries) onCountryChange(undefined);
+    onCityChange(undefined);
+    dispatch({ type: "back" });
+  }
+  const swipe = useSwipeBack(state.screen.type === "countries" ? undefined : goBack);
+
   if (state.screen.type === "countries") {
     const showingFavorites = state.countryTab === "favorites";
     return <div className="location-list">
@@ -151,11 +161,11 @@ export function LocationBrowser({ countries, favorites, cities, servers, isCount
     </div>;
   }
 
-  if (state.screen.type === "cities") return <div className="location-list">
+  if (state.screen.type === "cities") return <div className="location-list swipe-back" {...swipe}>
     <CityList
       cities={cities.filter((item) => `${item.city} ${item.countryName}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()))}
       isLoading={isLoading} isRefreshing={isRefreshing} error={cityError} tab={cityTab}
-      hasServerSelection={hasServerSelection} countryId={countryId} onBack={() => { setQuery(""); onCountryChange(undefined); onCityChange(undefined); dispatch({ type: "back" }); }}
+      hasServerSelection={hasServerSelection} countryId={countryId} onBack={goBack}
       disabled={disabled} onTabChange={onCityTabChange} onSelect={onSelect}
       onSelectCity={(selectedCityId) => { onCityChange(selectedCityId); dispatch({ type: "select-city", cityId: selectedCityId }); }}
       onToggleFavorite={onToggleCityFavorite} onRefresh={onRefresh} selectedId={selectedId} currentId={currentId}
@@ -163,8 +173,8 @@ export function LocationBrowser({ countries, favorites, cities, servers, isCount
     />
   </div>;
 
-  return <div className="location-list">
-    <LocationBackBar screen={state.screen} parentName={city?.city} onBack={() => { onCityChange(undefined); if (fromCountries) onCountryChange(undefined); dispatch({ type: "back" }); }}>
+  return <div className="location-list swipe-back" {...swipe}>
+    <LocationBackBar screen={state.screen} parentName={city?.city} onBack={goBack}>
       {fromCountries ? <strong className="location-back-title">{countries.find((item) => item.id === countryId)?.singleCity?.city}</strong> : null}
     </LocationBackBar>
     <ServerList servers={servers} isLoading={isServersLoading} error={serverError} disabled={disabled} onSelect={onSelect} onToggleFavorite={onToggleServerFavorite} selectedId={selectedId} />
