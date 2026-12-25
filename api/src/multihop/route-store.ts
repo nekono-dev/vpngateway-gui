@@ -37,6 +37,8 @@ const RouteSchema = Type.Object(
     reached: Type.Optional(Type.Integer({ minimum: 1 })),
     // 多段でつながらず、出口だけでつないでいるときの、原因の段の位置（元の経路での位置）。
     exitOnly: Type.Optional(Type.Object({ position: Type.Integer({ minimum: 1 }) }, { additionalProperties: false })),
+    // 出口だけの経路が意図せず切れた後の、つなぎ直しの記録。at は切れた時刻、attempts は失敗した回数、nextAt は次に試す時刻（無ければ、やめた）。
+    reconnect: Type.Optional(Type.Object({ at: Type.String(), attempts: Type.Integer({ minimum: 0 }), nextAt: Type.Optional(Type.String()) }, { additionalProperties: false })),
     spec: Type.Optional(ChainSpecSchema),
     plan: Type.Optional(Type.Object({ hops: Type.Array(HopPlanSchema), exit: HopPlanSchema }, { additionalProperties: false })),
     lastDrop: Type.Optional(

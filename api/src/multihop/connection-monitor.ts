@@ -1,4 +1,4 @@
-// 責務: 経路の段の状態を 10 秒ごとに確かめ、今の意図から決まる内容を proxy に送り直す。切断を検知したら、切れた段の位置を切断の処理（遮断か段を外して継続か）に渡す。通信を止めるかは全体の Kill Switch の設定に従う（proxy が決める）。自動では再接続しない。観測の結果（段の状態・通信の扱い）は ChainObservation に残し、経路の状態の応答に使う。
+// 責務: 経路の段の状態を 10 秒ごとに確かめ、今の意図から決まる内容を proxy に送り直す。切断を検知したら、切れた段の位置を切断の処理（遮断か段を外して継続か）に渡す。通信を止めるかは全体の Kill Switch の設定に従う（proxy が決める）。出口だけの経路のつなぎ直しは、予定の時刻が来たら呼び出す。観測の結果（段の状態・通信の扱い）は ChainObservation に残し、経路の状態の応答に使う。
 
 import { GatewayUnreachableError } from "../errors.js";
 import type { ChainStatus } from "../schemas/connection-chain.js";
@@ -11,6 +11,8 @@ export type ChainTraffic = ChainStatus["traffic"];
 const DEFAULT_INTERVAL_MS = 10_000;
 // コマンドの失敗や時間切れは、この回数だけ続けたら切断とする（「接続していない」は 1 回で切断。Gateway に届かない間は数えない）。
 const FAILURES_TO_DISCONNECT = 2;
+// 段のトンネルが残っていれば、コマンドの失敗が続いても、この時間までは接続中とみなす。
+const TUNNEL_GRACE_MS = 120_000;
 
 /** 監視が観測した経路の状態。段の状態（確認できたものだけ）と、最後に proxy が受け入れた通信の扱い。 */
 export class ChainObservation {
@@ -104,9 +106,13 @@ export interface MonitorPorts {
   killSwitch(): boolean;
   /** 段の接続を確かめる。「接続していない」は disconnected、確かめられない（失敗・時間切れ）は例外で知らせる。 */
   queryStage(stage: RouteStage): Promise<"connected" | "disconnected">;
+  /** コマンドで確かめられないとき、段のトンネルが残っているかを確かめる。確かめられなければ例外。省略時は残っていないとみなす。 */
+  hasTunnel?(stage: RouteStage): Promise<boolean>;
   applyChain(request: RouteChainRequest): Promise<RouteChainOutcome>;
   /** 切断を検知したときの処理。引数は切れた段の位置（入口から 1 始まり）。遮断か段を外して継続かは、呼び出し先（RouteController.handleDrop）が決める。経路の操作と同じ順番待ちの中で呼ばれる。 */
   handleDisconnected(positions: number[]): Promise<void>;
+  /** 切れた出口だけの経路を、1 回つなぎ直す（次の予定は呼び出し先が保存する）。 */
+  reconnect?(): Promise<void>;
   /** 経路の操作と直列にするための口（本番は routeQueue）。 */
   run<T>(task: () => Promise<T>): Promise<T>;
 }
@@ -119,8 +125,8 @@ export interface MonitorOptions {
 export class ConnectionMonitor {
   private readonly observation: ChainObservation;
   private readonly intervalMs: number;
-  // 段ごとの連続した失敗の数（位置をキーにする）。
-  private readonly failures = new Map<number, number>();
+  // 段ごとの連続した失敗の数と、最初の失敗の時刻（位置をキーにする）。
+  private readonly failures = new Map<number, { count: number; since: number }>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private running = false;
 
@@ -171,11 +177,18 @@ export class ConnectionMonitor {
         return;
       }
     }
-    if (route.intent !== "connected") this.failures.clear();
+    if (route.intent !== "connected") {
+      this.failures.clear();
+      const due = route.reconnect?.nextAt;
+      if (due !== undefined && Date.now() >= Date.parse(due)) {
+        await this.ports.reconnect?.();
+        return;
+      }
+    }
     await sendRouteContent(route, this.ports.killSwitch(), (request) => this.ports.applyChain(request), this.observation);
   }
 
-  // 段を 1 回確かめる。1 回目の失敗は未確認として状態を変えず、続けて失敗したら切断として扱う。
+  // 段を 1 回確かめる。1 回目の失敗は未確認として状態を変えず、続けて失敗したら切断として扱う。ただし、トンネルが残っている間は一定の時間まで未確認のままにする。
   private async inquire(stage: RouteStage): Promise<"connected" | "disconnected" | "unknown"> {
     try {
       const state = await this.ports.queryStage(stage);
@@ -185,9 +198,11 @@ export class ConnectionMonitor {
     } catch (error) {
       // Gateway に届かない（再起動中など）ときは、段の状態を何も示さないため、段の失敗には数えない。
       if (error instanceof GatewayUnreachableError) return "unknown";
-      const count = (this.failures.get(stage.position) ?? 0) + 1;
-      this.failures.set(stage.position, count);
-      if (count < FAILURES_TO_DISCONNECT) return "unknown";
+      const failure = this.failures.get(stage.position) ?? { count: 0, since: Date.now() };
+      failure.count += 1;
+      this.failures.set(stage.position, failure);
+      if (failure.count < FAILURES_TO_DISCONNECT) return "unknown";
+      if (Date.now() - failure.since < TUNNEL_GRACE_MS && (await this.ports.hasTunnel?.(stage).catch(() => false))) return "unknown";
       this.observation.hops.set(stage.position, "disconnected");
       return "disconnected";
     }

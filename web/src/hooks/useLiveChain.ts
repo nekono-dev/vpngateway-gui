@@ -40,7 +40,7 @@ export function useLiveChain(operating: boolean, onChange: () => void): LiveChai
   const latest = useRef(onChange);
   latest.current = onChange;
   // 途中でないときの経路の内容。通信の最大サイズなど、画面に出さないものは比べない。
-  const settled = live.data === undefined || live.data.progress !== undefined ? undefined : JSON.stringify([live.data.state, live.data.traffic, live.data.hops, live.data.reached, live.data.lastDrop]);
+  const settled = live.data === undefined || live.data.progress !== undefined ? undefined : JSON.stringify([live.data.state, live.data.traffic, live.data.hops, live.data.reached, live.data.lastDrop, live.data.reconnect]);
   const seen = useRef<string>();
   useEffect(() => {
     if (settled === undefined) {
