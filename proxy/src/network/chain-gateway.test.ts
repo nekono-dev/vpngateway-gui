@@ -598,7 +598,7 @@ function harness(specs: StageSpec[], options: HarnessOptions = {}): Harness {
     gateway: {
       apply: async (value: unknown) => {
         trace.push("req:begin");
-        const result = await gateway.apply(value);
+        const result = await gateway.apply(value, () => trace.push("before-change"));
         results.push({ result, at: trace.length });
         return result;
       },
@@ -688,5 +688,26 @@ describe("ChainGateway（PUT /net/chain）", () => {
     const h2 = harness(nearExit, { bridgeAddresses: { "vgw-l1": "10.213.0.1", "vgw-l2": "10.213.0.17" } });
     expect((await h2.gateway.apply({ stages: refs(nearExit), length: 3, traffic: "open", openTo: 2 })).status).toBe(200);
     expect(h2.host.table).toEqual(["default via 10.213.0.18 dev vgw-l2", "unreachable default metric 1000"]);
+  });
+
+  it("同じ内容の送り直しでは、通信も DNS 中継も止めない。経路を変えるときと失敗のときは、先に知らせる", async () => {
+    const h = harness(TWO_STAGES);
+    const off = { stages: [], length: 1, traffic: "off" };
+    for (const request of [openRequest(), off]) {
+      h.trace.length = 0;
+      expect((await h.gateway.apply(request)).status).toBe(200);
+      expect(h.trace.indexOf("before-change")).toBeGreaterThan(0);
+      expect(h.trace.indexOf("before-change")).toBeLessThan(h.trace.indexOf("issue:guard:hold"));
+
+      h.trace.length = 0;
+      expect((await h.gateway.apply(request)).status).toBe(200);
+      expect(h.trace).toEqual(["req:begin"]);
+    }
+
+    expect((await h.gateway.apply(openRequest())).status).toBe(200);
+    h.stages[1]!.spec.tunnel = null;
+    h.trace.length = 0;
+    expect((await h.gateway.apply(openRequest())).status).toBe(409);
+    expect(h.trace[1]).toBe("before-change");
   });
 });

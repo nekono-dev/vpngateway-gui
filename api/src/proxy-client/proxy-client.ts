@@ -147,7 +147,9 @@ function isTlsListener(): Promise<boolean> {
     socket.setTimeout(500, () => finish(false));
     socket.once("secureConnect", () => finish(true));
     socket.once("error", (error: NodeJS.ErrnoException) => {
-      const receivedCertificate = socket.getPeerCertificate().raw !== undefined;
+      // 接続できずに終わった socket は、型の定義と違って null を返す（proxy の再起動中など）。
+      const certificate = socket.getPeerCertificate() as ReturnType<typeof socket.getPeerCertificate> | null;
+      const receivedCertificate = certificate?.raw !== undefined;
       const receivedTlsAlert = error.code?.startsWith("ERR_SSL_TLSV1_ALERT") === true || /tlsv1 alert|tls alert/i.test(error.message);
       finish(receivedCertificate || receivedTlsAlert);
     });

@@ -103,7 +103,7 @@ export function createGatewayRequestHandler(
   }
 
   // 経路の内容を実物へ合わせる。本文の検査と処理は ChainGateway が行い、ここは読み取りと応答だけを担う。
-  // 適用の前に DNS 中継を遮断にし、適用の結果に合わせて経路を戻してから応答する（応答を受け取った時点で経路が決まっているように）。
+  // 経路を変え始める前に DNS 中継を遮断にし、適用の結果に合わせて経路を戻してから応答する（応答を受け取った時点で経路が決まっているように）。
   async function handleChain(
     req: IncomingMessage,
     res: ServerResponse,
@@ -119,9 +119,9 @@ export function createGatewayRequestHandler(
     }
     const guarded = (await dependencies.ensureExitSourceGuard?.()) ?? true;
     if (!guarded) audit({ event: "exit_source_guard_failed" });
-    // 適用の前に DNS 中継を遮断にする（適用中に、直前の経路や実回線へ問い合わせが出ないように）。
-    dependencies.dnsRelayController.setRoute({ traffic: "blocked" });
-    const result: ChainApplyResult = await chainGateway.apply(parsed);
+    // 経路を変えている間は DNS 中継を遮断にする（直前の経路や実回線へ問い合わせが出ないように）。
+    // 変更のない適用（API が 10 秒ごとに送り直す）では止めない（名前解決が、そのたびに一瞬失敗するため）。
+    const result: ChainApplyResult = await chainGateway.apply(parsed, () => dependencies.dnsRelayController.setRoute({ traffic: "blocked" }));
     const route = dnsRouteAfterChain(result, chainGateway);
     dependencies.dnsRelayController.setRoute(route.traffic === "open" && !guarded ? { traffic: "blocked" } : route);
     sendJson(res, result.status, result.body);
