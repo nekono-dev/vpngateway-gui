@@ -18,6 +18,8 @@ const APPLY_TIMEOUT_MS = 1500;
  * 目的: 出口の網のアドレスを送信元にした通信を、出口の網・ホスト自身・LAN 宛て以外は破棄する nft スクリプトを作る。
  *      LAN 宛てを通すのは、LAN 内の DNS サーバを上流にする構成のため（外へは出ない）。
  *      迂回の印が付いた通信を通すのは、利用者が実回線から出すと決めた宛先のため。
+ *      LAN 宛ては送信元を LAN 側のアドレスに変える。段の間の網は Docker の internal の網で、変換が付かず、
+ *      そのままでは LAN 内の DNS サーバが応答を返せないため。
  * 入力: lanIface(LAN側インターフェース名), lanSubnet(LANのCIDR)。
  * 出力: `nft -f -` に渡すスクリプト（置き直しても同じ結果になる）。
  * 失敗時の方針: 入力の形式が不正なら例外（規則への不正な埋め込みを防ぐ）。
@@ -36,11 +38,14 @@ export function buildExitSourceGuard(lanIface: string, lanSubnet: string): strin
     `${from} oifname "${lanIface}" ip daddr ${lanSubnet} accept`,
     `${from} meta mark ${BYPASS_FWMARK} accept`,
     `${from} drop`,
+    `add chain inet ${table} postrouting { type nat hook postrouting priority 100 ; policy accept ; }`,
+    `add rule inet ${table} postrouting ip saddr { ${EXIT_NETWORKS} } oifname "${lanIface}" ip daddr ${lanSubnet} masquerade`,
   ].join("\n") + "\n";
 }
 
 /**
- * 目的: 上の規則を置く関数を作る。一度成功したら置き直さず、失敗したら次の呼び出しで再試行する。
+ * 目的: 上の規則を置く関数を作る。外から消されても次の呼び出し（API が 10 秒ごとに経路を送り直す）で戻るよう、毎回置き直す。
+ *      置き直しは 1 回の nft の処理で入れ替わるため、規則の無い瞬間はできない。
  * 出力: 規則が置かれていれば true。false の間、呼び出し側は DNS 中継を遮断のままにする。
  */
 export function createExitSourceGuard(
@@ -49,9 +54,5 @@ export function createExitSourceGuard(
   runNft: (script: string, timeoutMs?: number) => Promise<NftResult> = runNftScript,
 ): () => Promise<boolean> {
   const script = buildExitSourceGuard(lanIface, lanSubnet);
-  let installed = false;
-  return async () => {
-    if (!installed) installed = (await runNft(script, APPLY_TIMEOUT_MS)).exitCode === 0;
-    return installed;
-  };
+  return async () => (await runNft(script, APPLY_TIMEOUT_MS)).exitCode === 0;
 }
