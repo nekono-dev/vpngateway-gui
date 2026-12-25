@@ -27,6 +27,9 @@ export const ChainStatusSchema = Type.Object({
   hops: Type.Array(ChainHopStatusSchema),
   reached: Type.Optional(Type.Integer({ minimum: 1, description: "途中の段までで稼働しているときの、つながっている段の数（入口側から）。全段がつながっていれば付かない" })),
   egress: Type.Optional(Type.Integer({ minimum: 1, description: "いま通信を出している段の位置（途中を含む）。VPN から出していなければ付かない" })),
+  exitOnly: Type.Optional(
+    Type.Object({ position: Type.Integer({ minimum: 1 }) }, { description: "多段でつながらず、出口だけでつないでいるときに付く。position は原因の段の位置（元の経路での位置）" }),
+  ),
   lastDrop: Type.Optional(
     Type.Object({
       position: Type.Integer({ minimum: 1 }),

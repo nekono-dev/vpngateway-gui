@@ -64,7 +64,7 @@ interface Props {
 // 段が無いときの段の一覧（描画のたびに作り直さないため、ここに 1 つだけ置く）。
 const NO_HOPS: HopDraft[] = [];
 // 接続中に段を変えるときの注意（通信の扱い）。
-const TRAFFIC_NOTE = "Kill Switch がオンなら、終わるまで通信を止め、失敗すると止めたままになります。オフなら、つながっている段から通信を続けます。";
+const TRAFFIC_NOTE = "Kill Switch がオンなら、終わるまで通信を止め、失敗すると止めたままになります。「出口だけは保つ」なら、失敗すると出口だけでつなぎます。オフなら、つながっている段から通信を続けます。";
 const REROUTE_NOTE = `変わる段から出口までをつなぎ直します。${TRAFFIC_NOTE}`;
 
 export function App({ onLogout }: Props) {
@@ -112,7 +112,8 @@ export function App({ onLogout }: Props) {
   useEffect(() => {
     if (isWorking || doneNotice.current === undefined) return;
     const reached = data?.chain?.reached;
-    if (reached === undefined) notifySuccess(doneNotice.current);
+    if (data?.chain?.exitOnly !== undefined) notifyError({ summary: "多段でつながらなかったため、出口だけで接続しました" });
+    else if (reached === undefined) notifySuccess(doneNotice.current);
     else notifyError({ summary: `全部の段はつながりませんでした。${reached}段目から通信しています` });
     doneNotice.current = undefined;
   }, [isWorking, data, notifyError, notifySuccess]);
@@ -734,6 +735,7 @@ export function App({ onLogout }: Props) {
               </div>
             ) : null}
             {chainConnected && chain?.lastDrop?.action === "continued" ? <p role="alert" className="restriction route-notice">切れた段を外して続けています。元に戻すには、切断してから接続してください。</p> : null}
+            {chain?.exitOnly !== undefined && !isWorking ? <p role="alert" className="restriction route-notice">{chain.exitOnly.position}段目に問題があり、出口だけでつないでいます。多段に戻すには、切断してから接続してください。</p> : null}
             {reached !== undefined && !isWorking ? (
               <div role="alert" className="restriction route-notice">
                 <span>{reached + 1 === chain?.hops.length ? "出口が" : `${reached + 1}段目から先が`}つながっていません。{chain?.traffic === "blocked" ? "Kill Switch がオンのため、通信を止めています。" : `${reached}段目から通信しています。`}</span>

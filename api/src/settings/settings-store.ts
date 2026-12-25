@@ -13,6 +13,7 @@ const SETTINGS_FILE = process.env.SETTINGS_FILE ?? "/var/lib/vpngwgui/settings.j
 
 const DEFAULT_SETTINGS: UserSettings = {
   killSwitch: true,
+  killSwitchExitFallback: false,
   excludedDomains: [],
   // 透過ゲートウェイと明示的プロキシは少なくとも一方が有効である必要があるため、初期値は透過ゲートウェイを有効にする。
   transparentGatewayEnabled: true,
@@ -154,12 +155,19 @@ function validateVerifyEchoUrl(url: string | undefined): void {
 /**
  * 目的: ゲートウェイへ反映する設定（`POST /net/settings`のボディ）を、ユーザ向け設定から取り出す。
  * 入力: settings(ユーザ向け設定全体)。
- * 出力: 設定の動作検証の項目（`verifyEchoUrl`。検証の実行依頼で個別に渡す）を除いた設定。
+ * 出力: 設定の動作検証の項目（`verifyEchoUrl`。検証の実行依頼で個別に渡す）と、APIだけが使う`killSwitchExitFallback`を除いた設定。
  */
-export function toGatewaySettings(settings: UserSettings): Omit<UserSettings, "verifyEchoUrl"> {
+export function toGatewaySettings(settings: UserSettings): Omit<UserSettings, "verifyEchoUrl" | "killSwitchExitFallback"> {
   const gatewaySettings: Partial<UserSettings> = { ...settings };
   delete gatewaySettings.verifyEchoUrl;
-  return gatewaySettings as Omit<UserSettings, "verifyEchoUrl">;
+  delete gatewaySettings.killSwitchExitFallback;
+  return gatewaySettings as Omit<UserSettings, "verifyEchoUrl" | "killSwitchExitFallback">;
+}
+
+/** 目的: 多段でつながらないとき、出口だけでつなぐ設定か（Kill Switch が有効なときだけ効く）を返す。 */
+export function usesExitFallback(): boolean {
+  const { killSwitch, killSwitchExitFallback } = getSettings();
+  return killSwitch && killSwitchExitFallback;
 }
 
 /**

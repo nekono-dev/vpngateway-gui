@@ -24,6 +24,7 @@ const ACTION_LABELS: Record<string, string> = {
   "route-drop": "経路の段の切断を検知",
   "route-block": "経路の遮断",
   "route-continue": "段を外して継続",
+  "route-exit-only": "出口だけの接続へ切り替え",
 };
 
 /**

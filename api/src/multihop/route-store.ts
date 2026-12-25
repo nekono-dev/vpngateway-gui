@@ -35,6 +35,8 @@ const RouteSchema = Type.Object(
     stageCount: Type.Optional(Type.Integer({ minimum: 1 })),
     // 途中の段までで稼働しているときの、つながっている段の数（入口側から）。全段がつながっているときは付かない。
     reached: Type.Optional(Type.Integer({ minimum: 1 })),
+    // 多段でつながらず、出口だけでつないでいるときの、原因の段の位置（元の経路での位置）。
+    exitOnly: Type.Optional(Type.Object({ position: Type.Integer({ minimum: 1 }) }, { additionalProperties: false })),
     spec: Type.Optional(ChainSpecSchema),
     plan: Type.Optional(Type.Object({ hops: Type.Array(HopPlanSchema), exit: HopPlanSchema }, { additionalProperties: false })),
     lastDrop: Type.Optional(

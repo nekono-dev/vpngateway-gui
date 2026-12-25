@@ -15,10 +15,10 @@ import type { ChainPlan, HopPlan } from "./chain-planner.js";
 import type { ChainSpec } from "./chain-spec.js";
 import { deviceIdFor, macFor } from "./device-service.js";
 import { appendAuditLog } from "../audit-log/audit-log-store.js";
-import { appendRouteAudit, appendStageDropAudit } from "./route-audit.js";
-import { ChainRequestError, routeError, type ExitEstablishResult } from "./chain-service.js";
+import { appendExitOnlyAudit, appendRouteAudit, appendStageDropAudit } from "./route-audit.js";
+import { ChainRequestError, exitPlanAt, routeError, type ExitEstablishResult } from "./chain-service.js";
 import { ChainObservation, liveStages, planPositions, sendRouteContent } from "./connection-monitor.js";
-import { getSettings } from "../settings/settings-store.js";
+import { getSettings, usesExitFallback } from "../settings/settings-store.js";
 import { loadRoute, saveRoute, singleExitRoute, type RouteRecord } from "./route-store.js";
 import { NotAttemptedError, RouteController, type RouteChainRequest, type RouteChainOutcome, type RouteFailureReason, type RoutePorts, type RouteProgressHop, type RouteResult, type RouteStage, type RouteStageCheck } from "./route-controller.js";
 import type { SlotRequest } from "./slot-request.js";
@@ -35,6 +35,8 @@ export interface ExitRouteDeps {
   observation?: ChainObservation;
   // 全体の Kill Switch の設定。既定は設定の保存を読む。
   killSwitch?: () => boolean;
+  // 多段でつながらないとき、出口だけでつなぐか。既定は設定の保存を読む。
+  exitFallback?: () => boolean;
   // 登録済みの入口の段（確立・張り直しの前に、新しい経路に無いものを待機に戻すため）。省略時は無し。
   registeredHops?: () => Promise<RouteStage[]>;
 }
@@ -158,19 +160,6 @@ function toError(reason: RouteFailureReason): Error {
   if (reason === "relogin-required") return new CommandExecutionError("not logged in", -1, "");
   if (reason === "connect-failed") return new CommandExecutionError("connect command failed", -1, "");
   return new ProxyUnavailableError(`route ${reason}`);
-}
-
-// 出口の段の計画（位置を指定）。接続先が無ければ自動接続。
-function exitPlanAt(position: number, providerId: string, locationId: string | undefined): HopPlan {
-  return {
-    position,
-    deviceId: deviceIdFor({ provider: providerId, role: "exit" }),
-    provider: providerId,
-    hopId: "exit",
-    selection: locationId === undefined ? "random" : "manual",
-    onFailure: "blockAll",
-    ...(locationId === undefined ? {} : { locationId }),
-  };
 }
 
 // 出口 1 段（段数 1）の計画。
@@ -316,6 +305,37 @@ export class ExitRoute {
       // 段を外して継続したときは位置が繰り上がるため、旧い位置の観測を消す（保存の意図から正しい状態を返す）。
       this.observation.hops.clear();
     }
+    if (next.intent === "blocked") await this.fallbackToExit(next.plan ?? route.plan, Math.min(...positions));
+  }
+
+  // 多段の経路がつながらず遮断したとき、設定に従って出口だけでつなぐ。出口だけの経路には何もしない。
+  private async fallbackToExit(plan: ChainPlan, position: number): Promise<ConnectionStatus | undefined> {
+    if (plan.hops.length === 0 || !(this.deps.exitFallback ?? usesExitFallback)()) return undefined;
+    return this.establishExitOnly(plan.exit, position);
+  }
+
+  /** 多段の代わりに、出口だけを確立する。確立の途中も失敗の後も、通信は遮断のままにする（失敗したら、保存は呼び出し前の内容のまま）。 */
+  async establishExitOnly(exit: HopPlan, position: number): Promise<ConnectionStatus | undefined> {
+    const ports = new ExitPorts(this.deps, false);
+    const result = await new RouteController(ports).establish({ hops: [], exit: { ...exit, position: 1 } }, true);
+    if (!result.ok) {
+      await this.settle();
+      return undefined;
+    }
+    const { provider, deviceId, locationId } = exit;
+    const status = ports.exitStatus;
+    this.observation.hops.clear();
+    saveRoute({
+      ...singleExitRoute("connected", {
+        provider, deviceId,
+        ...(locationId === undefined ? {} : { locationId }),
+        ...(status?.location === undefined ? {} : { name: status.location }),
+        ...(status?.country === undefined ? {} : { country: status.country }),
+      }),
+      exitOnly: { position },
+    });
+    appendExitOnlyAudit(position);
+    return status ?? { status: "connected" };
   }
 
   /**
@@ -346,6 +366,7 @@ export class ExitRoute {
     // 張り直せなかった。状態は切断、意図は遮断（計画は残す）。
     else saveRoute(this.releases(result, route.multiHop === true) ? { version: 1, intent: "disconnected" } : { ...route, intent: "blocked" });
     await this.settle();
+    if (!result.ok) await this.fallbackToExit(route.plan, result.failure.position);
   }
 
   /** 出口の 1 段の接続（PUT）。失敗は今と同じ種類のエラーで投げる。接続中の多段の入口は保つ。 */
@@ -468,6 +489,9 @@ export class ExitRoute {
     }
     // 確立の最初の段なし off で遮断が外れていることがあるため、保存の意図に従う内容を送り直す（Kill Switch が入なら遮断）。
     await this.settle();
+    // 多段でつながらなければ、設定に従って出口だけでつなぐ。
+    const fallback = await this.fallbackToExit(outcome.plan, result.failure.position);
+    if (fallback !== undefined) return { ok: true, status: fallback };
     const error = ports.failed ? ports.error : toError(result.failure.reason);
     return { ok: false, reason: result.failure.reason, position: result.failure.position, error };
   }

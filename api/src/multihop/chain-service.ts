@@ -9,7 +9,8 @@ import { routeQueue, type OperationQueue } from "./operation-queue.js";
 import { rerouteStart, type RouteFailureReason, type RouteProgressHop } from "./route-controller.js";
 import { loadRoute, saveRoute, type RouteRecord } from "./route-store.js";
 import { ChainObservation } from "./connection-monitor.js";
-import { getSettings } from "../settings/settings-store.js";
+import { deviceIdFor } from "./device-service.js";
+import { getSettings, usesExitFallback } from "../settings/settings-store.js";
 import type { Result } from "./result.js";
 
 // 計画の失敗の理由（固定の語）。拒否は確立の前に行う。
@@ -29,6 +30,8 @@ export interface ChainServiceOptions {
   queue?: OperationQueue;
   observation?: ChainObservation;
   killSwitch?: () => boolean;
+  // 多段でつながらないとき、出口だけでつなぐか。既定は全体の設定。
+  exitFallback?: () => boolean;
   plan?: PlanFunction;
 }
 
@@ -50,6 +53,8 @@ export interface ExitOperations {
   establish(body: ConnectionPutBody, options?: { keepHops: boolean }): Promise<ExitEstablishResult>;
   /** 入口のある経路（計画）を確立する。接続中の経路があれば、全段を張り直す。 */
   establishRoute(input: { plan: ChainPlan; spec: ChainSpec }): Promise<ExitEstablishResult>;
+  /** 多段でつながらない経路の代わりに、出口だけを遮断から確立する。position は原因の段の位置。つながらなければ遮断のまま undefined を返す。 */
+  establishExitOnly(exit: HopPlan, position: number): Promise<ConnectionStatus | undefined>;
   /** 接続中の経路を、位置 from から出口まで張り直す（入口 1 段の変更・追加・削除）。 */
   reroute(input: { plan: ChainPlan; spec: ChainSpec; from: number }): Promise<ExitEstablishResult>;
   /** 途中の段までで稼働している経路の、残りの段をつなぐ。 */
@@ -91,6 +96,19 @@ function assertUniqueHopIds(spec: ChainSpec): void {
   if (new Set(spec.hops.map((hop) => hop.hopId)).size !== spec.hops.length) {
     throw new ChainRequestError(400, "invalid_input", "段の名前（hopId）が重複しています");
   }
+}
+
+/** 出口の段の計画（位置を指定）。接続先が無ければ自動接続。 */
+export function exitPlanAt(position: number, providerId: string, locationId: string | undefined): HopPlan {
+  return {
+    position,
+    deviceId: deviceIdFor({ provider: providerId, role: "exit" }),
+    provider: providerId,
+    hopId: "exit",
+    selection: locationId === undefined ? "random" : "manual",
+    onFailure: "blockAll",
+    ...(locationId === undefined ? {} : { locationId }),
+  };
 }
 
 function toHopStatus(hop: HopPlan, state: "connected" | "disconnected"): ChainHopStatus {
@@ -137,6 +155,7 @@ export function toChainStatus(route: RouteRecord, observation: ChainObservation,
     hops,
     ...(reached === undefined ? {} : { reached }),
     ...(observation.egress === undefined ? {} : { egress: observation.egress }),
+    ...(connected && route.exitOnly !== undefined ? { exitOnly: route.exitOnly } : {}),
     ...(route.lastDrop === undefined ? {} : { lastDrop: route.lastDrop }),
     ...(observation.mtu === undefined ? {} : { mtu: observation.mtu }),
     ...(observation.progress === undefined ? {} : { progress: observation.progress }),
@@ -147,6 +166,7 @@ export class ChainService {
   private readonly queue: OperationQueue;
   private readonly observation: ChainObservation;
   private readonly killSwitch: () => boolean;
+  private readonly exitFallback: () => boolean;
   private readonly plan: PlanFunction;
 
   /** 既定は経路と切替の共通の順番待ち、観測は新しい入れ物、Kill Switch は全体の設定。計画は指定が無ければ常に拒否する（試験用の既定）。 */
@@ -154,6 +174,7 @@ export class ChainService {
     this.queue = options.queue ?? routeQueue;
     this.observation = options.observation ?? new ChainObservation();
     this.killSwitch = options.killSwitch ?? (() => getSettings().killSwitch);
+    this.exitFallback = options.exitFallback ?? usesExitFallback;
     this.plan = options.plan ?? (async () => ({ ok: false, error: { reason: "plan-unavailable", position: 1 } }));
   }
 
@@ -175,7 +196,10 @@ export class ChainService {
     // 計画の時点の提供元。計画は順番待ちの外で作るため、順番待ちに入るまでに提供元が切り替わりうる。
     const planProvider = this.exit.providerId();
     const planned = await this.planWithProgress(spec, []);
-    if (!planned.ok) throw planError(planned.error);
+    if (!planned.ok) {
+      if (await this.connectExitOnly(spec, planned.error, planProvider)) return this.status();
+      throw planError(planned.error);
+    }
     const result = await this.queue.run(() => {
       // 古い提供元の計画で接続しないよう、順番待ちの中で提供元を確かめ直す。
       if (this.exit.providerId() !== planProvider) {
@@ -185,6 +209,16 @@ export class ChainService {
     });
     if (!result.ok) throw routeError(result);
     return this.status();
+  }
+
+  // 入口の段が使えず計画を作れないとき、設定に従って出口だけでつなぐ。つないだら真。
+  // 接続中の経路があるとき（断って接続を保つ）、出口が原因のとき、指定の誤り（隣り合う段が同じ接続先）のときは行わない。
+  private async connectExitOnly(spec: ChainSpec, failure: PlanFailure, provider: string): Promise<boolean> {
+    if (!this.exitFallback() || failure.reason === "adjacent-same-location" || failure.position > spec.hops.length) return false;
+    return this.queue.run(async () => {
+      if (loadRoute().route.intent === "connected" || this.exit.providerId() !== provider) return false;
+      return (await this.exit.establishExitOnly(exitPlanAt(1, provider, spec.exit.locationId), failure.position)) !== undefined;
+    });
   }
 
   // 計画を作る。候補の取得に数秒かかるため、その間も「途中」と分かるようにする（別の操作の途中なら、その状況を残す）。
