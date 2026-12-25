@@ -1885,6 +1885,18 @@ dialog [role="alert"] {
 .route-stop .badge {
   flex: none;
 }
+.route-stop > button {
+  flex: none;
+  min-width: 40px;
+  min-height: 40px;
+}
+.route-editor-actions {
+  display: flex;
+  gap: 8px;
+}
+.route-editor-actions .primary {
+  flex: 1 1 auto;
+}
 .route-stop-text {
   flex: 1 1 auto;
   min-width: 0;

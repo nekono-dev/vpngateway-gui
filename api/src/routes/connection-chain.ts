@@ -1,7 +1,7 @@
-// 責務: 多段経路の接続・切断・状態・入口 1 段の変更・追加を HTTP API として公開する。業務の判断は経路サービスに委ねる。
+// 責務: 多段経路の接続・切断・状態・入口 1 段の変更と追加・段の並べ替えと削除を HTTP API として公開する。業務の判断は経路サービスに委ねる。
 
 import type { FastifyPluginAsyncTypebox } from "@fastify/type-provider-typebox";
-import { ChainChangeSchema, ChainErrorResponseSchema, ChainPositionParamsSchema, ChainRequestSchema, ChainStatusSchema, type ChainChange, type ChainStatus } from "../schemas/connection-chain.js";
+import { ChainArrangeSchema, ChainChangeSchema, ChainErrorResponseSchema, ChainPositionParamsSchema, ChainRequestSchema, ChainStatusSchema, type ChainChange, type ChainStatus } from "../schemas/connection-chain.js";
 import { HopSpecSchema, type ChainSpec, type HopSpec } from "../multihop/chain-spec.js";
 
 export interface ChainRouteService {
@@ -10,6 +10,7 @@ export interface ChainRouteService {
   status(): Promise<ChainStatus>;
   changeHop(position: number, change: ChainChange): Promise<ChainStatus>;
   addHop(hop: HopSpec): Promise<ChainStatus>;
+  arrangeHops(from: readonly string[], to: readonly string[]): Promise<ChainStatus>;
 }
 
 export const registerConnectionChainRoute: FastifyPluginAsyncTypebox<{ service: ChainRouteService }> = async (fastify, options) => {
@@ -58,6 +59,24 @@ export const registerConnectionChainRoute: FastifyPluginAsyncTypebox<{ service: 
       },
     },
     async (request) => options.service.addHop(request.body),
+  );
+
+  // 接続中の経路の段を並べ替える・外す。最初に変わる段から出口までをつなぎ直す。
+  fastify.put(
+    "/v1/connection/chain/hops",
+    {
+      schema: {
+        body: ChainArrangeSchema,
+        response: {
+          200: ChainStatusSchema,
+          400: ChainErrorResponseSchema,
+          409: ChainErrorResponseSchema,
+          422: ChainErrorResponseSchema,
+          502: ChainErrorResponseSchema,
+        },
+      },
+    },
+    async (request) => options.service.arrangeHops(request.body.from, request.body.to),
   );
 
   // 入口 1 段の指定の置き換え。接続中なら位置から出口まで張り直す。拒否の理由（error）と位置（position）は、サービスが返す。

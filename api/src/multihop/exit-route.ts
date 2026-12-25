@@ -379,7 +379,9 @@ export class ExitRoute {
   async reroute(input: { plan: ChainPlan; spec: ChainSpec; from: number }): Promise<ExitEstablishResult> {
     const provider = this.deps.activeProvider();
     const { route: prev } = loadRoute();
-    return this.rerouteFrom(prev, input.plan, input.spec, input.from, true, { connect: true }, provider);
+    // 入口の段が無くなったら、出口だけの接続として保存する（出口の接続先を引き継ぐ）。
+    const { locationId } = input.plan.exit;
+    return this.rerouteFrom(prev, input.plan, input.spec, input.from, input.plan.hops.length > 0, { connect: true, ...(locationId === undefined ? {} : { locationId }) }, provider);
   }
 
   // 保存の経路（前）から、新しい計画へ位置 from から張り直す共通の処理。前の計画が無いときは、新しい計画を全段で確立する。

@@ -23,6 +23,8 @@ interface Props {
   // 段を追加できるか（処理中や、足した段をまだ経路に加えていない間は追加できない）。
   canAdd: boolean;
   onOpen: (id: string) => void;
+  // 段の編集（並べ替えと削除）を始める。段が無い・処理中などで編集できないときは省略する。
+  onEdit?: () => void;
   onAdd: () => void;
   onOpenSaved: () => void;
 }
@@ -49,13 +51,14 @@ function StopText({ stop }: { stop: RouteStop }) {
   );
 }
 
-export function RouteMap({ stops, selectedId, compact, connected, working, canAdd, onOpen, onAdd, onOpenSaved }: Props) {
+export function RouteMap({ stops, selectedId, compact, connected, working, canAdd, onOpen, onEdit, onAdd, onOpenSaved }: Props) {
   const exit = stops[stops.length - 1];
   return (
     <>
       <div className="route-heading">
         <h2>経路</h2>
         {canAdd ? <button type="button" onClick={onAdd}>＋ 段を追加</button> : null}
+        {onEdit ? <button type="button" aria-label="段の並べ替えと削除" onClick={onEdit}>編集</button> : null}
         <button type="button" onClick={onOpenSaved}>保存した経路</button>
       </div>
       {compact ? (

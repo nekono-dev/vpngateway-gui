@@ -22,11 +22,11 @@ export function useRouteDraft(chain: ChainState | undefined, exitProvider: strin
   const synced = useRef("");
   useEffect(() => {
     if (!chain || !exitProvider) return;
-    if (chain.state !== "connected") {
+    if (chain.state !== "connected" || relayHops(chain).length === 0) {
       synced.current = "";
       return;
     }
-    if (relayHops(chain).length === 0 || chain.lastDrop?.action === "continued") return;
+    if (chain.lastDrop?.action === "continued") return;
     const signature = JSON.stringify(chain.hops.map(({ hopId, provider, selection, onFailure, locationId }) => [hopId, provider, selection, onFailure, locationId]));
     if (signature === synced.current) return;
     synced.current = signature;

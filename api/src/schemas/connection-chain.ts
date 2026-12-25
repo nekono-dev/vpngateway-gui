@@ -1,7 +1,7 @@
 // 責務: 多段経路 API の要求・応答を TypeBox で定義する。設計の ChainStatus（位置は入口が 1、通信の扱いを含む）に合わせる。
 
 import { Type, type Static } from "@sinclair/typebox";
-import { ChainSpecSchema, HopFailurePolicySchema, HopProviderSchema } from "../multihop/chain-spec.js";
+import { ChainSpecSchema, HopIdSchema, HopFailurePolicySchema, HopProviderSchema } from "../multihop/chain-spec.js";
 
 const SelectionSchema = Type.Union([Type.Literal("random"), Type.Literal("provider"), Type.Literal("manual")]);
 const StateSchema = Type.Union([Type.Literal("connected"), Type.Literal("disconnected"), Type.Literal("unknown")]);
@@ -62,6 +62,8 @@ export const ChainErrorResponseSchema = Type.Object({
 });
 
 export const ChainRequestSchema = ChainSpecSchema;
+// 段の並べ替えと削除。from は今の並び（画面が見ている並びと実際が違うときに断るための確認）、to は変えた後の並び。どちらも段の名前（hopId）を入口から出口の順に並べる。
+export const ChainArrangeSchema = Type.Object({ from: Type.Array(HopIdSchema), to: Type.Array(HopIdSchema) }, { additionalProperties: false });
 export const ChainPositionParamsSchema = Type.Object({ position: Type.Integer({ minimum: 1 }) });
 // 入口 1 段の指定の置き換え。接続先（manualLocationId）は、手動選択のときだけ使う。ランダム・プロバイダ選択に付けた場合はサービスが hop-read-only で拒否する。
 export const ChainChangeSchema = Type.Object(

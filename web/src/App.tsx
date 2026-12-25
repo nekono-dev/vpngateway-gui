@@ -2,7 +2,7 @@
 // API呼び出しは生成クライアント以外を使わない。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useDashboardPolling, type ConnectionState } from "./hooks/useDashboardPolling";
+import { useDashboardPolling, type ChainState, type ConnectionState } from "./hooks/useDashboardPolling";
 import { ConnectionStatusCard, connectionCardClassName } from "./components/dashboard/ConnectionStatusCard";
 import { GatewayStatusCard } from "./components/dashboard/GatewayStatusCard";
 import { LocationList } from "./components/dashboard/LocationList";
@@ -27,6 +27,7 @@ import {
   postV1ConnectionChain,
   postV1ConnectionChainHops,
   putV1Connection,
+  putV1ConnectionChainHops,
   putV1ConnectionLocationsLocationIdFavorite,
   putV1ProvidersActive,
 } from "./generated/api/default/default";
@@ -44,6 +45,7 @@ import { useLocations } from "./hooks/useLocations";
 import { findCurrentLocationId } from "./locations/current-location";
 import { findCurrentAvailableLocation } from "./locations/current-available-location";
 import { HopPanel } from "./multihop/HopPanel";
+import { RouteEditor } from "./multihop/RouteEditor";
 import { RouteMap, stopElementId, type RouteStop } from "./multihop/RouteMap";
 import { SavedRoutesDialog, type SavedRoute } from "./multihop/SavedRoutesDialog";
 import { describeHopDestination, formatLocationId, hopLocationId, hopProvider, hopsFromChain, matchesRunning, newHop, relayHops, resolveHopProviders, type HopDraft } from "./multihop/route-draft";
@@ -60,6 +62,8 @@ interface Props {
 
 // 段が無いときの段の一覧（描画のたびに作り直さないため、ここに 1 つだけ置く）。
 const NO_HOPS: HopDraft[] = [];
+// 接続中に段を外す・並べ替えるときの注意。
+const REROUTE_NOTE = "変わる段から出口までをつなぎ直します。その間は通信が止まり、失敗すると止めたままになります。";
 
 export function App({ onLogout }: Props) {
   // 利用者が接続先リストで明示的に選んだ接続先ID。未選択の間は、接続中なら現在の接続先、
@@ -79,6 +83,8 @@ export function App({ onLogout }: Props) {
   const isWide = useWideLayout();
   // 直前に削除した段を元に戻すための、削除する前の段の並び。
   const [removed, setRemoved] = useState<{ number: number; hops: HopDraft[] }>();
+  // 経路の画面で、段の並べ替えと削除をしている間は真。
+  const [isArranging, setIsArranging] = useState(false);
   // 接続中に足した、まだ経路に加えていない段。
   const [addedHop, setAddedHop] = useState<HopDraft>();
   const [isSavedOpen, setIsSavedOpen] = useState(false);
@@ -90,14 +96,21 @@ export function App({ onLogout }: Props) {
   const operating = submitting !== undefined || routeBusy !== undefined;
   const progress = useLiveChain(operating, refresh);
   // 途中の処理が終わってから、新しい接続状態が届くまでの間は真（古い状態へ一度戻って見えるのを防ぐ）。
-  const [staleData, setStaleData] = useState<typeof data>();
+  const [staleChain, setStaleChain] = useState<ChainState>();
   const inProgress = operating || progress !== undefined;
   const [wasInProgress, setWasInProgress] = useState(false);
   if (wasInProgress !== inProgress) {
     setWasInProgress(inProgress);
-    setStaleData(inProgress ? undefined : data);
+    setStaleChain(inProgress ? undefined : data?.chain);
   }
-  const isWorking = inProgress || (staleData !== undefined && staleData === data && pollingError === undefined);
+  const isWorking = inProgress || (staleChain !== undefined && staleChain === data?.chain && pollingError === undefined);
+  // 成功の通知は、結果が画面に出てから出す。
+  const doneNotice = useRef<string>();
+  useEffect(() => {
+    if (isWorking || doneNotice.current === undefined) return;
+    notifySuccess(doneNotice.current);
+    doneNotice.current = undefined;
+  }, [isWorking, notifySuccess]);
   // 操作の実行可否。最初の取得が終わるまで（data未取得）は接続先一覧を取得しない。取得に失敗しても
   // `capabilities`はundefinedのまま「制限しない」として扱う（判定できないことを理由に操作を塞がない）。
   const capabilities = data?.capabilities;
@@ -231,9 +244,15 @@ export function App({ onLogout }: Props) {
   }
 
   function removeHop(index: number): void {
-    if (pendingHop) {
+    const hop = hops[index];
+    if (hop === pendingHop) {
       setAddedHop(undefined);
       setOpenedStop(undefined);
+      return;
+    }
+    if (isConnected) {
+      const name = `${index + 1}段目（${stops[index].destination}）`;
+      if (window.confirm(`${name}を経路から外しますか？\n${REROUTE_NOTE}`)) void arrangeHops(hops.filter((item) => item !== hop).map((item) => item.hopId));
       return;
     }
     setRemoved({ number: index + 1, hops: draft.hops });
@@ -336,10 +355,43 @@ export function App({ onLogout }: Props) {
     try {
       const locationId = hopLocationId(hop);
       const response = position === undefined ? await postV1ConnectionChainHops(hop) : await patchV1ConnectionChainHopsPosition(position, { selection: hop.selection, provider: hop.provider, onFailure: hop.onFailure, ...(locationId === undefined ? {} : { manualLocationId: locationId }) });
-      if (response.status === 200) notifySuccess(position === undefined ? "段を経路に加えました" : "段の変更を反映しました");
+      if (response.status === 200) doneNotice.current = position === undefined ? "段を経路に加えました" : "段の変更を反映しました";
       else notifyError(describeApiError(response.status, response.data, `${operation}に失敗しました`));
     } catch (caughtError) {
       notifyError(describeThrownError(caughtError, `${operation}に失敗しました`));
+    } finally {
+      setRouteBusy(undefined);
+      refresh();
+    }
+  }
+
+  /** 段を ids の並び（入口から出口の順。無い段は外す）にする。接続中は、最初に変わる段から出口までつなぎ直す。 */
+  async function arrangeHops(ids: string[]): Promise<void> {
+    setIsArranging(false);
+    setRemoved(undefined);
+    if (!isWide) setOpenedStop(undefined);
+    const arranged = ids.flatMap((id) => draft.hops.filter((hop) => hop.hopId === id));
+    if (!isConnected) {
+      updateDraft({ hops: arranged });
+      return;
+    }
+    if (pendingHop && !ids.includes(pendingHop.hopId)) setAddedHop(undefined);
+    // 経路に入っている段だけを送る（切れて外れた段や、まだ加えていない段は含めない）。
+    const from = relayHops(chain).map((hop) => hop.hopId);
+    const to = ids.filter((id) => from.includes(id));
+    if (from.join() === to.join()) {
+      if (chainConnected) updateDraft({ hops: arranged });
+      return;
+    }
+    setRouteBusy("apply");
+    try {
+      const response = await putV1ConnectionChainHops({ from, to });
+      if (response.status === 200) {
+        updateDraft({ hops: hopsFromChain(response.data) });
+        doneNotice.current = "段の変更を反映しました";
+      } else notifyError(describeApiError(response.status, response.data, "段の変更に失敗しました"));
+    } catch (caughtError) {
+      notifyError(describeThrownError(caughtError, "段の変更に失敗しました"));
     } finally {
       setRouteBusy(undefined);
       refresh();
@@ -351,7 +403,7 @@ export function App({ onLogout }: Props) {
     setRouteBusy("unblock");
     try {
       const response = await deleteV1ConnectionChain();
-      if (response.status === 200) notifySuccess("遮断を解除しました");
+      if (response.status === 200) doneNotice.current = "遮断を解除しました";
       else notifyError(describeApiError(response.status, response.data, "遮断の解除に失敗しました"));
     } catch (caughtError) {
       notifyError(describeThrownError(caughtError, "遮断の解除に失敗しました"));
@@ -433,7 +485,7 @@ export function App({ onLogout }: Props) {
           // 接続は成功済み。判定用の再取得失敗を接続失敗として通知しない。
         }
       }
-      if (!silent) notifySuccess(done);
+      if (!silent) doneNotice.current = done;
       if (connecting && target && !autoConnect) {
         // 以降の既定選択（次回の「前回」）を一覧へ即時反映し、明示的な選択は消して現在の接続先へ戻す。
         const connectedCountry = selectedCountry || singleCities.find((item) => item.id === target.id)?.country;
@@ -667,18 +719,30 @@ export function App({ onLogout }: Props) {
                   <button type="button" disabled={isBusy} onClick={() => { updateDraft({ hops: removed.hops }); setRemoved(undefined); }}>元に戻す</button>
                 </div>
               ) : null}
-              <RouteMap
-                stops={stops}
-                selectedId={isWide ? selectedHop?.hopId ?? "exit" : undefined}
-                compact={isExitOnly && !isWide}
-                connected={connection?.status === "connected"}
-                working={isWorking}
-                canAdd={!isBusy && activeProviderId !== undefined && connection !== undefined && (!isConnected || (chain !== undefined && !pendingHop && chain.lastDrop?.action !== "continued"))}
-                onOpen={openStop}
-                onAdd={addHop}
-                onOpenSaved={() => setIsSavedOpen(true)}
-              />
-              {chainConnected ? <p className="hint">段の削除・並べ替えは、切断してから行えます。</p> : null}
+              {isArranging && !isBusy && hops.length > 0 ? (
+                <RouteEditor
+                  key={hops.map((hop) => hop.hopId).join()}
+                  stops={stops}
+                  fixedId={pendingHop?.hopId}
+                  submitLabel={chainConnected ? "変更を反映" : "決定"}
+                  hint={chainConnected ? REROUTE_NOTE : undefined}
+                  onSubmit={(ids) => void arrangeHops(ids)}
+                  onCancel={() => setIsArranging(false)}
+                />
+              ) : (
+                <RouteMap
+                  stops={stops}
+                  selectedId={isWide ? selectedHop?.hopId ?? "exit" : undefined}
+                  compact={isExitOnly && !isWide}
+                  connected={connection?.status === "connected"}
+                  working={isWorking}
+                  canAdd={!isBusy && activeProviderId !== undefined && connection !== undefined && (!isConnected || (chain !== undefined && !pendingHop && chain.lastDrop?.action !== "continued"))}
+                  onOpen={openStop}
+                  onEdit={isBusy || hops.length === 0 ? undefined : () => { setRemoved(undefined); setIsArranging(true); }}
+                  onAdd={addHop}
+                  onOpenSaved={() => setIsSavedOpen(true)}
+                />
+              )}
               {isExitOnly && !isWide ? (exitNeedsLogin ? exitSettings : exitList) : null}
             </section>
           ) : null}
@@ -706,7 +770,7 @@ export function App({ onLogout }: Props) {
                         : undefined}
                     onChange={(next) => isPending ? setAddedHop(next) : updateDraft({ hops: draft.hops.map((hop, index) => (index === selectedIndex ? next : hop)) })}
                     onMove={isConnected || selectedIndex === 0 ? undefined : () => moveTowardEntry(selectedIndex)}
-                    onRemove={isConnected && !isPending ? undefined : () => removeHop(selectedIndex)}
+                    onRemove={() => removeHop(selectedIndex)}
                   />
                 );
               })() : (

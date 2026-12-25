@@ -16,13 +16,21 @@ const LABELS: Record<StepState, NonNullable<RouteStop["status"]>> = {
   failed: { label: "つながりません", tone: "danger" },
 };
 
-/** 途中の状況を、段の表示に重ねる。状況に無い段は、元の表示のままにする。 */
+/**
+ * 目的: 途中の状況を、段の表示に重ねる。
+ * 出力: つなぎ直した後の並びと番号にした段。経路から外している段は、元の位置に「外しています」と出す。
+ */
 export function withProgress(stops: RouteStop[], progress: ChainProgress | undefined): RouteStop[] {
-  if (!progress) return stops;
-  return stops.map((stop) => {
-    const hop = progress.find((item) => item.hopId === stop.id);
-    return hop ? { ...stop, status: LABELS[hop.state] } : stop;
+  if (!progress || progress.length === 0) return stops;
+  const result = progress.flatMap((hop): RouteStop[] => {
+    const stop = stops.find((item) => item.id === hop.hopId);
+    return stop ? [{ ...stop, title: hop.hopId === "exit" ? stop.title : `${hop.position}段目`, status: LABELS[hop.state] }] : [];
   });
+  stops.forEach((stop, index) => {
+    if (progress.some((hop) => hop.hopId === stop.id)) return;
+    result.splice(index, 0, stop.status?.tone === "ok" ? { ...stop, title: "外す段", status: { label: "外しています", tone: "muted" } } : stop);
+  });
+  return result;
 }
 
 /** 今どの段で何をしているかの文。 */
@@ -32,8 +40,7 @@ export function describeProgress(stops: readonly RouteStop[], progress: ChainPro
     const hop = progress.find((item) => item.state === state);
     if (!hop) return undefined;
     const stop = stops.find((item) => item.id === hop.hopId);
-    const title = hop.hopId === "exit" ? "出口" : `${hop.position}段目`;
-    return stop ? `${title}（${stop.destination}）` : title;
+    return stop ? `${stop.title}（${stop.destination}）` : `${hop.position}段目`;
   };
   const failed = nameOf("failed");
   if (failed) return `${failed}につながらないため、経路を閉じています`;
