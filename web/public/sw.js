@@ -1,6 +1,6 @@
 // 責務: PWAとしてホーム画面追加・オフライン起動を可能にするための最小限のキャッシュのみを行う。
 // /api/* は常に最新の状態を扱う必要があるためキャッシュしない（接続状態のポーリング等）。
-const CACHE_NAME = "vpngateway-gui-shell-v1";
+const CACHE_NAME = "vpngateway-gui-shell-v2";
 const SHELL_ASSETS = ["/", "/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {
