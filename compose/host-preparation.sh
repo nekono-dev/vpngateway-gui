@@ -21,6 +21,8 @@ script_dir=$(CDPATH='' cd -- "$script_path" && pwd)
 . "$script_dir/host-preparation/host-reboot.sh"
 # shellcheck disable=SC1091
 . "$script_dir/host-preparation/slot-worker-service.sh"
+# shellcheck disable=SC1091
+. "$script_dir/host-preparation/web-tls.sh"
 
 usage() { printf '%s\n' '使用方法: host-preparation.sh {check|status|remove|apply [--yes]}'; }
 if [ "$#" -eq 1 ] && [ "$1" = --help ]; then usage; exit 0; fi
@@ -72,6 +74,7 @@ hp_report_docker() {
 case "$command_name" in
   check)
     hp_check_prerequisites || exit 1
+    hp_check_web_tls || exit 1
     hp_load_docker_os
     docker_action=$(hp_docker_assess) || exit 1
     hp_report_docker "$docker_action"
@@ -88,6 +91,7 @@ case "$command_name" in
     ;;
   apply)
     hp_check_prerequisites || hp_error '前提条件を満たさないため apply を中止しました。'
+    hp_check_web_tls || hp_error 'Web の HTTPS の設定が正しくないため apply を中止しました。'
     hp_load_docker_os
     hp_docker_prepare "$apply_yes" || hp_error 'Docker の準備に失敗したため apply を中止しました。Docker 以外のホスト設定は変更していません。'
     docker_action=$(hp_docker_assess) || docker_action=unsupported
@@ -107,6 +111,7 @@ case "$command_name" in
     hp_apply_host_reboot || hp_error 'host reboot の固定実行基盤を適用できませんでした。'
     hp_apply_docker_forward || hp_error 'Docker forwarding の適用に失敗しました。'
     hp_apply_slot_worker || hp_error 'slot worker の常駐 unit を適用できませんでした。'
+    hp_apply_web_tls || hp_error 'Web の証明書を作成できませんでした。'
     ;;
   status|remove)
     # shellcheck disable=SC1091
@@ -136,6 +141,7 @@ case "$command_name" in
         printf '%s\n' 'host-preparation: 常駐処理を止められないため、段コンテナ・網・固定の規則は消しませんでした。' >&2
         hp_remove_result=1
       fi
+      hp_remove_web_tls || hp_remove_result=1
       printf '%s\n' 'Docker・Compose plugin・追加した配布元は残ります。必要なら手動で撤去してください'
       exit "$hp_remove_result"
     fi

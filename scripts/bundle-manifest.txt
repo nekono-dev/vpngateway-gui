@@ -27,3 +27,4 @@ compose/host-preparation/slot-worker.sh
 compose/host-preparation/slot-worker-service.sh
 compose/host-preparation/status.sh
 compose/host-preparation/sysctl.sh
+compose/host-preparation/web-tls.sh
