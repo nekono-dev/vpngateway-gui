@@ -22,5 +22,7 @@ export default defineConfig({
     { name: "stack-api", testMatch: /specs\/api\/.*\.spec\.ts$/, dependencies: ["stack-ui"] },
     // gateway 群: 透過ゲートウェイ（経路と ISP の模擬を使う）
     { name: "gateway", testMatch: /specs\/gateway\/.*\.spec\.ts$/ },
+    // update 群: 自動更新（配布物を /opt/vpngwgui へ設置し、試験用の main へコミットを進めて更新する）
+    { name: "update", testMatch: /specs\/update\/.*\.spec\.ts$/ },
   ],
 });

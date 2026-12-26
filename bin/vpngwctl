@@ -1,0 +1,198 @@
+#!/bin/sh
+# 責務: 製品全体の操作の窓口。設置・起動と停止・状態の確認・ホスト準備・更新・撤去を受け付け、Docker Compose とホストで動く処理（host/）を正しい設定と順番で呼ぶ。
+set -u
+
+usage() {
+  cat <<'USAGE'
+使用方法: vpngwctl <操作>
+  install [--yes]                展開した配布物を /opt/vpngwgui へ設置し、ホスト準備と起動まで行う。
+                                 .env を変えた後の反映にも使う。--yes は Docker の導入・更新への同意を省く
+  uninstall [--purge] [--yes]    停止し、ホスト準備と自動更新の登録を外す。--purge は保存データも消す
+  start / stop                   全体を起動する / 止める（保存データは残る）
+  restart [サービス]             コンテナを再起動する（web・api・proxy）
+  status                         版・コンテナ・ホスト準備・自動更新の状態を表示する
+  logs [docker compose logs の引数]
+  host check | apply [--yes] | status
+                                 ホスト準備だけを確かめる / 適用する / 表示する
+  update [--check | --with-host] main の最新へ更新する。--check は調べるだけ、
+                                 --with-host はホスト準備の変更も適用する
+  auto-update enable [--check-only] | disable | status
+                                 毎週日曜 3:30 の自動更新を登録する / 解除する / 表示する
+  recover                        途中で止まった更新を元へ戻す
+  compose <引数>                 製品の設定で docker compose を呼ぶ（調査用）
+USAGE
+}
+
+install_dir=/opt/vpngwgui
+link=/usr/local/bin/vpngwctl
+root=$(dirname -- "$(dirname -- "$(readlink -f -- "$0")")")
+# 更新の試し作りだけが、別の名前を使う（host/update.sh）。
+project=${VPNGW_PROJECT:-vpngwgui}
+slot_worker=vpngwgui-slot-worker.service
+
+fail() { printf '失敗: %s\n' "$*" >&2; exit 1; }
+bad_usage() { usage >&2; exit 2; }
+require_root() { [ "$(id -u)" -eq 0 ] || fail 'root で実行してください（sudo を付ける）'; }
+
+# 設定値を、環境変数、.env の順に読む（docker compose と同じ優先順位）。
+setting() {
+  printenv "$1" && return
+  sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$root/.env" 2>/dev/null | tail -n 1 | sed 's/[[:space:]]*$//' | tr -d "\"'"
+}
+
+# .env の設定から使う Compose ファイルを決めて、docker compose を呼ぶ。.env の COMPOSE_FILE は使わない。
+compose() {
+  if [ -e "$root/.env" ] && [ ! -r "$root/.env" ]; then fail "$root/.env を読めません（sudo を付ける）"; fi
+  files=$root/deploy/docker-compose.yml
+  for vendor in $(setting VPN_PROVIDERS | tr ',' ' '); do
+    case "$vendor" in *[!a-z0-9-]*) fail "VPN_PROVIDERS の値が正しくありません: $vendor" ;; esac
+    [ -f "$root/vendors/$vendor/compose.yml" ] || fail "VPN_PROVIDERS に、対応していない提供元があります: $vendor"
+    files=$files:$root/vendors/$vendor/compose.yml
+  done
+  if [ "$(setting WEB_HTTPS_ENABLED)" = true ]; then files=$files:$root/deploy/web-tls.yml; fi
+  extra=$(setting VPNGW_EXTRA_COMPOSE_FILES)
+  # まとめてビルドする方式（bake）は、端末がないとホストの網でのビルドを拒否する。
+  # 作成日時入りの付加情報（attestation）は、中身が同じでもイメージの ID を変え、不要な作り直しを起こすため付けない。
+  (cd "$root" && COMPOSE_FILE="$files${extra:+:$extra}" COMPOSE_PATH_SEPARATOR=: COMPOSE_BAKE=false BUILDX_NO_DEFAULT_ATTESTATIONS=1 \
+    docker compose --project-directory "$root" -p "$project" "$@")
+}
+
+# 更新と、ほかの操作が重ならないようにする。
+lock() {
+  exec 8>>/run/vpngwgui-auto-update.lock
+  flock -n 8 || fail '更新か、別の操作が実行中です'
+  [ "$(cat /var/lib/vpngwgui-auto-update/phase 2>/dev/null)" != swapping ] || fail '途中で止まった更新があります。先に sudo vpngwctl recover を実行してください'
+}
+
+require_installed() { [ "$root" = "$install_dir" ] || fail "設置した版から実行してください（先に sudo sh bin/vpngwctl install）"; }
+
+host() { sh "$root/host/prepare.sh" "$@"; }
+updater() { exec sh "$root/host/update.sh" "$@"; }
+
+# 展開した配布物を設置場所へ写す。.env と、運用者が置いたファイルには触れない。前の版の配布物だけにあるファイルは消す。
+place() {
+  [ -f "$root/.bundle-files" ] || fail '配布物を展開したディレクトリから実行してください'
+  mkdir -p "$install_dir" || return 1
+  if [ -f "$install_dir/.bundle-files" ]; then
+    LC_ALL=C comm -23 "$install_dir/.bundle-files" "$root/.bundle-files" | while IFS= read -r stale; do rm -f -- "${install_dir:?}/${stale:?}"; done
+  fi
+  tar -cf - -C "$root" -T "$root/.bundle-files" .bundle-files | tar --no-same-owner -xpf - -C "$install_dir" || return 1
+  if [ -f "$root/.env" ] && [ ! -e "$install_dir/.env" ]; then cp -p "$root/.env" "$install_dir/.env"; fi
+}
+
+# 規則を書き続ける proxy がホスト準備の確認とぶつかるため、API と proxy を止めてから適用し、動いていたものは起動し直す。
+apply_host() {
+  running=$(docker ps -q --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=proxy 2>/dev/null)
+  if [ -n "$running" ]; then compose stop api proxy || return 1; fi
+  host apply "$@"
+  applied=$?
+  if [ -n "$running" ]; then compose up -d --no-build || return 1; fi
+  return "$applied"
+}
+
+install_product() {
+  if [ "$root" != "$install_dir" ]; then
+    place || fail "$install_dir へ設置できません"
+    exec sh "$install_dir/bin/vpngwctl" install "$@"
+  fi
+  mkdir -p "$(dirname "$link")" && ln -sfn "$install_dir/bin/vpngwctl" "$link" || fail "$link を作れません"
+  [ -e "$root/.env" ] || (umask 077 && cp "$root/.env.example" "$root/.env") || fail '.env を作れません'
+  if [ -z "$(setting LAN_IFACE)" ] || [ -z "$(setting VPN_PROVIDERS)" ]; then
+    printf '%s\n' "$root/.env の LAN_IFACE と VPN_PROVIDERS を設定してから、もう一度 sudo vpngwctl install を実行してください。" \
+      "LAN_IFACE の候補: $(ip -o -4 addr show scope global 2>/dev/null | awk '{ print $2 "（" $4 "）" }' | tr '\n' ' ')" \
+      "VPN_PROVIDERS の候補: $(cd "$root/vendors" && ls -d -- */ | tr -d / | tr '\n' ' ')" >&2
+    exit 1
+  fi
+  # 動いている間に新しいイメージを作り、止まる時間を短くする。Docker が無い初回は、ホスト準備の後に作る。
+  built=0
+  if docker compose version >/dev/null 2>&1; then compose build || fail 'イメージを作れません'; built=1; fi
+  apply_host "$@" || fail 'ホスト準備を適用できません'
+  if [ "$built" = 0 ]; then compose build || fail 'イメージを作れません'; fi
+  compose up -d --no-build --remove-orphans || fail '起動できません'
+  sh "$root/host/update.sh" refresh || fail '更新の復旧処理を登録できません'
+  printf '設置しました。状態の確認: sudo vpngwctl status\n'
+}
+
+# 段コンテナは Compose の管理外で、保存領域を使い続けるため、ここで消す。起動時に API が作り直す。
+stop_product() {
+  compose down --remove-orphans || return 1
+  systemctl stop "$slot_worker" 2>/dev/null || :
+  docker ps -aq --filter label=vpngwgui.slot | xargs -r docker rm -f >/dev/null
+}
+
+uninstall_product() {
+  if [ "$purge" = 1 ] && [ "$yes" = 0 ]; then
+    [ -t 0 ] || fail '保存データの削除に同意する --yes を付けてください'
+    printf '管理者・設定・VPN のログイン・監査ログを全て消します。元に戻せません。続けるには yes と入力してください: '
+    read -r answer
+    [ "$answer" = yes ] || fail '中止しました。何も変更していません'
+  fi
+  sh "$root/host/update.sh" remove || fail '自動更新の登録を外せません'
+  stop_product || fail '停止できません'
+  host remove || fail 'ホスト準備を解除できません'
+  if [ "$purge" = 1 ]; then
+    for label in "com.docker.compose.project=$project" vpngwgui.slot; do
+      docker volume ls -q --filter "label=$label" | xargs -r docker volume rm >/dev/null || fail '保存データを消せません'
+    done
+    # 更新の控えにも、API の保存データが入っている。
+    rm -rf /var/lib/vpngwgui-auto-update
+  fi
+  rm -f "$link"
+  printf '撤去しました。設定（.env）と配布物は %s に残っています。不要なら削除してください\n' "$install_dir"
+}
+
+show_status() {
+  printf '版: %s\n' "$(cat "$root/.bundle-version" 2>/dev/null || printf '不明')"
+  printf '\n[コンテナ]\n'
+  compose ps -a
+  printf '\n[段コンテナ（VPN の接続）]\n'
+  docker ps -a --filter label=vpngwgui.slot --format '{{.Names}}  {{.Image}}  {{.Status}}'
+  printf '\n[ホスト準備]\n'
+  host status
+  printf '\n[自動更新]\n'
+  sh "$root/host/update.sh" status
+}
+
+[ "$#" -ge 1 ] || bad_usage
+command=$1
+shift
+case "$command" in
+  help|--help|-h) usage ;;
+  compose) compose "$@" ;;
+  logs) compose logs "$@" ;;
+  install)
+    case "$*" in ''|--yes) ;; *) bad_usage ;; esac
+    require_root; lock; install_product "$@"
+    ;;
+  uninstall)
+    purge=0; yes=0
+    for option in "$@"; do case "$option" in --purge) purge=1 ;; --yes) yes=1 ;; *) bad_usage ;; esac; done
+    require_root; require_installed; lock; uninstall_product
+    ;;
+  start)
+    [ "$#" -eq 0 ] || bad_usage
+    require_root; require_installed; lock
+    systemctl start "$slot_worker" || fail '段コンテナの常駐処理を起動できません（先に sudo vpngwctl install）'
+    compose up -d --no-build
+    ;;
+  stop) [ "$#" -eq 0 ] || bad_usage; require_root; require_installed; lock; stop_product ;;
+  restart) require_root; require_installed; lock; compose restart "$@" ;;
+  status) [ "$#" -eq 0 ] || bad_usage; require_root; show_status ;;
+  host)
+    case "$*" in
+      check|status) require_root; host "$@" ;;
+      apply|'apply --yes') require_root; require_installed; lock; shift; apply_host "$@" ;;
+      *) bad_usage ;;
+    esac
+    ;;
+  update)
+    require_installed
+    case "$*" in '') updater run ;; --check) updater check ;; --with-host) updater run --with-host ;; *) bad_usage ;; esac
+    ;;
+  auto-update)
+    require_installed
+    case "$*" in enable|'enable --check-only'|disable|status) updater "$@" ;; *) bad_usage ;; esac
+    ;;
+  recover) [ "$#" -eq 0 ] || bad_usage; updater recover ;;
+  *) bad_usage ;;
+esac

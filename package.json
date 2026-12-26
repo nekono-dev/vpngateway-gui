@@ -3,19 +3,20 @@
   "private": true,
   "version": "0.0.0",
   "workspaces": [
-    "web",
-    "api",
-    "proxy"
+    "services/web",
+    "services/api",
+    "services/proxy"
   ],
   "scripts": {
-    "build": "npm run build -w proxy && npm run build -w api && npm run build -w web",
+    "build": "npm run build -w services/proxy && npm run build -w services/api && npm run build -w services/web",
     "pretest": "npm run generate:api-client",
-    "test": "npm run test:unit && npm run test:shell && npm run test:screens -w web && npm run test:e2e",
-    "test:unit": "npm run test -w proxy && npm run test -w api && npm run test -w web && npm run test:server -w web",
-    "test:shell": "sh compose/host-preparation/tests/run.sh && sh scripts/test-compose-bundle.sh",
-    "export-openapi": "npm run export-openapi -w api",
-    "generate:api-client": "npm run export-openapi && npm run generate:api-client -w web",
+    "test": "npm run test:unit && npm run test:shell && npm run test:screens -w services/web && npm run test:e2e && npm run test:e2e:update",
+    "test:unit": "npm run test -w services/proxy && npm run test -w services/api && npm run test -w services/web && npm run test:server -w services/web",
+    "test:shell": "sh host/prepare/tests/run.sh && sh scripts/test-compose-bundle.sh",
+    "export-openapi": "npm run export-openapi -w services/api",
+    "generate:api-client": "npm run export-openapi && npm run generate:api-client -w services/web",
     "test:e2e": "sh e2e/hosted/container/run.sh",
+    "test:e2e:update": "E2E_GROUPS=update sh e2e/hosted/container/run.sh",
     "test:vendor-live": "tsx e2e/vendor-live/main.ts"
   },
   "devDependencies": {

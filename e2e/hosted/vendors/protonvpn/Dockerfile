@@ -6,13 +6,13 @@
 FROM node:22-bookworm-slim AS build
 WORKDIR /repo
 COPY package.json package-lock.json ./
-COPY web/package.json web/package.json
-COPY api/package.json api/package.json
-COPY proxy/package.json proxy/package.json
+COPY services/web/package.json services/web/package.json
+COPY services/api/package.json services/api/package.json
+COPY services/proxy/package.json services/proxy/package.json
 RUN npm ci --no-audit --no-fund
-COPY proxy proxy
+COPY services/proxy services/proxy
 COPY tsconfig.base.json tsconfig.base.json
-RUN npm run build -w proxy
+RUN npm run build -w services/proxy
 COPY e2e/hosted/vendors/mock-cli e2e/hosted/vendors/mock-cli
 RUN ./node_modules/.bin/esbuild e2e/hosted/vendors/mock-cli/main.ts --bundle --platform=node --format=esm --target=node22 --outfile=/out/mockvpn.mjs
 
@@ -26,7 +26,7 @@ RUN apt-get update \
   && printf 'vpngwgui ALL=(root) NOPASSWD: /usr/bin/ip, /usr/sbin/ip, /sbin/ip, /usr/bin/wg, /usr/sbin/nft\n' > /etc/sudoers.d/vpngwgui-mock \
   && chmod 0440 /etc/sudoers.d/vpngwgui-mock
 WORKDIR /app
-COPY --from=build /repo/proxy/dist ./dist
+COPY --from=build /repo/services/proxy/dist ./dist
 COPY --from=build /out/mockvpn.mjs /opt/mock/mockvpn.mjs
 COPY vendors /opt/mock/vendors
 # 許可されたバイナリのパス（RUNNER_ALLOWED_BINARY）に、モック CLI の呼び出し名を置く

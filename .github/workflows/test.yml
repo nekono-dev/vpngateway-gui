@@ -49,11 +49,15 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run generate:api-client
-      - run: npm run test:screens -w web
+      - run: npm run test:screens -w services/web
 
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        script: ["test:e2e", "test:e2e:update"]
     steps:
       - uses: actions/checkout@v7
       # GitHub の Ubuntu は、wg コマンドが読めるファイルを AppArmor で絞っている。試験用のコンテナの中の wg にも効き、
@@ -62,14 +66,14 @@ jobs:
         run: |
           sudo aa-status | grep -w wg || true
           if [ -f /etc/apparmor.d/wg ]; then sudo apparmor_parser -R /etc/apparmor.d/wg; fi
-      - run: npm run test:e2e
+      - run: npm run ${{ matrix.script }}
       - name: AppArmor の拒否の記録
         if: failure()
         run: sudo dmesg | grep -i 'apparmor="DENIED"' | tail -20 || true
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: e2e-hosted
+          name: e2e-hosted-${{ strategy.job-index }}
           path: e2e/artifacts/hosted
           if-no-files-found: ignore
 
@@ -79,11 +83,9 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
-      - run: docker compose build
+      - run: sh bin/vpngwctl compose build
         env:
-          # まとめてビルドする方式（bake）は、端末がないとホストの網でのビルドを拒否するため使わない。
-          COMPOSE_BAKE: "false"
-          COMPOSE_FILE: docker-compose.yml:vendors/adguardvpn/compose.yml:vendors/protonvpn/compose.yml
+          VPN_PROVIDERS: adguardvpn,protonvpn
 
   main-ready:
     if: always()

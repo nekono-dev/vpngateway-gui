@@ -3,7 +3,7 @@
 
 import { request } from "node:https";
 
-/** 検証サーバの既定の verifyEchoUrl と同じ（api/src/settings/settings-store.ts）。 */
+/** 検証サーバの既定の verifyEchoUrl と同じ（services/api/src/settings/settings-store.ts）。 */
 export const PUBLIC_IP_URL = "https://api.ipify.org";
 
 /**

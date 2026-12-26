@@ -4,10 +4,10 @@ dist-server/
 *.tsbuildinfo
 
 # APIサーバが自動生成するOpenAPI仕様（ビルド時生成）
-api/openapi.json
+services/api/openapi.json
 
 # orvalが自動生成するAPIクライアント（手動編集禁止、ビルド時生成）
-web/src/generated/
+services/web/src/generated/
 
 # ユーザ向け設定・監査ログ永続化ファイル（ローカル実行時にホストへ書き出す場合）
 *.local.json
