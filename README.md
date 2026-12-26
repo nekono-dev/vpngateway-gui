@@ -294,6 +294,8 @@ npm run build
 
 結合テストは、使い捨てのコンテナ（試験用ホスト）の中で流します。このコンテナは systemd と Docker を内蔵し、強い権限（privileged）で起動します。経路・ネットワーク名前空間・nftables・ホスト準備の変更はコンテナの中だけで起き、実行したマシンには残りません。試験の成果物（スクリーンショット・診断）は `e2e/artifacts/hosted/` に取り出します。初回は試験用ホストのイメージを作るため時間がかかります。
 
+PR と `main` への反映のたびに、GitHub Actions（`.github/workflows/test.yml`）が同じテストと、arm64 でのイメージの作成を実行します。全て合格すると `main-ready` が成功になります。
+
 | コマンド | 実行するテスト |
 |---|---|
 | `npm run test:unit` | proxy・API・Web の単体テスト |
