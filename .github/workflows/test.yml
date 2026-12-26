@@ -72,6 +72,8 @@ jobs:
       - uses: actions/checkout@v7
       - run: docker compose build
         env:
+          # まとめてビルドする方式（bake）は、端末がないとホストの網でのビルドを拒否するため使わない。
+          COMPOSE_BAKE: "false"
           COMPOSE_FILE: docker-compose.yml:vendors/adguardvpn/compose.yml:vendors/protonvpn/compose.yml
 
   main-ready:
