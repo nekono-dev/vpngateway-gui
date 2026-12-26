@@ -181,6 +181,8 @@ test("入れ替えの途中で強制終了しても、起動時の復旧で元�
   await expect.poll(() => work("phase") === "swapping" && work("data_saved") === "1", { timeout: 180_000, intervals: [100] }).toBe(true);
   sudo("sh", "-c", "pkill -KILL -f '^sh /opt/vpngwgui/' ; pkill -KILL -f '[c]ompose --project-directory /opt/vpngwgui' ; true");
   await running;
+  // 残った子の処理（tar や sync）は、終わるまで排他ロックを握っている。本当の停電と同じく、全部いなくなってから復旧を始める。
+  sudo("flock", "-w", "30", "/run/vpngwgui-auto-update.lock", "true");
   expect(work("phase")).toBe("swapping");
   expect(await systemctlStart("vpngwgui-auto-update-recover.service")).toBe(0);
   expect(lastResult()).toContain("rolled_back");

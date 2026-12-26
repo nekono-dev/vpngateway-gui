@@ -57,6 +57,22 @@ compose() {
     docker compose --project-directory "$root" -p "$project" "$@")
 }
 
+# イメージを 1 つずつ作り、配布元の一時的な障害に備えて 3 回まで試す（install と、host/update.sh が使う）。
+# build の --quiet は使わない。Compose の版によっては、端末がないとホストの網でのビルドを拒否する。
+build_images() {
+  names=$(compose config --format json | jq -r '.services | to_entries[] | select(.value.build != null) | .key')
+  [ -n "$names" ] || return 1
+  for name in $names; do
+    printf 'イメージを作ります: %s\n' "$name"
+    attempt=1
+    until compose --progress quiet build "$name"; do
+      if [ "$attempt" -ge 3 ]; then printf 'イメージを作れませんでした: %s\n' "$name" >&2; return 1; fi
+      attempt=$((attempt + 1))
+      sleep 10
+    done
+  done
+}
+
 # 更新と、ほかの操作が重ならないようにする。
 lock() {
   exec 8>>/run/vpngwgui-auto-update.lock
@@ -105,9 +121,9 @@ install_product() {
   fi
   # 動いている間に新しいイメージを作り、止まる時間を短くする。Docker が無い初回は、ホスト準備の後に作る。
   built=0
-  if docker compose version >/dev/null 2>&1; then compose build || fail 'イメージを作れません'; built=1; fi
+  if docker compose version >/dev/null 2>&1; then build_images || fail 'イメージを作れません'; built=1; fi
   apply_host "$@" || fail 'ホスト準備を適用できません'
-  if [ "$built" = 0 ]; then compose build || fail 'イメージを作れません'; fi
+  if [ "$built" = 0 ]; then build_images || fail 'イメージを作れません'; fi
   compose up -d --no-build --remove-orphans || fail '起動できません'
   sh "$root/host/update.sh" refresh || fail '更新の復旧処理を登録できません'
   printf '設置しました。状態の確認: sudo vpngwctl status\n'
@@ -159,6 +175,8 @@ shift
 case "$command" in
   help|--help|-h) usage ;;
   compose) compose "$@" ;;
+  # 更新（host/update.sh）が、新しい版の作り方で作るために呼ぶ。
+  build) [ "$#" -eq 0 ] || bad_usage; build_images ;;
   logs) compose logs "$@" ;;
   install)
     case "$*" in ''|--yes) ;; *) bad_usage ;; esac
