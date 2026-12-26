@@ -37,6 +37,10 @@ cat > "$tree/compose/host-preparation/slot-worker-service.sh" <<'SLOT'
 hp_apply_slot_worker() { printf 'slot-worker\n' >> "$record"; [ "${FAIL-}" != slot-worker ]; }
 hp_remove_slot_worker() { :; }
 SLOT
+cat > "$tree/compose/host-preparation/web-tls.sh" <<'TLS'
+hp_check_web_tls() { printf 'web-tls-check\n' >> "$record"; }
+hp_apply_web_tls() { printf 'web-tls\n' >> "$record"; }
+TLS
 cat > "$tree/compose/host-preparation/state.sh" <<'STATE'
 hp_state_initialize() { printf 'state\n' >> "$record"; mkdir -p "$hp_state_dir"; }
 STATE
@@ -65,6 +69,7 @@ expect_calls() {
 run_case ok
 [ "$(grep -Fc 'Docker Engine 28.0.0 と Compose plugin を確認しました。' "$temporary/output")" -eq 1 ]
 expect_calls 'static
+web-tls-check
 docker-prepare
 docker-assess
 firewall-backend
@@ -74,5 +79,6 @@ sysctl
 boot-guard
 host-reboot
 docker-forward
-slot-worker'
+slot-worker
+web-tls'
 printf '%s\n' 'apply-order: OK'

@@ -106,34 +106,63 @@ VPN の経路の各段は、段コンテナ（その段を動かす Docker コ�
 
 ## Web の HTTPS
 
-既定では、ブラウザと Web の間は HTTP です。HTTPS にするには、Web 用の証明書と秘密鍵を用意し、`compose/web-tls.yml` を追加します。
-
-サーバの内部の通信（Web から API、API から Gateway）は、同じサーバの中だけで行うため暗号化しません。API のポートはサーバの外へ公開しません。
-
-証明書と秘密鍵は運用者が準備し、Compose に読み取り専用 mount します。秘密鍵をリポジトリや `.env` に置かず、ホスト上の保護された場所へ保存してください。`.env` にはファイルのホストパスを設定します。
-
-Web・API・Gateway（proxy）のコンテナは、いずれも UID・GID 10001 で動きます（proxy は起動時に root で共有 volume を整えたあと、UID・GID 10001 へ降格します）。Web 用の証明書・秘密鍵は、この UID から読める権限にしてください。読めない場合、Web は起動に失敗します。
-
-```sh
-# 例: 鍵を root 所有・グループ 10001 で読み取りだけ許可する
-sudo chown root:10001 /etc/vpngwgui/tls /etc/vpngwgui/tls/*.crt /etc/vpngwgui/tls/*.key
-sudo chmod 0750 /etc/vpngwgui/tls
-sudo chmod 0640 /etc/vpngwgui/tls/*.crt /etc/vpngwgui/tls/*.key
-```
-
-設定例です。証明書は PEM 形式とし、`WEB_PORT` は HTTPS 用に利用可能なポート（例: `8443`）を指定します。
+既定では、ブラウザと Web の間は HTTP です。HTTPS にするには、`.env` で `compose/web-tls.yml` を追加し、`WEB_HTTPS_ENABLED=true` を設定します。
 
 ```dotenv
 COMPOSE_FILE=docker-compose.yml:vendors/adguardvpn/compose.yml:compose/web-tls.yml
 WEB_HTTPS_ENABLED=true
-WEB_PORT=8443
+WEB_PORT=443
+```
+
+証明書は次のどちらかを使います。
+
+| 方式 | `.env` の設定 | 証明書の用意 |
+|---|---|---|
+| 自動作成 | 証明書のパスを書かない | `apply` がサーバごとに作り、`/etc/vpngwgui/tls/auto` に保存します。 |
+| 外部の証明書 | `WEB_TLS_CERT_HOST_PATH` と `WEB_TLS_KEY_HOST_PATH` を両方書く | 運用者が発行・更新・保管します。 |
+
+設定を変えたら、次の順に反映します。
+
+```sh
+sudo compose/host-preparation.sh apply
+sudo docker compose -p vpngwgui config --quiet
+sudo docker compose -p vpngwgui up -d --build --force-recreate web
+```
+
+サーバの内部の通信（Web から API、API から Gateway）は、同じサーバの中だけで行うため暗号化しません。API のポートはサーバの外へ公開しません。
+
+### 自動作成した証明書
+
+`openssl` が必要です。`apply` は、このサーバ専用の認証局（証明書の発行元）と、Web 用の証明書を作ります。証明書は、サーバのホスト名、`<ホスト名>.local`、`LAN_IFACE` の IPv4 アドレスで使えます。それ以外の名前で開く場合は、外部の証明書を使ってください。
+
+警告なしで開くには、`/etc/vpngwgui/tls/auto/ca.crt` を端末へ渡し、信頼する設定にします。`ca.key` は秘密の鍵なので、渡さないでください。
+
+- iPhone・iPad: `ca.crt` を AirDrop やメールで渡して開き、「設定」→「一般」→「VPN とデバイス管理」でインストールします。続けて「設定」→「一般」→「情報」→「証明書信頼設定」でオンにします。信頼していないと、ホーム画面に追加したときのアイコンが頭文字になることがあります。
+- そのほかの端末: OS またはブラウザの証明書の設定で、信頼する認証局として追加します。
+
+証明書の期限は 820 日です。更新するには `apply` を実行し、Web を作り直します。`apply` は、期限まで 30 日を切ったときと、ホスト名やアドレスが変わったときだけ証明書を作り直します。認証局は 10 年有効で、使える限り同じものを使うため、通常は端末の設定をやり直す必要はありません。ホスト名を変えたときなど、認証局も作り直した場合は、`apply` が `ca.crt` の場所を表示します。
+
+`remove` は、自動で作った認証局と証明書を削除します。外部の証明書は削除しません。
+
+### 外部の証明書
+
+証明書は PEM 形式とし、開くときに使う名前または IP アドレスを SAN（証明書に書かれた、使える名前とアドレスの一覧）に含めてください。中間証明書がある場合は、証明書のファイルの後ろに続けて入れます。
+
+```dotenv
 WEB_TLS_CERT_HOST_PATH=/etc/vpngwgui/tls/web.crt
 WEB_TLS_KEY_HOST_PATH=/etc/vpngwgui/tls/web.key
 ```
 
-ブラウザは `https://<サーバーのアドレス>:8443` で接続します。証明書の SAN はアクセスする名前または IP アドレスに一致させてください。
+秘密鍵はリポジトリや `.env` に置かず、ホスト上の保護された場所へ保存してください。Web のコンテナは UID・GID 10001 で動くため、この GID から読める権限にします。読めない場合、Web は起動に失敗します。
 
-証明書の発行・更新・安全な保管は運用者が行います。HTTPS の有効化・無効化や fragment の変更後は、必ず `config --quiet` で構成を確認してサービスを再作成してください。
+```sh
+# 例: 鍵を root 所有・グループ 10001 で読み取りだけ許可する
+sudo chown root:10001 /etc/vpngwgui/tls /etc/vpngwgui/tls/web.crt /etc/vpngwgui/tls/web.key
+sudo chmod 0750 /etc/vpngwgui/tls
+sudo chmod 0640 /etc/vpngwgui/tls/web.crt /etc/vpngwgui/tls/web.key
+```
+
+証明書のファイルを入れ替えたあとは、Web を作り直して反映します。
 
 ## 更新
 

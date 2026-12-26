@@ -38,6 +38,14 @@ describe("Web same-origin API proxy", () => {
     expect(response.body).toEqual({ url: "/v1/probe?mode=ready", method: "GET" });
   });
 
+  it("存在しないファイルには、画面の HTML ではなく 404 を返す", async () => {
+    const web = await startWebServer({}, { port: 0, host: "127.0.0.1" });
+    runningServers.push(web);
+    const webPort = (web.server.address() as AddressInfo).port;
+
+    expect((await httpRequestJson(webPort, "/apple-touch-icon.png?v=1")).statusCode).toBe(404);
+  });
+
 });
 
 function request(requester: typeof httpRequest | typeof httpsRequest, port: number): Promise<{ statusCode: number }> {

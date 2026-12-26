@@ -37,7 +37,10 @@ export async function startWebServer(
   });
   app.register(fastifyStatic, { root: staticRoot, index: "index.html" });
   app.setNotFoundHandler((request, reply) => {
-    if (request.method === "GET" && !request.url.startsWith("/api")) {
+    // 拡張子の付いたパスはファイルの要求とみなし、無ければ 404 を返す。
+    // 画面の HTML を返すと、iPhone が探しに来るアイコン（/apple-touch-icon.png など）を「ある」と誤解させる。
+    const isFile = /\.[^/]+$/.test(request.url.split("?")[0] ?? "");
+    if (request.method === "GET" && !request.url.startsWith("/api") && !isFile) {
       reply.sendFile("index.html");
       return;
     }
