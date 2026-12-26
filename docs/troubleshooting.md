@@ -13,6 +13,8 @@ sudo vpngwctl host check
 | `install` が「LAN_IFACE と VPN_PROVIDERS を設定してから」で止まる | `/opt/vpngwgui/.env` に 2 つの項目を書き、もう一度実行します |
 | `install` が `daemon.json` で止まる | [ホスト準備で変わるもの](install.md#ホスト準備で変わるもの) に従い、設定を足して Docker を再起動します |
 | Web UI が開かない | `WEB_PORT` と、`status` の `web` の状態を確かめます。HTTPS で外部の証明書を使うときは、鍵を GID 10001 から読めるかも確かめます |
+| iPhone・iPad のホーム画面のアイコンが頭文字になる | 自前の認証局の証明書で HTTPS にしていると起きます。[Web の HTTPS](configuration.md#web-の-https) を見てください |
+| HTTPS から HTTP に変えた後、ログインできない | ブラウザに残った、以前の HTTPS のログイン情報が妨げている場合があります。ブラウザで、このサイトのデータを消します |
 | LAN の機器の通信が止まる | Web UI で VPN の接続を確かめます。Kill Switch がオンなら、VPN が切れている間は止まるのが正しい動作です |
 | サーバを起動すると Docker も起動しない | 起動の途中の通信を止める処理に失敗しています。`systemctl status vpngwgui-boot-guard.service` を確かめます |
 | 「途中で止まった更新があります」と出る | `sudo vpngwctl recover` で元の版へ戻します |
