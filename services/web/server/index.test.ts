@@ -43,7 +43,7 @@ describe("Web same-origin API proxy", () => {
     runningServers.push(web);
     const webPort = (web.server.address() as AddressInfo).port;
 
-    expect((await httpRequestJson(webPort, "/apple-touch-icon.png?v=1")).statusCode).toBe(404);
+    expect((await httpRequestJson(webPort, "/missing.png?v=1")).statusCode).toBe(404);
   });
 
 });
