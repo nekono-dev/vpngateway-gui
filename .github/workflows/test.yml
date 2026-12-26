@@ -56,7 +56,16 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+      # GitHub の Ubuntu は、wg コマンドが読めるファイルを AppArmor で絞っている。試験用のコンテナの中の wg にも効き、
+      # モックの VPN が鍵を読めなくなるため、この使い捨ての実行環境でだけ外す。
+      - name: wg の AppArmor の制限を外す
+        run: |
+          sudo aa-status | grep -w wg || true
+          if [ -f /etc/apparmor.d/wg ]; then sudo apparmor_parser -R /etc/apparmor.d/wg; fi
       - run: npm run test:e2e
+      - name: AppArmor の拒否の記録
+        if: failure()
+        run: sudo dmesg | grep -i 'apparmor="DENIED"' | tail -20 || true
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
