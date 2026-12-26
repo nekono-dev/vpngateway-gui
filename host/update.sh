@@ -126,15 +126,7 @@ build_next() {
   if ! compose_next config --quiet; then record failed '新しい版の Compose 設定が、今の .env で読めません'; return 1; fi
   services=$(compose_next config --format json | jq -r '.services | to_entries[] | select(.value.build != null) | .key')
   if [ -z "$services" ]; then record failed '作るイメージがありません'; return 1; fi
-  for service in $services; do
-    log "イメージを作ります: $service"
-    # 1 つずつ作り、通信の失敗に備えて 3 回まで試す。
-    attempt=1
-    until compose_next build --quiet "$service"; do
-      if [ "$attempt" -ge 3 ]; then record failed "イメージを作れませんでした（$service）"; return 1; fi
-      attempt=$((attempt + 1))
-    done
-  done
+  if ! VPNGW_PROJECT=$next_project sh "$stage/bin/vpngwctl" build; then record failed 'イメージを作れませんでした'; return 1; fi
 }
 
 # 戻すための控え: 設置場所の全ファイルと、今のイメージ。API の保存データは、API を止めてから取る。
