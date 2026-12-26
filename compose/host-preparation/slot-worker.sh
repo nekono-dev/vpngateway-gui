@@ -319,8 +319,9 @@ ensure_slot() {
     set -- "$@" -v "$volume_name:$volume_path"
   done
   for device_path in $runtime_devices; do set -- "$@" --device "$device_path"; done
-  # 設定（イメージと引数）の印。
-  spec=$(printf '%s\n' "$runtime_image" "$@" | sha256sum)
+  # 設定（イメージと引数）の印。同じ名前のまま中身が新しくなったイメージでも作り直すよう、イメージの ID を含める。
+  if ! query image inspect -f '{{.Id}}' "$runtime_image"; then reason='slot image could not be inspected'; return 1; fi
+  spec=$(printf '%s\n' "$runtime_image" "$query_output" "$@" | sha256sum)
   spec=${spec%% *}
   query inspect -f '{{.Id}}' "$container"
   container_state=$?

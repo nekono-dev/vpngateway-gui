@@ -143,12 +143,21 @@ export class DeviceService {
     return { provider, status: "host_not_prepared", guidance: hostGuidance };
   }
 
-  /** 選べる全提供元の出口を、順に準備する。段コンテナの操作と同じ順番待ちの中で行う。 */
+  /**
+   * 選べる全提供元の出口を、順に準備する。続けて、経路が使っていない登録済みの入口も待機で配置し直す（イメージが新しくなっていれば作り直される）。
+   * 段コンテナの操作と同じ順番待ちの中で行う。入口の失敗は、次に使うときの配置で分かるため、結果に含めない。
+   */
   async prepareExits(): Promise<PrepareResult[]> {
     return this.options.exclusive<PrepareResult[]>(async () => {
       const results: PrepareResult[] = [];
       for (const provider of this.options.providerIds()) {
         results.push(await this.prepareExit(provider));
+      }
+      // 常駐処理が動いていないときに、入口の数だけ時間切れを待たない。
+      if (results.some((result) => result.status !== "ready")) return results;
+      const kept = this.options.keptDeviceIds?.() ?? new Set<string>();
+      for (const device of await this.options.registry.list()) {
+        if (device.role === "hop" && !kept.has(device.deviceId) && this.options.providerIds().includes(device.provider) && !(await this.placeIdle(device))) break;
       }
       return results;
     });
