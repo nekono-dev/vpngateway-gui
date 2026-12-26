@@ -163,7 +163,7 @@ test("起動できない版は元へ戻し、VPN の接続も戻り、定期実�
   expect(await ctl("update")).toBe(1);
   expect(lastResult()).toContain("rolled_back");
   expect(installed()).toBe(before);
-  expect(sudo("cat", `${INSTALL}/api/src/main.ts`)).toBe(original.trim());
+  expect(sudo("cat", `${INSTALL}/services/api/src/main.ts`)).toBe(original.trim());
   await expectVpn();
   const after = versions();
   expect(await systemctlStart("vpngwgui-auto-update.service")).toBe(0);
@@ -174,7 +174,7 @@ test("起動できない版は元へ戻し、VPN の接続も戻り、定期実�
 
 test("入れ替えの途中で強制終了しても、起動時の復旧で元へ戻る", async () => {
   const before = installed();
-  const base = sudo("cat", `${INSTALL}/web/index.html`);
+  const base = sudo("cat", `${INSTALL}/services/web/index.html`);
   const commit = advance("interrupted", () => appendFileSync(join(SRC, "services/proxy/src/server.ts"), "\nconsole.log(\"interrupted-marker\");\n"));
   const running = ctl("update");
   // API を止めた後（配布物とイメージの入れ替えの最中）に、更新の処理を全部止める。
@@ -187,7 +187,7 @@ test("入れ替えの途中で強制終了しても、起動時の復旧で元�
   expect(work("phase")).toBe("idle");
   expect(installed()).toBe(before);
   expect(work("rejected")).toBe(commit);
-  expect(sudo("cat", `${INSTALL}/web/index.html`)).toBe(base);
+  expect(sudo("cat", `${INSTALL}/services/web/index.html`)).toBe(base);
   await expectVpn();
   // 手動の実行なら、見送った版をもう一度試せる。
   expect(await ctl("update")).toBe(0);
@@ -225,6 +225,7 @@ test("撤去は、同意が無ければ保存データを消さず、同意す�
   expect(await ctl("uninstall", "--purge", "--yes")).toBe(0);
   expect(volumes()).toBe("");
   expect(sudo("docker", "ps", "-aq")).toBe("");
-  expect(sudo("sh", "-c", "ls /etc/systemd/system /usr/local/bin /usr/local/libexec /var/lib | grep -E 'vpngw(ctl|gui-(auto|slot-worker.service|boot))' || true")).toBe("");
+  // service.d は、この試験が確認の時間を縮めるために置いたもの。
+  expect(sudo("sh", "-c", "ls /etc/systemd/system /usr/local/bin /usr/local/libexec /var/lib | grep -E 'vpngw(ctl|gui-(auto|slot-worker.service|boot))' | grep -v 'service.d$' || true")).toBe("");
   expect(sudo("cat", `${INSTALL}/.env`)).toContain("LAN_IFACE=");
 });
