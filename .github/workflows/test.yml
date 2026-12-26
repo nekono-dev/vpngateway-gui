@@ -1,0 +1,89 @@
+# 責務: PR と main の内容をテストし、全て合格したコミットに main-ready の合格の印を付ける。
+# 本番の自動更新は、main-ready が合格したコミットだけを反映する。ジョブ名を変えるときは更新スクリプトも直す。
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# PR は新しい push で古い実行を止める。main は合格の印がコミットごとに要るため止めない。
+concurrency:
+  group: test-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run generate:api-client
+      - run: npm run test:unit
+      - run: npm run build
+
+  shell:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: npm run test:shell
+
+  screens:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run generate:api-client
+      - run: npm run test:screens -w web
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: npm run test:e2e
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: e2e-hosted
+          path: e2e/artifacts/hosted
+          if-no-files-found: ignore
+
+  # 本番と同じ arm64 で、全ベンダーを含むイメージを作れることを確かめる。
+  build-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker compose build
+        env:
+          # まとめてビルドする方式（bake）は、端末がないとホストの網でのビルドを拒否するため使わない。
+          COMPOSE_BAKE: "false"
+          COMPOSE_FILE: docker-compose.yml:vendors/adguardvpn/compose.yml:vendors/protonvpn/compose.yml
+
+  main-ready:
+    if: always()
+    needs: [unit, shell, screens, e2e, build-arm64]
+    runs-on: ubuntu-latest
+    steps:
+      - name: 全てのテストが合格したことを確かめる
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do [ "$result" = success ] || exit 1; done
