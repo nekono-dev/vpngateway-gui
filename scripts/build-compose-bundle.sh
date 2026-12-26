@@ -58,10 +58,10 @@ find "$bundle" -type d \( -name node_modules -o -name dist -o -name dist-server 
 find "$bundle" -type f \( -name '*.test.*' -o -name '*.key' -o -name '*.pem' -o -name '*.p12' -o -name '*.pfx' \) -exec rm -f {} \;
 find "$bundle" -type f \( -name .env -o -name '.env.*' \) ! -path "$bundle/.env.example" -exec rm -f {} \;
 
-for required in docker-compose.yml .env.example README.md LICENSE LICENSE-jp package.json package-lock.json tsconfig.base.json \
-  compose/web-tls.yml compose/host-preparation.sh compose/gateway-entrypoint.sh \
-  compose/host-preparation/common.sh compose/host-preparation/docker-forward.sh compose/host-preparation/docker-install.sh vendors/adguardvpn/compose.yml vendors/protonvpn/compose.yml \
-  api/Dockerfile web/Dockerfile proxy/Dockerfile
+for required in bin/vpngwctl host/update.sh host/slot-worker.sh deploy/docker-compose.yml .env.example README.md LICENSE LICENSE-jp package.json package-lock.json tsconfig.base.json \
+  deploy/web-tls.yml host/prepare.sh services/proxy/entrypoint.sh \
+  host/prepare/common.sh host/prepare/docker-forward.sh host/prepare/docker-install.sh vendors/adguardvpn/compose.yml vendors/protonvpn/compose.yml \
+  services/api/Dockerfile services/web/Dockerfile services/proxy/Dockerfile
 do
   [ -e "$bundle/$required" ] || {
     printf '必須資材が manifest にありません: %s\n' "$required" >&2
@@ -73,10 +73,15 @@ if find "$bundle" \( -name .env -o -name '*.key' -o -name '*.pem' -o -name '*.p1
   printf '%s\n' 'bundle に禁止された環境・鍵ファイルがあります' >&2
   exit 1
 fi
-if find "$bundle/compose/host-preparation" -type d -name tests -print | grep . >/dev/null; then
+if find "$bundle/host/prepare" -type d -name tests -print | grep . >/dev/null; then
   printf '%s\n' 'host-preparation のテスト資材は bundle に含められません' >&2
   exit 1
 fi
+
+# 設置と更新が、版の確認と、前の版だけにあるファイルの削除に使う。
+printf '%s\n' "$version" > "$bundle/.bundle-version"
+(cd "$bundle" && find . -type f ! -path ./.bundle-files | sed 's#^\./##' | LC_ALL=C sort) > "$stage_root/files"
+mv "$stage_root/files" "$bundle/.bundle-files"
 
 output_dir=$(dirname -- "$output")
 mkdir -p "$output_dir"

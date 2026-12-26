@@ -1,4 +1,4 @@
-// 責務: 自動更新（compose/auto-update.sh）の動作確認（update 群）。試験用の main へコミットを進め、更新・見送り・失敗からの復帰を、LAN クライアントの通信とコンテナの版で確かめる。
+// 責務: 制御コマンド（vpngwctl）による更新・停止・起動・撤去の動作確認（update 群）。試験用の main へコミットを進め、更新・見送り・失敗からの復帰を、LAN クライアントの通信とコンテナの版で確かめる。
 // 前の試験の結果（稼働中の版と VPN の接続）を引き継いで、上から順に実行する。
 
 import { execFileSync, spawn } from "node:child_process";
@@ -26,6 +26,7 @@ const passed = new Set<string>();
 const sudo = (...args: string[]) => execFileSync("sudo", args, { encoding: "utf8" }).trim();
 const git = (...args: string[]) => execFileSync("git", ["-C", SRC, ...args], { encoding: "utf8" }).trim();
 const work = (name: string) => sudo("sh", "-c", `cat ${WORK}/${name} 2>/dev/null || true`);
+const installed = () => sudo("cat", `${INSTALL}/.bundle-version`);
 const lastResult = () => work("history").split("\n").at(-1) ?? "";
 const container = (name: string) => sudo("docker", "inspect", "-f", "{{.Id}} {{.State.StartedAt}}", name);
 const versions = () => ({ web: container("vpngwgui-web-1"), api: container("vpngwgui-api-1"), proxy: container("vpngwgui-proxy-1"), slot: container(runnerContainer("protonvpn")) });
@@ -40,10 +41,10 @@ function advance(message: string, change: () => void, ok = true): string {
   return commit;
 }
 
-/** 更新を実行し、終了コードを返す（出力は試験の記録に残す）。偽の GitHub がこのプロセスの中にあるため、非同期で待つ。 */
-function update(...args: string[]): Promise<number | null> {
+/** vpngwctl を実行し、終了コードを返す（出力は試験の記録に残す）。偽の GitHub がこのプロセスの中にあるため、非同期で待つ。 */
+function ctl(...args: string[]): Promise<number | null> {
   return new Promise((resolve) => {
-    const child = spawn("sudo", ["env", ...ENV, "sh", `${INSTALL}/compose/auto-update.sh`, ...args], { stdio: "inherit" });
+    const child = spawn("sudo", ["env", ...ENV, "vpngwctl", ...args], { stdio: "inherit" });
     child.on("close", (code) => resolve(code));
   });
 }
@@ -81,8 +82,8 @@ test.afterAll(() => { github.close(); });
 
 test("合格の印が無い版は見送る", async () => {
   const before = versions();
-  advance("untested", () => appendFileSync(join(SRC, "web/index.html"), "<!-- untested -->\n"), false);
-  expect(await update("run")).toBe(0);
+  advance("untested", () => appendFileSync(join(SRC, "services/web/index.html"), "<!-- untested -->\n"), false);
+  expect(await ctl("update")).toBe(0);
   expect(lastResult()).toContain("skipped");
   expect(versions()).toEqual(before);
 });
@@ -90,31 +91,31 @@ test("合格の印が無い版は見送る", async () => {
 test("手動で設置した版から、全部の部品が変わる版へ更新し、VPN の接続が戻る", async () => {
   const before = versions();
   const commit = advance("all", () => {
-    appendFileSync(join(SRC, "proxy/src/server.ts"), "\nconsole.log(\"update-marker\");\n");
-    appendFileSync(join(SRC, "web/index.html"), "<!-- marker-all -->\n");
+    appendFileSync(join(SRC, "services/proxy/src/server.ts"), "\nconsole.log(\"update-marker\");\n");
+    appendFileSync(join(SRC, "services/web/index.html"), "<!-- marker-all -->\n");
   });
   // 定期実行と同じく、systemd から（端末の無い状態で）動かす。
-  expect(await update("enable")).toBe(0);
+  expect(await ctl("auto-update", "enable")).toBe(0);
   const dropIn = "/etc/systemd/system/vpngwgui-auto-update.service.d";
   sudo("sh", "-c", `mkdir -p ${dropIn} && printf '[Service]\\n${ENV.map((value) => `Environment=${value}\\n`).join("")}' > ${dropIn}/e2e.conf && systemctl daemon-reload`);
   expect(sudo("systemctl", "is-enabled", "vpngwgui-auto-update.timer")).toBe("enabled");
   expect(await systemctlStart("vpngwgui-auto-update.service")).toBe(0);
   expect(lastResult()).toContain("updated");
-  expect(work("installed")).toBe(commit);
+  expect(installed()).toBe(commit);
   await expectVpn();
   const after = versions();
   expect(after.proxy).not.toBe(before.proxy);
   expect(after.slot).not.toBe(before.slot);
   expect(await (await fetch(API_BASE_URL)).text()).toContain("marker-all");
   // 同じ版では、何もしない。
-  expect(await update("run")).toBe(0);
+  expect(await ctl("update")).toBe(0);
   expect(lastResult()).toContain("current");
   expect(versions()).toEqual(after);
 });
 
 test("画面だけの変更では、通信を扱う部品を作り直さず、LAN の通信も途切れない", async () => {
   const before = versions();
-  advance("web", () => appendFileSync(join(SRC, "web/index.html"), "<!-- marker-web -->\n"));
+  advance("web", () => appendFileSync(join(SRC, "services/web/index.html"), "<!-- marker-web -->\n"));
   let running = true;
   let failures = 0;
   let requests = 0;
@@ -126,7 +127,7 @@ test("画面だけの変更では、通信を扱う部品を作り直さず、LA
       await new Promise((resolve) => setTimeout(resolve, 300));
     }
   })();
-  const code = await update("run");
+  const code = await ctl("update");
   running = false;
   await traffic;
   expect(code).toBe(0);
@@ -140,10 +141,10 @@ test("画面だけの変更では、通信を扱う部品を作り直さず、LA
 
 test("イメージを作れない版では、稼働中の版に触れない", async () => {
   const before = versions();
-  const file = join(SRC, "web/Dockerfile");
+  const file = join(SRC, "services/web/Dockerfile");
   const original = readFileSync(file, "utf8");
   advance("broken build", () => writeFileSync(file, `${original}\nRUN false\n`));
-  expect(await update("run")).toBe(1);
+  expect(await ctl("update")).toBe(1);
   expect(lastResult()).toContain("failed");
   expect(versions()).toEqual(before);
   await expectVpn();
@@ -151,17 +152,17 @@ test("イメージを作れない版では、稼働中の版に触れない", as
 });
 
 test("起動できない版は元へ戻し、VPN の接続も戻り、定期実行では同じ版を繰り返さない", async () => {
-  const installed = work("installed");
-  const file = join(SRC, "api/src/main.ts");
+  const before = installed();
+  const file = join(SRC, "services/api/src/main.ts");
   const original = readFileSync(file, "utf8");
   advance("broken api", () => {
     writeFileSync(file, `process.exit(1);\n${original}`);
-    appendFileSync(join(SRC, "proxy/src/server.ts"), "\nconsole.log(\"broken-marker\");\n");
+    appendFileSync(join(SRC, "services/proxy/src/server.ts"), "\nconsole.log(\"broken-marker\");\n");
     appendFileSync(join(SRC, "vendors/protonvpn/profile.json"), "\n");
   });
-  expect(await update("run")).toBe(1);
+  expect(await ctl("update")).toBe(1);
   expect(lastResult()).toContain("rolled_back");
-  expect(work("installed")).toBe(installed);
+  expect(installed()).toBe(before);
   expect(sudo("cat", `${INSTALL}/api/src/main.ts`)).toBe(original.trim());
   await expectVpn();
   const after = versions();
@@ -172,36 +173,58 @@ test("起動できない版は元へ戻し、VPN の接続も戻り、定期実�
 });
 
 test("入れ替えの途中で強制終了しても、起動時の復旧で元へ戻る", async () => {
-  const installed = work("installed");
+  const before = installed();
   const base = sudo("cat", `${INSTALL}/web/index.html`);
-  const commit = advance("interrupted", () => appendFileSync(join(SRC, "proxy/src/server.ts"), "\nconsole.log(\"interrupted-marker\");\n"));
-  const running = update("run");
+  const commit = advance("interrupted", () => appendFileSync(join(SRC, "services/proxy/src/server.ts"), "\nconsole.log(\"interrupted-marker\");\n"));
+  const running = ctl("update");
   // API を止めた後（配布物とイメージの入れ替えの最中）に、更新の処理を全部止める。
   await expect.poll(() => work("phase") === "swapping" && work("data_saved") === "1", { timeout: 180_000, intervals: [100] }).toBe(true);
-  sudo("sh", "-c", "pkill -KILL -f '^sh /opt/vpngwgui/compose/auto-update.sh' ; pkill -KILL -f '[d]ocker compose -p vpngwgui' ; true");
+  sudo("sh", "-c", "pkill -KILL -f '^sh /opt/vpngwgui/' ; pkill -KILL -f '[c]ompose --project-directory /opt/vpngwgui' ; true");
   await running;
   expect(work("phase")).toBe("swapping");
   expect(await systemctlStart("vpngwgui-auto-update-recover.service")).toBe(0);
   expect(lastResult()).toContain("rolled_back");
   expect(work("phase")).toBe("idle");
-  expect(work("installed")).toBe(installed);
+  expect(installed()).toBe(before);
   expect(work("rejected")).toBe(commit);
   expect(sudo("cat", `${INSTALL}/web/index.html`)).toBe(base);
   await expectVpn();
   // 手動の実行なら、見送った版をもう一度試せる。
-  expect(await update("run")).toBe(0);
-  expect(work("installed")).toBe(commit);
+  expect(await ctl("update")).toBe(0);
+  expect(installed()).toBe(commit);
   await expectVpn();
 });
 
 test("ホスト準備が変わる版は知らせて止まり、手動の指定で反映できる", async () => {
   const before = versions();
-  const commit = advance("host", () => appendFileSync(join(SRC, "compose/host-preparation/paths.sh"), "# host-marker\n"));
+  const commit = advance("host", () => appendFileSync(join(SRC, "host/prepare/paths.sh"), "# host-marker\n"));
   expect(await systemctlStart("vpngwgui-auto-update.service")).not.toBe(0);
   expect(lastResult()).toContain("manual");
   expect(versions()).toEqual(before);
-  expect(await update("run", "--with-host")).toBe(0);
-  expect(work("installed")).toBe(commit);
-  expect(sudo("cat", `${INSTALL}/compose/host-preparation/paths.sh`)).toContain("host-marker");
+  expect(await ctl("update", "--with-host")).toBe(0);
+  expect(installed()).toBe(commit);
+  expect(sudo("cat", `${INSTALL}/host/prepare/paths.sh`)).toContain("host-marker");
   await expectVpn();
+});
+
+test("停止すると段コンテナも消え、起動すると VPN の接続が戻る", async () => {
+  const slots = () => sudo("docker", "ps", "-aq", "--filter", "label=vpngwgui.slot");
+  expect(await ctl("stop")).toBe(0);
+  expect(slots()).toBe("");
+  expect(sudo("docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=vpngwgui")).toBe("");
+  expect(await ctl("start")).toBe(0);
+  await expectVpn();
+  const status = sudo("vpngwctl", "status");
+  for (const text of [installed(), "vpngwgui-proxy-1", "vpngwgui-slot-", "slot worker: active", "自動更新: 有効"]) expect(status).toContain(text);
+});
+
+test("撤去は、同意が無ければ保存データを消さず、同意すると登録・コンテナ・保存データを消し、設定を残す", async () => {
+  const volumes = () => sudo("docker", "volume", "ls", "-q", "--filter", "name=vpngwgui");
+  expect(await ctl("uninstall", "--purge")).toBe(1);
+  expect(volumes()).not.toBe("");
+  expect(await ctl("uninstall", "--purge", "--yes")).toBe(0);
+  expect(volumes()).toBe("");
+  expect(sudo("docker", "ps", "-aq")).toBe("");
+  expect(sudo("sh", "-c", "ls /etc/systemd/system /usr/local/bin /usr/local/libexec /var/lib | grep -E 'vpngw(ctl|gui-(auto|slot-worker.service|boot))' || true")).toBe("");
+  expect(sudo("cat", `${INSTALL}/.env`)).toContain("LAN_IFACE=");
 });

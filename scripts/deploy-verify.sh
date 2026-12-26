@@ -21,7 +21,7 @@ run_static() {
   compose_json() {
     project=$1
     shift
-    docker compose -p "$project" "$@" config --format json
+    docker compose --project-directory . -p "$project" "$@" config --format json
   }
   node_contract() {
     project=$1
@@ -58,13 +58,13 @@ run_static() {
     '
   }
   cd "$source_root"
-  check 'root Compose config, fixed project' sh -c 'docker compose -p vpngwgui -f docker-compose.yml config --quiet'
-  project_name=$(docker compose -p vpngwgui -f docker-compose.yml config --format json | node --input-type=module -e 'let s="";for await(const c of process.stdin)s+=c;process.stdout.write(JSON.parse(s).name)')
+  check 'root Compose config, fixed project' sh -c 'docker compose --project-directory . -p vpngwgui -f deploy/docker-compose.yml config --quiet'
+  project_name=$(docker compose --project-directory . -p vpngwgui -f deploy/docker-compose.yml config --format json | node --input-type=module -e 'let s="";for await(const c of process.stdin)s+=c;process.stdout.write(JSON.parse(s).name)')
   [ "$project_name" = vpngwgui ] && printf 'PASS fixed project name vpngwgui\n' || { printf 'FAIL fixed project name\n' >&2; failures=$((failures + 1)); }
-  env_name=$(COMPOSE_PROJECT_NAME=env-override docker compose -f docker-compose.yml config --format json | node --input-type=module -e 'let s="";for await(const c of process.stdin)s+=c;process.stdout.write(JSON.parse(s).name)')
-  cli_name=$(COMPOSE_PROJECT_NAME=env-override docker compose -p cli-override -f docker-compose.yml config --format json | node --input-type=module -e 'let s="";for await(const c of process.stdin)s+=c;process.stdout.write(JSON.parse(s).name)')
+  env_name=$(COMPOSE_PROJECT_NAME=env-override docker compose --project-directory . -f deploy/docker-compose.yml config --format json | node --input-type=module -e 'let s="";for await(const c of process.stdin)s+=c;process.stdout.write(JSON.parse(s).name)')
+  cli_name=$(COMPOSE_PROJECT_NAME=env-override docker compose --project-directory . -p cli-override -f deploy/docker-compose.yml config --format json | node --input-type=module -e 'let s="";for await(const c of process.stdin)s+=c;process.stdout.write(JSON.parse(s).name)')
   if [ "$env_name" = env-override ] && [ "$cli_name" = cli-override ]; then printf 'PASS project name precedence and override\n'; else printf 'FAIL project name precedence (env=%s cli=%s)\n' "$env_name" "$cli_name" >&2; failures=$((failures + 1)); fi
-  other_volume=$(docker compose -p other-project -f docker-compose.yml config --format json | node --input-type=module -e 'let s="";for await(const c of process.stdin)s+=c;process.stdout.write(JSON.parse(s).volumes["api-data"].name)')
+  other_volume=$(docker compose --project-directory . -p other-project -f deploy/docker-compose.yml config --format json | node --input-type=module -e 'let s="";for await(const c of process.stdin)s+=c;process.stdout.write(JSON.parse(s).volumes["api-data"].name)')
   if [ "$other_volume" = other-project_api-data ]; then printf 'PASS alternate project gets distinct volume names\n'; else printf 'FAIL alternate project volume name: %s\n' "$other_volume" >&2; failures=$((failures + 1)); fi
 
   for vendor in none proton adguard both; do
@@ -75,21 +75,21 @@ run_static() {
       both) vendor_args='-f vendors/protonvpn/compose.yml -f vendors/adguardvpn/compose.yml'; expected=runner-protonvpn,runner-adguardvpn ;;
     esac
     for web_tls in false true; do
-      set -- -f docker-compose.yml
+      set -- -f deploy/docker-compose.yml
       # vendor_args は固定されたリポジトリ相対パスだけを含む。
       # shellcheck disable=SC2086
       set -- "$@" $vendor_args
-      [ "$web_tls" = true ] && set -- "$@" -f compose/web-tls.yml
+      [ "$web_tls" = true ] && set -- "$@" -f deploy/web-tls.yml
       label="Compose $vendor WebTLS=$web_tls"
-      if WEB_HTTPS_ENABLED="$web_tls" WEB_TLS_CERT_HOST_PATH=/tmp/web.crt WEB_TLS_KEY_HOST_PATH=/tmp/web.key docker compose -p vpngwgui "$@" config --quiet \
+      if WEB_HTTPS_ENABLED="$web_tls" WEB_TLS_CERT_HOST_PATH=/tmp/web.crt WEB_TLS_KEY_HOST_PATH=/tmp/web.key docker compose --project-directory . -p vpngwgui "$@" config --quiet \
         && EXPECTED_PROJECT=vpngwgui EXPECTED_WEB_TLS="$web_tls" EXPECTED_VENDORS="$expected" WEB_PORT=${WEB_PORT:-80} WEB_HTTPS_ENABLED="$web_tls" WEB_TLS_CERT_HOST_PATH=/tmp/web.crt WEB_TLS_KEY_HOST_PATH=/tmp/web.key node_contract vpngwgui "$@"; then
         printf 'PASS %s\n' "$label"
       else printf 'FAIL %s\n' "$label" >&2; failures=$((failures + 1)); fi
     done
   done
 
-  check 'host-preparation usage and unknown command' sh -c 'sh compose/host-preparation.sh >/dev/null 2>&1 && exit 1; sh compose/host-preparation.sh unknown >/dev/null 2>&1 && exit 1; sh compose/host-preparation.sh --help >/dev/null'
-  check 'host-preparation shell tests' sh "$root/compose/host-preparation/tests/run.sh"
+  check 'host-preparation usage and unknown command' sh -c 'sh host/prepare.sh >/dev/null 2>&1 && exit 1; sh host/prepare.sh unknown >/dev/null 2>&1 && exit 1; sh host/prepare.sh --help >/dev/null'
+  check 'host-preparation shell tests' sh "$root/host/prepare/tests/run.sh"
   shell_scripts=$(find . -type f -name '*.sh' -not -path './.git/*' -print)
   if command -v shellcheck >/dev/null 2>&1; then
     # Shellcheck は展開 artifact 内の資材を対象にする。

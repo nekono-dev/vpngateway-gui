@@ -1,5 +1,5 @@
 # 責務: Proton VPN のランナー（`runner-protonvpn`）のイメージ作成定義と保存領域の宣言を、起動数 0 で持つ。
-# 標準の`-f docker-compose.yml -f vendors/protonvpn/compose.yml`で root Compose の後ろに加える。root の固定 project 名により、一時的に外しても同じ永続 volume を再利用する。
+# 標準の`-f deploy/docker-compose.yml -f vendors/protonvpn/compose.yml`で root Compose の後ろに加える。root の固定 project 名により、一時的に外しても同じ永続 volume を再利用する。
 # 段コンテナは常駐処理（slot-worker）が、profile.json の slotRuntime を読んで作る。このサービスは起動しない（起動数 0）。
 # CLIの実行環境（NetworkManager・D-Bus・keyring）は段コンテナの中で起動する（entrypoint.sh）。
 services:
@@ -21,7 +21,7 @@ services:
       - proton-cache:/home/vpngwgui/.cache/Proton
 
   # APIへ、CLIのサーバ一覧のキャッシュを読み取り専用で見せる（プランで接続できる接続先の参考一覧）。
-  # composeの合成で、docker-compose.ymlのapiのvolumesへ加わる。
+  # composeの合成で、deploy/docker-compose.ymlのapiのvolumesへ加わる。
   api:
     volumes:
       - proton-cache:/var/lib/vpngwgui-provider-cache/protonvpn:ro

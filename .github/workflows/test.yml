@@ -49,7 +49,7 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run generate:api-client
-      - run: npm run test:screens -w web
+      - run: npm run test:screens -w services/web
 
   e2e:
     runs-on: ubuntu-latest
@@ -83,11 +83,9 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
-      - run: docker compose build
+      - run: sh bin/vpngwctl compose build
         env:
-          # まとめてビルドする方式（bake）は、端末がないとホストの網でのビルドを拒否するため使わない。
-          COMPOSE_BAKE: "false"
-          COMPOSE_FILE: docker-compose.yml:vendors/adguardvpn/compose.yml:vendors/protonvpn/compose.yml
+          VPN_PROVIDERS: adguardvpn,protonvpn
 
   main-ready:
     if: always()
