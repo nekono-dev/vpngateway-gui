@@ -10,12 +10,13 @@
   "scripts": {
     "build": "npm run build -w proxy && npm run build -w api && npm run build -w web",
     "pretest": "npm run generate:api-client",
-    "test": "npm run test:unit && npm run test:shell && npm run test:screens -w web && npm run test:e2e",
+    "test": "npm run test:unit && npm run test:shell && npm run test:screens -w web && npm run test:e2e && npm run test:e2e:update",
     "test:unit": "npm run test -w proxy && npm run test -w api && npm run test -w web && npm run test:server -w web",
     "test:shell": "sh compose/host-preparation/tests/run.sh && sh scripts/test-compose-bundle.sh",
     "export-openapi": "npm run export-openapi -w api",
     "generate:api-client": "npm run export-openapi && npm run generate:api-client -w web",
     "test:e2e": "sh e2e/hosted/container/run.sh",
+    "test:e2e:update": "E2E_GROUPS=update sh e2e/hosted/container/run.sh",
     "test:vendor-live": "tsx e2e/vendor-live/main.ts"
   },
   "devDependencies": {

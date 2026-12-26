@@ -13,6 +13,7 @@ web
 proxy
 vendors
 compose/web-tls.yml
+compose/auto-update.sh
 compose/host-preparation.sh
 compose/gateway-entrypoint.sh
 compose/host-preparation/boot-guard.sh

@@ -95,6 +95,7 @@ provision_group_prepare() {
   hosted_cleanup
   topology_down
   topology_links || return 1
+  if [ "$group" = update ]; then provision_update; return; fi
   provision_host_preparation "$group" || return 1
   provision_start || return 1
   if [ "$group" = gateway ]; then provision_isp_start || return 1; fi
@@ -135,4 +136,34 @@ provision_wait() {
   done
   echo "応答の上限（${PROVISION_TIMEOUT_S} 秒）: web=$web api=$api" 1>&2
   return 1
+}
+
+# 目的: update 群の準備。試験用の main（/srv/update/origin.git）を作り、その配布物を /opt/vpngwgui へ設置して起動する。
+# モックのランナーを使うため、試験用の main には、配布物の一覧へモックの資材を足したコミットを置く。
+# 更新は root で外部（イメージの配布元）へ接続するため、既定経路を ISP へ向けない（LAN の通信は VPN の出口を通って ISP に届く）。
+provision_update() {
+  provision_certs || return 1
+  sudo rm -rf /srv/update /opt/vpngwgui
+  sudo install -d -o "$(id -un)" /srv/update || return 1
+  mkdir /srv/update/src && tar -cf - --exclude=./node_modules --exclude=./e2e/hosted/.work --exclude=./e2e/artifacts --exclude=./.git --exclude=./.env . | tar -xf - -C /srv/update/src || return 1
+  printf '%s\n' docker-compose.e2e-mock.yml e2e/hosted/vendors >> /srv/update/src/scripts/bundle-manifest.txt
+  git init -q --bare -b main /srv/update/origin.git || return 1
+  (
+    cd /srv/update/src && git init -q -b main && git config user.name e2e && git config user.email e2e@example.test &&
+      git add -A && git commit -qm base && git remote add origin /srv/update/origin.git && git push -q origin main &&
+      sh scripts/build-compose-bundle.sh base /srv/update/base.tar.gz
+  ) || return 1
+  sudo git config --global --add safe.directory '*'
+  sudo mkdir -p /opt/vpngwgui && sudo tar -xzf /srv/update/base.tar.gz -C /opt/vpngwgui --strip-components=1 || return 1
+  sudo tee /opt/vpngwgui/.env >/dev/null <<ENV || return 1
+LAN_IFACE=$E2E_BRIDGE
+WEB_PORT=$E2E_WEB_PORT
+VPN_PROVIDERS=protonvpn,adguardvpn
+COMPOSE_FILE=docker-compose.yml:vendors/protonvpn/compose.yml:vendors/adguardvpn/compose.yml:docker-compose.e2e-mock.yml:e2e/hosted/vendors/protonvpn/compose.yml:e2e/hosted/vendors/adguardvpn/compose.yml
+ENV
+  sudo sh /opt/vpngwgui/compose/host-preparation.sh apply >/dev/null || return 1
+  sudo sh -c 'cd /opt/vpngwgui && COMPOSE_BAKE=false docker compose -p vpngwgui up -d --build --quiet-build' || return 1
+  provision_isp_start || return 1
+  provision_wait || return 1
+  topology_attach_outer
 }

@@ -54,6 +54,10 @@ jobs:
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        script: ["test:e2e", "test:e2e:update"]
     steps:
       - uses: actions/checkout@v7
       # GitHub の Ubuntu は、wg コマンドが読めるファイルを AppArmor で絞っている。試験用のコンテナの中の wg にも効き、
@@ -62,14 +66,14 @@ jobs:
         run: |
           sudo aa-status | grep -w wg || true
           if [ -f /etc/apparmor.d/wg ]; then sudo apparmor_parser -R /etc/apparmor.d/wg; fi
-      - run: npm run test:e2e
+      - run: npm run ${{ matrix.script }}
       - name: AppArmor の拒否の記録
         if: failure()
         run: sudo dmesg | grep -i 'apparmor="DENIED"' | tail -20 || true
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: e2e-hosted
+          name: e2e-hosted-${{ strategy.job-index }}
           path: e2e/artifacts/hosted
           if-no-files-found: ignore
 

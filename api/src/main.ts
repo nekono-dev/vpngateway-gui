@@ -1,6 +1,9 @@
-// 責務: API サーバの起動時初期化と定期的な Gateway 設定再通知を開始する。起動時は、出口の段コンテナの準備、保存した経路の引き継ぎ、経路の監視の開始の順番で行う。
+// 責務: API サーバの起動時初期化と定期的な Gateway 設定再通知を開始する。起動時は、出口の段コンテナの準備、保存した経路の引き継ぎ、経路の監視の開始の順番で行い、終わったことを startup.json に残す。
 
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { getProviders } from "./providers/provider-registry.js";
+import { stateDir } from "./providers/provider-state-paths.js";
 import { notifyCurrentSettings, notifyStartupSettings } from "./settings/settings-notification-queue.js";
 import { startApiServer } from "./server.js";
 import { createProductionDeviceService } from "./multihop/device-wiring.js";
@@ -28,6 +31,12 @@ async function main(): Promise<void> {
       app.log.warn({ error }, "failed to resume the saved route at startup");
     }
     createProductionChainMonitor().start();
+    // 自動更新（compose/auto-update.sh）が、更新時刻を見て、経路の引き継ぎまで終わったことを確かめる。
+    try {
+      writeFileSync(join(stateDir(), "startup.json"), JSON.stringify({ resumedAt: new Date().toISOString() }));
+    } catch (error: unknown) {
+      app.log.warn({ error }, "failed to record the end of startup");
+    }
   })();
 
   void notifyStartupSettings((error) => {

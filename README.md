@@ -187,6 +187,26 @@ sudo docker compose -p vpngwgui up -d --build
 
 `apply` はホスト準備を現在の `.env` と新しい資材に合わせます。この版への更新では、上の `apply` によるホスト準備の再実行が必要です（段コンテナの網と規則を入れるため）。更新後は VPN の出口サービス（AdGuard VPN など）へ一度ログインし直してください。`config --quiet` が成功した後に `up -d --build` を実行すると、新しい `api/`・`web/`・`proxy/`・選択した runner からイメージを再構築します。更新時にレジストリからイメージを取得する必要はありません。Compose project 名 `vpngwgui` の named volume は更新後も使われ、管理者設定、監査ログ、runner の認証状態が保持されます。更新のために `down -v` を実行しないでください。これは保存データを削除する操作です。
 
+### main への自動更新
+
+`main` の最新の版が GitHub Actions のテストに全て合格していれば、毎週日曜 3:30（ホストの時刻）に自動で更新できます。初期状態では無効です。ホストに `git`・`jq`・`curl` が必要です。先に、`compose/auto-update.sh` を含む版へ上の手順で更新しておきます。
+
+```sh
+sudo sh compose/auto-update.sh enable --check-only  # 調べて記録するだけ（何も更新しない）
+sudo sh compose/auto-update.sh enable               # 毎週の更新を有効にする
+sudo sh compose/auto-update.sh status               # 登録の状態と、直近の結果
+sudo sh compose/auto-update.sh check                # 反映できる版があるかを今すぐ調べる
+sudo sh compose/auto-update.sh run                  # 今すぐ更新する
+sudo sh compose/auto-update.sh disable              # 自動更新をやめる
+```
+
+- イメージの作成は、稼働中の版を動かしたまま行います。通信を扱う部品が変わる版では、入れ替えの間、VPN 経由の通信が途切れます。
+- 更新後は、画面と API の応答と、更新前に接続していた VPN の復帰を確かめます。確かめられなければ、手元に残した控え（配布物・イメージ・API の保存データ）で元の版へ戻します。失敗した版は、`main` が次へ進むまで自動では試しません。
+- 入れ替えの途中で電源が落ちたときは、次の起動時に元の版へ戻します。`disable` の後も、この復旧の登録（`vpngwgui-auto-update-recover.service`）は残ります。
+- ホスト準備（`compose/host-preparation.sh` と `compose/host-preparation/`）の変更を含む版は、自動では反映しません。`status` に `manual` と表示されたら、`sudo sh compose/auto-update.sh run --with-host` で更新します。通信が数分途切れます。
+- 配布物のファイルは上書きします。設置場所の `.env` と、自分で置いたファイルは変えません。
+- 作業場所は `/var/lib/vpngwgui-auto-update` です。控えには API の保存データが含まれるため、root だけが読めます。
+
 ## 停止と削除
 
 通常の停止は Compose のコンテナとネットワークを停止・削除します。named volume の設定、監査ログ、runner の保存状態は残ります。
@@ -290,7 +310,7 @@ npm test
 npm run build
 ```
 
-`npm test` は API クライアントを生成してから、単体テスト、シェルのテスト、画面のテスト、結合テスト（hosted E2E）を順に実行します。実行には Docker（Compose plugin を含む）と、`docker` を sudo なしで使える権限が必要です。
+`npm test` は API クライアントを生成してから、単体テスト、シェルのテスト、画面のテスト、結合テスト（hosted E2E）、自動更新の結合テストを順に実行します。実行には Docker（Compose plugin を含む）と、`docker` を sudo なしで使える権限が必要です。
 
 結合テストは、使い捨てのコンテナ（試験用ホスト）の中で流します。このコンテナは systemd と Docker を内蔵し、強い権限（privileged）で起動します。経路・ネットワーク名前空間・nftables・ホスト準備の変更はコンテナの中だけで起き、実行したマシンには残りません。試験の成果物（スクリーンショット・診断）は `e2e/artifacts/hosted/` に取り出します。初回は試験用ホストのイメージを作るため時間がかかります。
 
@@ -302,4 +322,5 @@ PR と `main` への反映のたびに、GitHub Actions（`.github/workflows/tes
 | `npm run test:shell` | ホスト準備スクリプトのテストと、Compose bundle の作成・展開 |
 | `npm run test:screens -w web` | 画面のテスト（実ブラウザ。API はモック） |
 | `npm run test:e2e` | 結合テスト（hosted E2E。試験用ホストのコンテナの中で実行） |
+| `npm run test:e2e:update` | 自動更新の結合テスト（更新・見送り・失敗と中断からの復帰。同じく試験用ホストのコンテナの中で実行） |
 | `npm run test:vendor-live` | 実ベンダーでの接続・切断の確認。`npm test` には含まれず、手動で実行します（[e2e/vendor-live/README.md](e2e/vendor-live/README.md)） |
