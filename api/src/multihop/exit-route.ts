@@ -25,6 +25,9 @@ import type { SlotRequest } from "./slot-request.js";
 
 // 切れた出口だけの経路をつなぎ直すまでの待ち時間（1 回目は切れた直後）。使い切ったらやめる。
 const RECONNECT_DELAYS_MS = [0, 30_000, 60_000, 120_000, 300_000];
+// 起動時に段の状態を確かめる回数の上限と間隔（合わせて 30 秒ほど）。
+const RESUME_QUERY_ATTEMPTS = 10;
+const RESUME_QUERY_INTERVAL_MS = 3_000;
 
 // 段コンテナに対する外の口。試験では偽の常駐処理と偽の proxy を入れる。
 export interface ExitRouteDeps {
@@ -33,6 +36,8 @@ export interface ExitRouteDeps {
   checkStage: (provider: Provider, stage: RouteStage) => Promise<RouteStageCheck>;
   // 段の接続を確かめる（起動時の引き継ぎと、出口の切断に気づいたときに使う）。確かめられなければ例外。
   queryStage: (stage: RouteStage) => Promise<"connected" | "disconnected">;
+  // 起動時に段の状態を確かめ直す間隔（試験用。省略時は 3 秒）。
+  resumeIntervalMs?: number;
   activeProvider: () => Provider;
   // 観測の入れ物（通信の扱いと段の状態）。既定は新しい入れ物。本番は監視と共有する。
   observation?: ChainObservation;
@@ -376,7 +381,7 @@ export class ExitRoute {
 
   /**
    * 起動時の引き継ぎ。保存の意図に従う。
-   * 接続中: 段の接続を確かめ、未接続の段があれば保存の計画の接続先で張り直す。全段が接続中（または確かめられない）なら接続の命令は出さず、内容を送って監視に任せる。
+   * 接続中: 段を今と同じ位置で配置し直し（変わっていなければ何も起きず、イメージが新しい段と無くなった段だけが作り直される）、段の接続を確かめ、未接続の段があれば保存の計画の接続先で張り直す。全段が接続中（または確かめられない）なら接続の命令は出さず、内容を送って監視に任せる。
    * 張り直しに失敗したら、意図を遮断にする（Kill Switch が切なら切断にして、通信を止めない）。出口だけの経路は、時間をおいてつなぎ直す。
    * 遮断・切断: 接続せず、保存の内容を送る。
    */
@@ -387,7 +392,8 @@ export class ExitRoute {
       return;
     }
     const stages = liveStages(route);
-    const states = await Promise.all(stages.map((stage) => this.deps.queryStage(stage).catch(() => "unknown" as const)));
+    await this.refreshStages(route, stages);
+    const states = await this.settledStates(stages);
     if (!states.includes("disconnected")) {
       // 接続のまま（確かめられない段は監視の判定に任せる）。接続の命令は出さない。
       for (const [index, state] of states.entries()) {
@@ -404,6 +410,25 @@ export class ExitRoute {
     else saveRoute(this.releases(result, route.multiHop === true) ? { version: 1, intent: "disconnected" } : { ...route, intent: "blocked" });
     await this.settle();
     if (!result.ok) await this.fallbackToExit(route.plan, result.failure.position);
+  }
+
+  // 接続中の段を、今と同じ位置で配置し直す。常駐処理に頼めなければ、残りの段は頼まずに今のまま続ける（時間切れを段の数だけ待たないため）。
+  private async refreshStages(route: RouteRecord, stages: RouteStage[]): Promise<void> {
+    const ports = new ExitPorts(this.deps, false);
+    const length = planPositions(route).length;
+    for (const stage of stages) {
+      const result = await ports.place(stage, { position: stage.position, length }, { restart: false }).catch(() => undefined);
+      if (result?.status !== "done") return;
+    }
+  }
+
+  // 段の接続を確かめる。作り直した直後の段や起動中の proxy は確かめられないため、全段が分かるまで上限つきで待つ。
+  private async settledStates(stages: RouteStage[]): Promise<Array<"connected" | "disconnected" | "unknown">> {
+    for (let attempt = 1; ; attempt += 1) {
+      const states = await Promise.all(stages.map((stage) => this.deps.queryStage(stage).catch(() => "unknown" as const)));
+      if (attempt >= RESUME_QUERY_ATTEMPTS || !states.includes("unknown")) return states;
+      await new Promise((resolve) => setTimeout(resolve, this.deps.resumeIntervalMs ?? RESUME_QUERY_INTERVAL_MS));
+    }
   }
 
   /** 出口の 1 段の接続（PUT）。失敗は今と同じ種類のエラーで投げる。接続中の多段の入口は保つ。 */
