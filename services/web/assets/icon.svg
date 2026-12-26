@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <!-- PWA アイコンの原本。services/web/public/icons の PNG はこの図から書き出す（icon-192・icon-512 だけは角丸 96 で切り抜く）。 -->
+  <!-- PWA アイコンの原本。services/web/public の PNG と favicon.ico はこの図から書き出す（icon-192・icon-512・favicon.ico だけは角丸 96 で切り抜く）。 -->
   <rect width="512" height="512" fill="#0969da"/>
   <path d="M256 84L400 136V256C400 346 340 402 256 432C172 402 112 346 112 256V136Z" fill="#fff"/>
   <path d="M180 256H326M268 192L332 256L268 320" fill="none" stroke="#0969da" stroke-width="44" stroke-linecap="round" stroke-linejoin="round"/>

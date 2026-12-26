@@ -7,7 +7,9 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="theme-color" content="#0969da" />
     <link rel="icon" href="/icons/icon-192.png" />
-    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <!-- iPhone は指定に関わらず /apple-touch-icon-precomposed.png・/apple-touch-icon.png・/favicon.ico も探すため、同じ図を置く。
+         v は、端末に残った古い取得結果を使わせないための番号。図を変えたら増やす。 -->
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=3" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="VPNGateway" />
