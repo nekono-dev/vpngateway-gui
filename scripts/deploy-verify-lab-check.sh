@@ -18,5 +18,5 @@ if [ ! -e "$env_file" ] && [ ! -L "$env_file" ]; then
 fi
 
 cd "$repo_root"
-sh compose/host-preparation.sh check
-docker compose -p vpngwgui config --quiet
+sh host/prepare.sh check
+sh bin/vpngwctl compose config --quiet

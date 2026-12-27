@@ -6,7 +6,7 @@ export const COMPOSE_PROJECT = "vpngwgui";
 export const HOSTED_COMPOSE_FRAGMENTS = [
   "vendors/protonvpn/compose.yml",
   "vendors/adguardvpn/compose.yml",
-  "docker-compose.e2e-mock.yml",
+  "e2e/hosted/compose.mock.yml",
   "e2e/hosted/vendors/protonvpn/compose.yml",
   "e2e/hosted/vendors/adguardvpn/compose.yml",
 ] as const;
@@ -20,7 +20,7 @@ const defaultRunner: ComposeRunner = (file, args, env) => execFileSync(file, [..
 
 /** Compose CLI の全操作に固定 project と root-first の fragment 順を付ける。 */
 export function composeArgs(command: readonly string[], fragments: readonly string[] = [], project = COMPOSE_PROJECT): string[] {
-  return ["compose", "-p", project, "-f", "docker-compose.yml", ...fragments.flatMap((fragment) => ["-f", fragment]), ...command];
+  return ["compose", "--project-directory", ".", "-p", project, "-f", "deploy/docker-compose.yml", ...fragments.flatMap((fragment) => ["-f", fragment]), ...command];
 }
 
 /** Compose command を実行する。通常の停止は named volume を保持する。 */

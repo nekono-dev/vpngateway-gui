@@ -3,7 +3,7 @@
 # 流れ: イメージを作る → 強い権限（privileged）で起動して systemd と Docker を待つ → リポジトリを複写して npm ci →
 #       アプリのイメージを作る → e2e/hosted/run.sh を実行 → 成果物を e2e/artifacts/hosted へ取り出す → コンテナを消す。
 # 終了コード: e2e/hosted/run.sh の終了コード。準備に失敗したときは 2。
-# 使い方: npm run test:e2e（リポジトリルートで。npm test からも呼ばれる）。必要なのは手元の Docker だけ。
+# 使い方: npm run test:e2e（自動更新の試験は npm run test:e2e:update。リポジトリルートで。npm test からも呼ばれる）。必要なのは手元の Docker だけ。
 
 set -u
 cd "$(dirname "$0")/../../.." || exit 2
@@ -19,7 +19,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 in_host() { docker exec "$NAME" "$@"; }
-as_runner() { docker exec -u runner -w /home/runner/repo -e PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers "$NAME" "$@"; }
+as_runner() { docker exec -u runner -w /home/runner/repo -e PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers -e E2E_GROUPS="${E2E_GROUPS:-}" "$NAME" "$@"; }
 
 echo "試験用ホストのイメージを作ります（playwright $PW_VERSION）"
 docker build -q -t "$IMAGE" --build-arg PLAYWRIGHT_VERSION="$PW_VERSION" e2e/hosted/container >/dev/null || exit 2

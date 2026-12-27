@@ -18,7 +18,7 @@ run_as() { setpriv --reuid="$RUN_UID" --regid="$RUN_GID" --init-groups "$@"; }
 
 # rootで起動されなかった場合（user指定漏れ）は、D-Bus・NMを起動できないため明示的に失敗させる。
 if [ "$(id -u)" != 0 ]; then
-  log "root権限で起動してください（docker-compose.protonvpn.ymlのuser: \"0:0\"）"
+  log "root権限で起動してください（profile.jsonのslotRuntime.startAsRoot）"
   exit 1
 fi
 

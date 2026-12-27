@@ -1,5 +1,5 @@
 #!/bin/sh
-# 責務: hosted E2E の駆動。2 つの群（stack・gateway）を順に実行し、結果を集める。
+# 責務: hosted E2E の駆動。群（既定は stack・gateway。環境変数 E2E_GROUPS で選ぶ。自動更新の試験は update）を順に実行し、結果を集める。
 # 終了コード: 全て合格 0、試験の失敗 1、準備（導入・経路）の失敗 2。
 # 群ごとに、前回の残りを消してから実行する。準備に失敗した群は全試験を失敗として記録し、残りの群を実行する。
 #
@@ -47,7 +47,7 @@ run_group() {
 
 overall=0
 # 群の順序: stack（Web/API）→ gateway（経路を使う）
-for group in stack gateway; do
+for group in ${E2E_GROUPS:-stack gateway}; do
   # stack 群は specs/ui と specs/api からなる（ui が先に実行される）
   case "$group" in
     stack) dirs="e2e/hosted/specs/ui e2e/hosted/specs/api" ;;

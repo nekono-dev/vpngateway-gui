@@ -5,13 +5,13 @@
 FROM node:22-alpine AS build
 WORKDIR /repo
 COPY package.json package-lock.json* ./
-COPY web/package.json web/package.json
-COPY api/package.json api/package.json
-COPY proxy/package.json proxy/package.json
+COPY services/web/package.json services/web/package.json
+COPY services/api/package.json services/api/package.json
+COPY services/proxy/package.json services/proxy/package.json
 RUN npm ci
-COPY proxy proxy
+COPY services/proxy services/proxy
 COPY tsconfig.base.json tsconfig.base.json
-RUN npm run build -w proxy
+RUN npm run build -w services/proxy
 
 # ビルドステージ: 実VPNベンダーCLI（AdGuard VPN CLI）バイナリの取得。
 # ソース非公開の配布バイナリのため、公式GitHub Releasesから対象アーキテクチャ向けの
@@ -47,14 +47,14 @@ RUN apk add --no-cache sudo iproute2 nftables iputils \
   && echo "vpngwgui ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/vpngwgui \
   && chmod 0440 /etc/sudoers.d/vpngwgui
 WORKDIR /app
-COPY --from=build /repo/proxy/dist ./dist
+COPY --from=build /repo/services/proxy/dist ./dist
 COPY --from=vpn-cli /opt/adguardvpn_cli/adguardvpn-cli /usr/local/bin/adguardvpn-cli
 COPY vendors/adguardvpn/entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN mkdir -p /var/run/vpngw-ctl \
   && chown vpngwgui:vpngwgui /var/run/vpngw-ctl \
   # AdGuard VPN CLIはログイン情報を$HOME/.local/share/adguardvpn-cliへ保存する。
   # コンテナ再作成のたびに再ログインが必要にならないよう、named volumeでマウントする前提でディレクトリを用意する
-  # （docker-compose.ymlのrunner-adguardvpnサービスのvolumes参照）。
+  # （deploy/docker-compose.ymlのrunner-adguardvpnサービスのvolumes参照）。
   && mkdir -p /home/vpngwgui/.local/share/adguardvpn-cli \
   && chown -R vpngwgui:vpngwgui /home/vpngwgui \
   # 実CLIがログインセッションの妥当性検証に用いる/etc/machine-id・/var/lib/dbus/machine-idを、

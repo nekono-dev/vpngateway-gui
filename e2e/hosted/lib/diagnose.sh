@@ -12,10 +12,10 @@ mkdir -p "$OUT"
 sudo nft list ruleset > "$OUT/nft.txt" 2>&1 || true
 sudo sh -c 'cat /etc/docker/daemon.json 2>/dev/null; echo "--- iptables FORWARD"; iptables -S FORWARD 2>&1' > "$OUT/docker-forward.txt" 2>&1 || true
 if [ "$GROUP" != tls ] || [ ! -s "$OUT/compose-ps.txt" ]; then
-  sudo docker compose -p vpngwgui -f docker-compose.yml -f vendors/protonvpn/compose.yml -f vendors/adguardvpn/compose.yml -f docker-compose.e2e-mock.yml ps > "$OUT/compose-ps.txt" 2>&1 || true
+  sudo docker compose --project-directory . -p vpngwgui -f deploy/docker-compose.yml -f vendors/protonvpn/compose.yml -f vendors/adguardvpn/compose.yml -f e2e/hosted/compose.mock.yml ps > "$OUT/compose-ps.txt" 2>&1 || true
 fi
 if [ "$GROUP" != tls ] || [ ! -s "$OUT/compose-logs.txt" ]; then
-  sudo docker compose -p vpngwgui -f docker-compose.yml -f vendors/protonvpn/compose.yml -f vendors/adguardvpn/compose.yml -f docker-compose.e2e-mock.yml logs --no-color --tail 300 > "$OUT/compose-logs.txt" 2>&1 || true
+  sudo docker compose --project-directory . -p vpngwgui -f deploy/docker-compose.yml -f vendors/protonvpn/compose.yml -f vendors/adguardvpn/compose.yml -f e2e/hosted/compose.mock.yml logs --no-color --tail 300 > "$OUT/compose-logs.txt" 2>&1 || true
 fi
 {
   systemctl list-units 'vpngwgui*' --no-pager

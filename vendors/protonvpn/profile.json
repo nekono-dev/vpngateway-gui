@@ -10,6 +10,7 @@
       { "name": "proton-cache", "path": "/home/vpngwgui/.cache/Proton" }
     ],
     "cacheDir": "/home/vpngwgui/.cache/Proton",
+    "startAsRoot": true,
     "devices": []
   },
   "locationTarget": { "city": "fastestServer", "unavailableFavorite": "error", "errorProvider": "proton" },

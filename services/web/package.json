@@ -1,0 +1,38 @@
+{
+  "name": "@vpngateway-gui/web",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "build:server": "tsc -p tsconfig.server.json",
+    "start": "node dist-server/index.js",
+    "generate:api-client": "orval --config orval.config.ts",
+    "test": "vitest run",
+    "test:screens": "vite build && playwright test -c playwright.screens.config.ts",
+    "test:server": "vitest run -c vitest.server.config.ts"
+  },
+  "dependencies": {
+    "@fastify/http-proxy": "11.6.9",
+    "@fastify/static": "^8.0.2",
+    "fastify": "^5.1.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@fontsource-variable/noto-sans-jp": "^5.3.2",
+    "@testing-library/jest-dom": "^7.0.1",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.7",
+    "@types/node": "^22.9.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.3",
+    "jsdom": "^29.1.1",
+    "orval": "^7.3.0",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.10",
+    "vitest": "^2.1.4"
+  }
+}

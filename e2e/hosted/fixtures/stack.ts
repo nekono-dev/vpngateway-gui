@@ -31,7 +31,7 @@ export async function loadAdmin(): Promise<AdminCredentials> {
 /**
  * 目的: 出口（exit）の段コンテナの名前を返す。段コンテナは常駐処理（slot-worker）が作り、名前は `vpngwgui-slot-<deviceId>`。
  * 理由: 旧ランナーの固定名（`vpngwgui-runner-<ID>-1`）は、起動数 0 のため存在しない。
- * deviceId は api/src/multihop/device-service.ts と同じ式（sha256("exit:<提供元>") の先頭 11 桁）で求める。
+ * deviceId は services/api/src/multihop/device-service.ts と同じ式（sha256("exit:<提供元>") の先頭 11 桁）で求める。
  */
 export function runnerContainer(vendor: "protonvpn" | "adguardvpn"): string {
   const deviceId = createHash("sha256").update(`exit:${vendor}`).digest("hex").slice(0, 11);

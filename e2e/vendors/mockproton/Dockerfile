@@ -5,18 +5,18 @@
 FROM node:22-alpine AS build
 WORKDIR /repo
 COPY package.json package-lock.json* ./
-COPY web/package.json web/package.json
-COPY api/package.json api/package.json
-COPY proxy/package.json proxy/package.json
+COPY services/web/package.json services/web/package.json
+COPY services/api/package.json services/api/package.json
+COPY services/proxy/package.json services/proxy/package.json
 RUN npm ci
-COPY proxy proxy
+COPY services/proxy services/proxy
 COPY tsconfig.base.json tsconfig.base.json
-RUN npm run build -w proxy
+RUN npm run build -w services/proxy
 
 FROM node:22-alpine
 RUN addgroup -g 10001 vpngwgui && adduser -D -u 10001 -G vpngwgui vpngwgui
 WORKDIR /app
-COPY --from=build /repo/proxy/dist ./dist
+COPY --from=build /repo/services/proxy/dist ./dist
 RUN mkdir -p /var/run/vpngw-ctl && chown vpngwgui:vpngwgui /var/run/vpngw-ctl
 USER vpngwgui
 ENV HOME=/home/vpngwgui

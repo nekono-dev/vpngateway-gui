@@ -14,7 +14,8 @@ export interface PageErrors {
 /** フィクスチャ: 監視つきの Page と、その中の error の一覧。 */
 export const test = base.extend<{ watchedPage: Page; pageErrors: PageErrors }>({
   pageErrors: async ({}, use) => {
-    const allowed: RegExp[] = [];
+    // 試験用ホストの中で段コンテナの網ができる瞬間は、同じホストのブラウザが通信を中断する。製品の不具合ではないため除く。
+    const allowed: RegExp[] = [/net::ERR_NETWORK_CHANGED/];
     await use({
       messages: [],
       allowed,

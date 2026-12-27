@@ -1,4 +1,4 @@
-// 責務: Natural Earth 5.1.2 の populated places（dbf）から、同梱用の座標データ（api/src/geo/places.json）を作る。
+// 責務: Natural Earth 5.1.2 の populated places（dbf）から、同梱用の座標データ（services/api/src/geo/places.json）を作る。
 // 依存パッケージは使わず、dbf を標準機能だけで読む。入力の zip は次の SHA-256 と一致すること（検証済み）:
 //   cd149186f03d2603e0410da399b980a4357d0ac32d3a2305a49ed3dffcc41d7b  ne_10m_populated_places.zip
 // 使い方: node scripts/build-geo-places.mjs <ne_10m_populated_places.dbf> <出力先の JSON>
