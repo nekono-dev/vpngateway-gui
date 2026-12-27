@@ -34,4 +34,4 @@ sudo sh vpngwgui-<版>/bin/vpngwctl install
 
 ## ライセンス
 
-[LICENSE](LICENSE)（日本語訳: [LICENSE-jp](LICENSE-jp)）
+[LICENSE](LICENSE)（日本語訳: [LICENSE-jp](docs/LICENSE-jp)）

@@ -58,7 +58,7 @@ find "$bundle" -type d \( -name node_modules -o -name dist -o -name dist-server 
 find "$bundle" -type f \( -name '*.test.*' -o -name '*.key' -o -name '*.pem' -o -name '*.p12' -o -name '*.pfx' \) -exec rm -f {} \;
 find "$bundle" -type f \( -name .env -o -name '.env.*' \) ! -path "$bundle/.env.example" -exec rm -f {} \;
 
-for required in bin/vpngwctl host/update.sh host/slot-worker.sh deploy/docker-compose.yml .env.example README.md LICENSE LICENSE-jp package.json package-lock.json tsconfig.base.json \
+for required in bin/vpngwctl host/update.sh host/slot-worker.sh deploy/docker-compose.yml .env.example README.md LICENSE docs/LICENSE-jp package.json package-lock.json tsconfig.base.json \
   deploy/web-tls.yml host/prepare.sh services/proxy/entrypoint.sh \
   host/prepare/common.sh host/prepare/docker-forward.sh host/prepare/docker-install.sh vendors/adguardvpn/compose.yml vendors/protonvpn/compose.yml \
   services/api/Dockerfile services/web/Dockerfile services/proxy/Dockerfile
