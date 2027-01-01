@@ -17,7 +17,8 @@ usage() {
   update [--check | --with-host] main の最新へ更新する。--check は調べるだけ、
                                  --with-host はホスト準備の変更も適用する
   auto-update enable [--check-only] | disable | status
-                                 毎週日曜 3:30 の自動更新を登録する / 解除する / 表示する
+                                 毎週日曜 3:30 と OS の起動後の自動更新を
+                                 登録する / 解除する / 表示する
   recover                        途中で止まった更新を元へ戻す
   compose <引数>                 製品の設定で docker compose を呼ぶ（調査用）
 USAGE

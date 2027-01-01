@@ -24,16 +24,21 @@ sudo vpngwctl update          # 更新する
 - 更新と、VPN の接続の操作は重ねないでください。
 - 配布物のファイルは上書きします。`.env` と、自分で置いたファイルは変えません。
 
-## 毎週自動で更新する
+## 自動で更新する
 
-初期状態では無効です。有効にすると、毎週日曜 3:30（ホストの時刻）に `main` へ更新します。
+初期状態では無効です。有効にすると、次のときに `main` へ更新します。
+
+- 毎週日曜 3:30（ホストの時刻）
+- OS の起動から 3 分後。Web UI の「設定」→「メンテナンス」→「ゲートウェイ再起動」のほか、手動の再起動や停電からの復帰も含みます
 
 ```sh
 sudo vpngwctl auto-update enable --check-only  # 調べて記録するだけ（何も更新しない）
-sudo vpngwctl auto-update enable               # 毎週の更新を有効にする
+sudo vpngwctl auto-update enable               # 自動の更新を有効にする
 sudo vpngwctl auto-update status               # 登録の状態と、直近の結果
 sudo vpngwctl auto-update disable              # やめる
 ```
+
+起動後の更新は、いったん今の版で動き始めてから、新しいイメージを作って入れ替えます。通信を扱う部品が変わる版では、起動後にもう一度、通信が途切れます。
 
 失敗して元に戻した版は、`main` が次へ進むまで自動では試しません。`sudo vpngwctl update` なら、もう一度試せます。
 
