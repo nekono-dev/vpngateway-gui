@@ -38,15 +38,18 @@ export const TUNNEL_PORT = 51820;
  * 段コンテナ側（この鍵）と出口役側（topology.sh）の公開鍵を、互いに登録する。
  */
 export const TUNNEL_CLIENT_PRIVATE_KEY = "WFHqBtGpScQXaTJcG8L5wqm1y6xuYxDzNa//f71BF0c=";
+/** AdGuard VPN のモックが使う、2 本目のトンネル（2 段の経路で、提供元ごとに別のトンネルを張るため。topology.sh の vpn0y と一致させる）。 */
+export const SECOND_TUNNEL = { hostAddress: "10.66.1.1/30", exitAddress: "10.66.1.2", port: 51821, privateKey: "EBdFHS+P/w9QHAYeePbGrNcNMDIPkW49kOKCOjTBBkk=" } as const;
 export const TUNNEL_EXIT_PUBLIC_KEY = "v3Ylye4pRsPFRultQNBjKpgq8XNfFr8nGpJSVIxONBk=";
 
 /**
  * 目的: 接続・切断の経路操作を行う Network を作る。
- * 入力: stateFile（退避した既定経路を保存する場所。鍵の一時ファイルも同じ場所に置く）、runIp（ip の実行）、runWg（wg の実行）。
+ * 入力: stateFile（退避した既定経路を保存する場所。鍵の一時ファイルも同じ場所に置く）、second（2 本目のトンネルを使うか）、runIp（ip の実行）、runWg（wg の実行）。
  * 出力: connect（トンネルを作り既定経路を移す）と disconnect（既定経路を戻し、トンネルを消す）。
  * 失敗時の方針: ip・wg が失敗すれば例外をそのまま投げる（経路が変わったまま成功扱いにしない）。
  */
-export function createNetwork(stateFile: string, runIp: RunIp = runIpWithSudo, runWg: RunWg = runWgWithSudo) {
+export function createNetwork(stateFile: string, second = false, runIp: RunIp = runIpWithSudo, runWg: RunWg = runWgWithSudo) {
+  const tunnel = second ? SECOND_TUNNEL : { hostAddress: TUNNEL_HOST_ADDRESS, exitAddress: TUNNEL_EXIT_ADDRESS, port: TUNNEL_PORT, privateKey: TUNNEL_CLIENT_PRIVATE_KEY };
   const readSaved = (): string | undefined => (existsSync(stateFile) ? readFileSync(stateFile, "utf8").trim() : undefined);
   const currentDefault = (): string => (runIp(["-4", "route", "show", "default"]).split("\n")[0] ?? "").replace(/^default\s+/, "").trim();
   const tunnelExists = (): boolean => runIp(["-o", "link", "show"]).split("\n").some((line) => line.split(": ")[1] === TUNNEL_DEVICE);
@@ -54,19 +57,19 @@ export function createNetwork(stateFile: string, runIp: RunIp = runIpWithSudo, r
   return {
     connect(): void {
       // 既に vpn0 経由なら何もしない（カーネルの状態で確かめる。コンテナの作り直しで消えていれば張り直す）
-      if (currentDefault() === `via ${TUNNEL_EXIT_ADDRESS} dev ${TUNNEL_DEVICE}`) return;
+      if (currentDefault() === `via ${tunnel.exitAddress} dev ${TUNNEL_DEVICE}`) return;
       mkdirSync(dirname(stateFile), { recursive: true });
       writeFileSync(stateFile, `${currentDefault()}\n`, "utf8");
       if (!tunnelExists()) {
         const keyFile = join(dirname(stateFile), `${TUNNEL_DEVICE}.key`);
-        writeFileSync(keyFile, `${TUNNEL_CLIENT_PRIVATE_KEY}\n`, { encoding: "utf8", mode: 0o600 });
+        writeFileSync(keyFile, `${tunnel.privateKey}\n`, { encoding: "utf8", mode: 0o600 });
         runIp(["link", "add", TUNNEL_DEVICE, "type", "wireguard"]);
-        runWg(["set", TUNNEL_DEVICE, "private-key", keyFile, "peer", TUNNEL_EXIT_PUBLIC_KEY, "endpoint", `${TUNNEL_ENDPOINT}:${TUNNEL_PORT}`, "allowed-ips", "0.0.0.0/0"]);
+        runWg(["set", TUNNEL_DEVICE, "private-key", keyFile, "peer", TUNNEL_EXIT_PUBLIC_KEY, "endpoint", `${TUNNEL_ENDPOINT}:${tunnel.port}`, "allowed-ips", "0.0.0.0/0"]);
         rmSync(keyFile, { force: true });
       }
-      runIp(["addr", "replace", TUNNEL_HOST_ADDRESS, "dev", TUNNEL_DEVICE]);
+      runIp(["addr", "replace", tunnel.hostAddress, "dev", TUNNEL_DEVICE]);
       runIp(["link", "set", TUNNEL_DEVICE, "up"]);
-      runIp(["-4", "route", "replace", "default", "via", TUNNEL_EXIT_ADDRESS, "dev", TUNNEL_DEVICE]);
+      runIp(["-4", "route", "replace", "default", "via", tunnel.exitAddress, "dev", TUNNEL_DEVICE]);
     },
     disconnect(): void {
       const saved = readSaved();

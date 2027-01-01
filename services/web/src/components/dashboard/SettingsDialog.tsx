@@ -50,10 +50,10 @@ const TAB_LABELS: Record<SettingsTab, string> = {
 };
 // Kill Switch の選択肢（通信を通しやすい順）。設定の 3 項目の組み合わせで表す。
 const KILL_SWITCH_MODES = [
-  { label: "Off", hint: "つながっている段から、無ければ VPN を通さず通信します。", value: { killSwitch: false, killSwitchAnyVpn: false, killSwitchExitFallback: false } },
-  { label: "Any VPN", hint: "VPN を1段でも通れば通信し、全部切れたら止めます。", value: { killSwitch: true, killSwitchAnyVpn: true, killSwitchExitFallback: false } },
-  { label: "Exit Only", hint: "多段が無理なら出口だけで通信し、だめなら止めます。", value: { killSwitch: true, killSwitchAnyVpn: false, killSwitchExitFallback: true } },
-  { label: "Strict", hint: "すべての段がつながるまで、通信を止めます。", value: { killSwitch: true, killSwitchAnyVpn: false, killSwitchExitFallback: false } },
+  { label: "Off", hint: "つながらなければ VPN なしで通信します。", value: { killSwitch: false, killSwitchAnyVpn: false, killSwitchExitFallback: false } },
+  { label: "Any VPN", hint: "VPN を1段でも通れば通信します。", value: { killSwitch: true, killSwitchAnyVpn: true, killSwitchExitFallback: false } },
+  { label: "Exit Only", hint: "多段が無理なら出口だけで通信します。", value: { killSwitch: true, killSwitchAnyVpn: false, killSwitchExitFallback: true } },
+  { label: "Strict", hint: "全段がつながるまで通信を止めます。", value: { killSwitch: true, killSwitchAnyVpn: false, killSwitchExitFallback: false } },
 ] as const;
 /** 保存されている 3 項目に当たる Kill Switch の選択肢を返す。 */
 function killSwitchMode({ killSwitch, killSwitchAnyVpn, killSwitchExitFallback }: GetV1ConnectionConfig200) {

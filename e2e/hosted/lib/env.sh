@@ -19,6 +19,10 @@ E2E_WG_ENDPOINT="10.212.250.1"
 E2E_WG_PORT="51820"
 # E2E 専用の試験用の鍵（本番では使わない）。モック CLI（e2e/hosted/vendors/mock-cli/network.ts）の鍵と対で一致させる
 E2E_WG_EXIT_PRIVATE="WIfewHWOlDGBj0WioivAKUwJHzwwW46hqGL6lSwrH04="
+E2E_WG_PORT_2="51821"                 # 2 本目のトンネル（AdGuard VPN のモック。2 段の経路の 1 段目）
+E2E_TUN_EXIT_2="10.66.1.2/30"
+E2E_WG_CLIENT_PUBLIC_2="0CHSkhpLxyvUb8aYDSFCfObq2YjsvMwIlIymr+6GMG0="
+E2E_VPNEXIT_IP_2="192.168.50.201"     # 2 本目のトンネルから ISP へ出るときの送信元
 E2E_WG_CLIENT_PUBLIC="ED021KWRQSuIYOeYJLlijdQNiIH9L4o4k+796v0guk4="
 
 E2E_NS_LAN="lan"

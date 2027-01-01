@@ -19,11 +19,11 @@ RUN ./node_modules/.bin/esbuild e2e/hosted/vendors/mock-cli/main.ts --bundle --p
 # 実行ステージ
 FROM node:22-bookworm-slim
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends iproute2 nftables sudo wireguard-tools \
+  && apt-get install -y --no-install-recommends iproute2 nftables sudo wireguard-tools iputils-ping \
   && rm -rf /var/lib/apt/lists/* \
   && groupadd -g 10001 vpngwgui \
   && useradd -u 10001 -g 10001 -M -s /usr/sbin/nologin vpngwgui \
-  && printf 'vpngwgui ALL=(root) NOPASSWD: /usr/bin/ip, /usr/sbin/ip, /sbin/ip, /usr/bin/wg, /usr/sbin/nft\n' > /etc/sudoers.d/vpngwgui-mock \
+  && printf 'vpngwgui ALL=(root) NOPASSWD: /usr/bin/ip, /usr/sbin/ip, /sbin/ip, /usr/bin/wg, /usr/bin/ping, /usr/sbin/nft\n' > /etc/sudoers.d/vpngwgui-mock \
   && chmod 0440 /etc/sudoers.d/vpngwgui-mock
 WORKDIR /app
 COPY --from=build /repo/services/proxy/dist ./dist
