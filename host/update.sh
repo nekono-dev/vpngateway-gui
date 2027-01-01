@@ -1,5 +1,5 @@
 #!/bin/sh
-# 責務: main のテスト合格済みの版を取得してイメージを作り、稼働中の版と入れ替え、確かめ、失敗したら元へ戻す。定期実行（systemd timer）の登録と解除も行う。
+# 責務: main のテスト合格済みの版を取得してイメージを作り、稼働中の版と入れ替え、確かめ、失敗したら元へ戻す。定期実行と OS の起動後の実行（systemd timer）の登録と解除も行う。
 # 流れ: 取得 → 合格の確認 → 作業場所で別の名前のイメージを作る → 控えを取る → 入れ替え → 確認 →（失敗なら）元へ戻す。
 # 稼働中の版に触れるのは「入れ替え」からで、そこから確認が終わるまでの間に落ちても、次の起動時（recover）に元へ戻す。
 # ホスト準備（host/prepare*・host/slot-worker.sh）が変わる版は、--with-host を付けた手動の実行でだけ反映する。
@@ -75,6 +75,16 @@ fetch_target() {
   target=$(git -C "$repo" rev-parse refs/remotes/origin/main)
 }
 
+# 自動の実行では、停電の後のように回線や時計がまだ整っていないことがあるため、30 秒おきに 10 回まで試す。
+fetch_with_retry() {
+  attempt=1
+  until fetch_target; do
+    if [ "$attempt" -ge "$fetch_attempts" ]; then return 1; fi
+    attempt=$((attempt + 1))
+    sleep 30
+  done
+}
+
 # target がテストに合格しているか。0 は合格、1 は未合格か確かめられない。
 passed_tests() {
   checks=$(curl -fsS --max-time 30 -H 'Accept: application/vnd.github+json' \
@@ -102,7 +112,7 @@ host_changed() {
 
 # 反映できるかを調べる。0 は反映できる、1 は失敗か手動の反映が要る、2 は反映するものが無い。
 examine() {
-  fetch_target || { record failed '取得に失敗しました'; return 1; }
+  fetch_with_retry || { record failed '取得に失敗しました'; return 1; }
   # 手動で設置した版は、コミットではなくリリースの版の名前になる。
   installed=$(installed_version)
   if [ "$installed" = "$target" ]; then record current '最新の版が動いています'; return 2; fi
@@ -303,13 +313,14 @@ UNIT
   systemctl daemon-reload && systemctl enable -q "$unit-recover.service"
 }
 
-# 引数: 定期実行の操作（scheduled か scheduled-check）
+# 毎週の実行と、OS の起動後の実行を登録する。引数: 定期実行の操作（scheduled か scheduled-check）
 install_timer() {
   install_recovery || return 1
   write_unit "$unit.service" <<UNIT || return 1
 [Unit]
 Description=VPN Gateway GUI の自動更新
-After=docker.service network-online.target
+# 起動時の復旧が動いていれば、終わるまで待つ。
+After=docker.service network-online.target $unit-recover.service
 Wants=docker.service network-online.target
 
 [Service]
@@ -322,19 +333,32 @@ Description=VPN Gateway GUI の自動更新（毎週日曜の夜間）
 
 [Timer]
 OnCalendar=Sun *-*-* 03:30:00
-# 機器が止まっていて逃した回は、昼間の起動時に実行せず翌週に回す。
+# 機器が止まっていて逃した回は、OS の起動後の実行が補う。
 Persistent=false
 
 [Install]
 WantedBy=timers.target
 UNIT
-  save mode "$1" && systemctl daemon-reload && systemctl enable -q --now "$unit.timer"
+  write_unit "$unit-boot.timer" <<UNIT || return 1
+[Unit]
+Description=VPN Gateway GUI の自動更新（OS の起動後）
+
+[Timer]
+# 起動直後の VPN の復帰と重なりにくいよう、少し待つ。
+OnBootSec=3min
+Unit=$unit.service
+
+[Install]
+WantedBy=timers.target
+UNIT
+  # 起動後の実行は --now を付けない（起動から 3 分を過ぎていると、登録した瞬間に更新が始まるため）。
+  save mode "$1" && systemctl daemon-reload && systemctl enable -q --now "$unit.timer" && systemctl enable -q "$unit-boot.timer"
 }
 
 show_status() {
   if systemctl is-enabled -q "$unit.timer" 2>/dev/null; then
-    if [ "$(load mode)" = scheduled ]; then log '自動更新: 有効'; else log '自動更新: 調べて記録するだけ'; fi
-    log "次回: $(systemctl show -p NextElapseUSecRealtime --value "$unit.timer")"
+    if [ "$(load mode)" = scheduled ]; then log '自動更新: 有効（毎週と、OS の起動後）'; else log '自動更新: 調べて記録するだけ（毎週と、OS の起動後）'; fi
+    log "次回（毎週の分）: $(systemctl show -p NextElapseUSecRealtime --value "$unit.timer")"
   else log '自動更新: 無効'
   fi
   if [ "$(load phase)" = swapping ]; then log '注意: 更新の途中です。止まっている場合は sudo vpngwctl recover を実行してください'; fi
@@ -343,6 +367,7 @@ show_status() {
 
 with_host=0
 scheduled=0
+fetch_attempts=1
 target=
 case "$*" in
   check|run|enable|disable|status|recover|refresh|remove|scheduled|scheduled-check|'enable --check-only') ;;
@@ -354,7 +379,8 @@ case "$1" in
   status) show_status; exit 0 ;;
   disable|remove)
     systemctl disable -q --now "$unit.timer" 2>/dev/null || :
-    rm -f /etc/systemd/system/vpngwgui-auto-update.timer /etc/systemd/system/vpngwgui-auto-update.service
+    systemctl disable -q --now "$unit-boot.timer" 2>/dev/null || :
+    rm -f /etc/systemd/system/vpngwgui-auto-update.timer /etc/systemd/system/vpngwgui-auto-update-boot.timer /etc/systemd/system/vpngwgui-auto-update.service
     if [ "$1" = remove ]; then
       systemctl disable -q "$unit-recover.service" 2>/dev/null || :
       rm -f /etc/systemd/system/vpngwgui-auto-update-recover.service /usr/local/libexec/vpngwgui-auto-update
@@ -372,6 +398,7 @@ if [ "$1" = refresh ]; then
   exit $?
 fi
 prepare_work
+case "$1" in scheduled|scheduled-check) fetch_attempts=10 ;; esac
 case "$1" in
   enable)
     if [ "$*" = 'enable --check-only' ]; then mode='scheduled-check'; else mode=scheduled; fi

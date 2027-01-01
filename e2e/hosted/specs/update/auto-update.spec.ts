@@ -99,6 +99,9 @@ test("手動で設置した版から、全部の部品が変わる版へ更新�
   const dropIn = "/etc/systemd/system/vpngwgui-auto-update.service.d";
   sudo("sh", "-c", `mkdir -p ${dropIn} && printf '[Service]\\n${ENV.map((value) => `Environment=${value}\\n`).join("")}' > ${dropIn}/e2e.conf && systemctl daemon-reload`);
   expect(sudo("systemctl", "is-enabled", "vpngwgui-auto-update.timer")).toBe("enabled");
+  // 起動後の実行は、次の OS の起動から働く。登録した瞬間には始めない。
+  expect(sudo("systemctl", "is-enabled", "vpngwgui-auto-update-boot.timer")).toBe("enabled");
+  expect(sudo("sh", "-c", "systemctl is-active vpngwgui-auto-update-boot.timer || true")).toBe("inactive");
   expect(await systemctlStart("vpngwgui-auto-update.service")).toBe(0);
   expect(lastResult()).toContain("updated");
   expect(installed()).toBe(commit);
@@ -137,6 +140,21 @@ test("画面だけの変更では、通信を扱う部品を作り直さず、LA
   console.log(`更新中の LAN の通信: ${requests} 回のうち失敗 ${failures} 回`);
   expect(requests).toBeGreaterThan(20);
   expect(failures).toBe(0);
+});
+
+test("OS の起動後のタイマーからも更新し、続けて 2 回は実行しない", async () => {
+  const commit = advance("boot", () => appendFileSync(join(SRC, "services/web/index.html"), "<!-- marker-boot -->\n"));
+  const runs = () => work("history").split("\n").length;
+  const before = runs();
+  // OS の起動時と同じく、タイマーを動かす。起動から 3 分を過ぎていれば、すぐに始まる。
+  sudo("systemctl", "start", "vpngwgui-auto-update-boot.timer");
+  await expect.poll(() => lastResult(), { timeout: 6 * 60_000, intervals: [3_000] }).toContain(`updated\t${commit}`);
+  await expect.poll(() => sudo("sh", "-c", "systemctl is-active vpngwgui-auto-update.service || true"), { timeout: 30_000 }).toBe("inactive");
+  expect(installed()).toBe(commit);
+  sudo("systemctl", "daemon-reload");
+  await new Promise((resolve) => setTimeout(resolve, 5_000));
+  expect(runs()).toBe(before + 1);
+  await expectVpn();
 });
 
 test("イメージを作れない版では、稼働中の版に触れない", async () => {
