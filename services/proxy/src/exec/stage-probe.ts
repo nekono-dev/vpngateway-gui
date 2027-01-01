@@ -7,9 +7,9 @@ import { sendJson } from "../lib/http-json.js";
 import { PROBE_DESTINATION } from "./stage-input.js";
 import { defaultIsRoot, isStageCommandUnconfirmed, runStageCommand, type StageCommandRunner } from "./stage-shared.js";
 
-// 2 つ目の ping と、名前解決の問い合わせの宛先。1 つの事業者の障害を、トンネルの切断と取り違えないように変える。
-const SECOND_PING_DESTINATION = "8.8.8.8";
-const DNS_DESTINATION = "9.9.9.9";
+// 名前解決の問い合わせの宛先。1 つの事業者の障害を、トンネルの切断と取り違えないよう、複数を使う。
+const FIRST_DNS = "8.8.8.8";
+const OTHER_DNS = ["9.9.9.9", "1.1.1.1"];
 const DNS_TIMEOUT_MS = 1_200;
 
 // ping を 2 回送る。1 つでも応答があれば真（ping は、応答が 1 つも無いとき終了コード 1 を返す）。起動できない失敗は例外にする。
@@ -25,7 +25,7 @@ async function ping(destination: string, run: StageCommandRunner, isRoot: () => 
 }
 
 /** 目的: 名前解決の問い合わせを送り、何らかの応答があれば真を返す。途中の保存済みの答えで済まないよう、毎回違う名前を使う。 */
-export function dnsAnswers(destination = DNS_DESTINATION, port = 53, timeoutMs = DNS_TIMEOUT_MS): Promise<boolean> {
+export function dnsAnswers(destination: string, port = 53, timeoutMs = DNS_TIMEOUT_MS): Promise<boolean> {
   return new Promise((resolve) => {
     const socket = createSocket("udp4");
     const finish = (answered: boolean): void => {
@@ -47,14 +47,15 @@ export function dnsAnswers(destination = DNS_DESTINATION, port = 53, timeoutMs =
 }
 
 /**
- * 目的: トンネルを通る通信に応答があるかを確かめる。ふだんは ping 1 か所で済ませ、応答が無いときだけ、別の宛先への ping と名前解決でも確かめる。
+ * 目的: トンネルを通る通信に応答があるかを確かめる。ふだんは名前解決 1 件で済ませ、応答が無いときだけ、別の宛先への名前解決と ping でも確かめる。
+ * ping を先に使わないのは、ping を通さない VPN（AdGuard VPN）があり、毎回の確認が遅くなるため。
  * 出力: どれか 1 つでも応答があれば true、どれも無ければ false。
  * 失敗時の方針: ping を起動できない、停止を確認できないコマンドが残っている場合は例外（応答なしと区別する）。
  */
-export async function probeTunnel(run: StageCommandRunner = runStageCommand, isRoot: () => boolean = defaultIsRoot, dns: () => Promise<boolean> = dnsAnswers): Promise<boolean> {
+export async function probeTunnel(run: StageCommandRunner = runStageCommand, isRoot: () => boolean = defaultIsRoot, dns: (destination: string) => Promise<boolean> = dnsAnswers): Promise<boolean> {
   if (isStageCommandUnconfirmed()) throw new Error("stage command unconfirmed");
-  if (await ping(PROBE_DESTINATION, run, isRoot)) return true;
-  const others = await Promise.all([ping(SECOND_PING_DESTINATION, run, isRoot), dns()]);
+  if (await dns(FIRST_DNS)) return true;
+  const others = await Promise.all([...OTHER_DNS.map((destination) => dns(destination)), ping(PROBE_DESTINATION, run, isRoot)]);
   return others.includes(true);
 }
 

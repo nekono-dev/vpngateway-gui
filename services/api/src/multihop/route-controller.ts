@@ -327,7 +327,12 @@ export class RouteController {
 
     // 3. 位置の昇順（外側の 1 から出口へ）に、ログインとプランを確かめる。
     for (const stage of ascending) {
-      const check = await this.checkStage(stage);
+      let check = await this.checkStage(stage);
+      // 確かめられないのは、切れた後の段の中の状態が残っているためのことがある。再起動して、1 回だけ確かめ直す。
+      if (check.login === "unknown" && !restart.has(stage.deviceId)) {
+        if (!(await this.placeStage(stage, undefined, true))) return fail(stage.position, "placement-failed", false);
+        check = await this.checkStage(stage);
+      }
       if (check.login === "notLoggedIn") return fail(stage.position, "relogin-required", false);
       if (check.login === "unknown") return fail(stage.position, "login-unknown", false);
       if (check.restricted && stage.locationId !== undefined) return fail(stage.position, "plan-unavailable", false);

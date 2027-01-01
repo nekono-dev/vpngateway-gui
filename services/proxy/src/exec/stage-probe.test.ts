@@ -6,17 +6,18 @@ import { dnsAnswers, probeTunnel } from "./stage-probe.js";
 
 const noReply = Object.assign(new Error("no reply"), { code: 1 });
 
-it("最初の ping に応答があれば、ほかは確かめない。無ければ別の宛先と名前解決で確かめる", async () => {
-  const dns = vi.fn(async () => false);
+it("最初の名前解決に応答があれば、ほかは確かめない。無ければ別の宛先と ping で確かめる", async () => {
   const run = vi.fn(async () => "");
-  expect(await probeTunnel(run, () => true, dns)).toBe(true);
-  expect(run).toHaveBeenCalledOnce();
-  expect(dns).not.toHaveBeenCalled();
+  const answers = vi.fn(async () => true);
+  expect(await probeTunnel(run, () => true, answers)).toBe(true);
+  expect(answers).toHaveBeenCalledOnce();
+  expect(run).not.toHaveBeenCalled();
 
-  const dead = vi.fn(() => Promise.reject(noReply));
-  expect(await probeTunnel(dead, () => true, dns)).toBe(false);
-  expect(dead).toHaveBeenCalledTimes(2);
-  expect(await probeTunnel(dead, () => true, async () => true)).toBe(true);
+  const silent = async () => false;
+  const noPing = () => Promise.reject(noReply);
+  expect(await probeTunnel(noPing, () => true, silent)).toBe(false);
+  expect(await probeTunnel(run, () => true, silent)).toBe(true);
+  expect(await probeTunnel(noPing, () => true, async (destination) => destination === "9.9.9.9")).toBe(true);
 });
 
 it("ping を起動できないときは、応答なしにせず例外にする", async () => {

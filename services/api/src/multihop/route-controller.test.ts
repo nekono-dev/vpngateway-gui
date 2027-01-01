@@ -29,7 +29,7 @@ function setup(allowPartial: boolean, broken?: string, allowDirect = true) {
     allowPartial: () => allowPartial,
     allowDirect: () => allowDirect,
   };
-  return { controller: new RouteController(ports), traffic, connects, disconnects };
+  return { ports, controller: new RouteController(ports), traffic, connects, disconnects };
 }
 
 describe("RouteController", () => {
@@ -66,6 +66,17 @@ describe("RouteController", () => {
     expect(traffic).toEqual(["open:1/1", "open:1/3", "open:2/3", "open:3/3"]);
     expect(connects).toEqual(["hop-2", "exit"]);
     expect(disconnects).toEqual(["exit", "hop-2"]);
+  });
+
+  it("段のログインを確かめられなければ、再起動して 1 回だけ確かめ直す", async () => {
+    const restarted: string[] = [];
+    const { ports, controller } = setup(false);
+    ports.place = async (stage, _placement, { restart }) => { if (restart) restarted.push(stage.hopId); return { status: "done" }; };
+    ports.checkStage = async (stage) => ({ login: stage.hopId !== "hop-1" || restarted.includes("hop-1") ? "loggedIn" : "unknown", restricted: false });
+    expect(await controller.establish(plan, true)).toEqual({ ok: true });
+    ports.checkStage = async () => ({ login: "unknown", restricted: false });
+    expect(await controller.establish(plan, true)).toMatchObject({ ok: false, failure: { position: 1, reason: "login-unknown" } });
+    expect(restarted).toEqual(["hop-1", "hop-1"]);
   });
 
   it("VPN なしで出すことを許さない設定では、1 段目がつながるまで止める", async () => {
