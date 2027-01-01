@@ -10,7 +10,7 @@ import { rerouteStart, type RouteFailureReason, type RouteProgressHop } from "./
 import { loadRoute, saveRoute, type RouteRecord } from "./route-store.js";
 import { ChainObservation } from "./connection-monitor.js";
 import { deviceIdFor } from "./device-service.js";
-import { getSettings, usesExitFallback } from "../settings/settings-store.js";
+import { allowsPartial, killSwitchMode, type KillSwitchMode } from "../settings/settings-store.js";
 import type { Result } from "./result.js";
 
 // 計画の失敗の理由（固定の語）。拒否は確立の前に行う。
@@ -29,9 +29,7 @@ export type PlanFunction = (spec: ChainSpec, pinned: ReadonlyArray<HopPlan | und
 export interface ChainServiceOptions {
   queue?: OperationQueue;
   observation?: ChainObservation;
-  killSwitch?: () => boolean;
-  // 多段でつながらないとき、出口だけでつなぐか。既定は全体の設定。
-  exitFallback?: () => boolean;
+  killSwitch?: () => KillSwitchMode;
   plan?: PlanFunction;
 }
 
@@ -106,7 +104,6 @@ export function exitPlanAt(position: number, providerId: string, locationId: str
     provider: providerId,
     hopId: "exit",
     selection: locationId === undefined ? "random" : "manual",
-    onFailure: "blockAll",
     ...(locationId === undefined ? {} : { locationId }),
   };
 }
@@ -118,7 +115,6 @@ function toHopStatus(hop: HopPlan, state: "connected" | "disconnected"): ChainHo
     deviceId: hop.deviceId,
     provider: hop.provider,
     selection: hop.selection,
-    onFailure: hop.onFailure,
     ...(hop.locationId === undefined ? {} : { locationId: hop.locationId }),
     ...(hop.country === undefined ? {} : { country: hop.country }),
     ...(hop.locationId !== undefined || hop.name === undefined ? {} : { location: hop.name }),
@@ -142,11 +138,11 @@ function planError(failure: PlanFailure): ChainRequestError {
  * 保存された経路と監視の観測値を、API の状態（ChainStatus）へ写す。
  * 段の状態と通信の扱いは、監視（または経路の操作）が観測した値を優先し、無いときは保存の意図から決める（接続中は接続・open、多段の遮断は blocked、それ以外は Kill Switch に従い blocked か direct。段数 1 の遮断も Kill Switch に従う）。
  */
-export function toChainStatus(route: RouteRecord, observation: ChainObservation, killSwitch: boolean): ChainStatus {
+export function toChainStatus(route: RouteRecord, observation: ChainObservation, killSwitch: KillSwitchMode): ChainStatus {
   const connected = route.intent === "connected";
   const reached = connected ? route.reached : undefined;
-  const multiHopBlocked = (route.intent === "blocked" && route.multiHop === true) || (reached !== undefined && killSwitch);
-  const intentTraffic = multiHopBlocked ? "blocked" : connected ? "open" : killSwitch ? "blocked" : "direct";
+  const multiHopBlocked = (route.intent === "blocked" && route.multiHop === true && killSwitch !== "off") || (reached !== undefined && !allowsPartial(killSwitch));
+  const intentTraffic = multiHopBlocked ? "blocked" : connected ? "open" : killSwitch === "off" ? "direct" : "blocked";
   const traffic = observation.traffic ?? intentTraffic;
   const hops = route.plan === undefined ? [] : [...route.plan.hops, route.plan.exit].map((hop) => toHopStatus(hop, hop.position > (reached ?? Number.POSITIVE_INFINITY) ? "disconnected" : observation.hops.get(hop.position) ?? (connected ? "connected" : "disconnected")));
   return {
@@ -156,7 +152,7 @@ export function toChainStatus(route: RouteRecord, observation: ChainObservation,
     ...(reached === undefined ? {} : { reached }),
     ...(observation.egress === undefined ? {} : { egress: observation.egress }),
     ...(connected && route.exitOnly !== undefined ? { exitOnly: route.exitOnly } : {}),
-    ...(connected || route.reconnect === undefined ? {} : { reconnect: route.reconnect }),
+    ...((connected && reached === undefined) || route.reconnect === undefined ? {} : { reconnect: route.reconnect }),
     ...(route.lastDrop === undefined ? {} : { lastDrop: route.lastDrop }),
     ...(observation.mtu === undefined ? {} : { mtu: observation.mtu }),
     ...(observation.progress === undefined ? {} : { progress: observation.progress }),
@@ -166,16 +162,14 @@ export function toChainStatus(route: RouteRecord, observation: ChainObservation,
 export class ChainService {
   private readonly queue: OperationQueue;
   private readonly observation: ChainObservation;
-  private readonly killSwitch: () => boolean;
-  private readonly exitFallback: () => boolean;
+  private readonly killSwitch: () => KillSwitchMode;
   private readonly plan: PlanFunction;
 
   /** 既定は経路と切替の共通の順番待ち、観測は新しい入れ物、Kill Switch は全体の設定。計画は指定が無ければ常に拒否する（試験用の既定）。 */
   constructor(private readonly exit: ExitOperations, options: ChainServiceOptions = {}) {
     this.queue = options.queue ?? routeQueue;
     this.observation = options.observation ?? new ChainObservation();
-    this.killSwitch = options.killSwitch ?? (() => getSettings().killSwitch);
-    this.exitFallback = options.exitFallback ?? usesExitFallback;
+    this.killSwitch = options.killSwitch ?? killSwitchMode;
     this.plan = options.plan ?? (async () => ({ ok: false, error: { reason: "plan-unavailable", position: 1 } }));
   }
 
@@ -215,7 +209,7 @@ export class ChainService {
   // 入口の段が使えず計画を作れないとき、設定に従って出口だけでつなぐ。つないだら真。
   // 接続中の経路があるとき（断って接続を保つ）、出口が原因のとき、指定の誤り（隣り合う段が同じ接続先）のときは行わない。
   private async connectExitOnly(spec: ChainSpec, failure: PlanFailure, provider: string): Promise<boolean> {
-    if (!this.exitFallback() || failure.reason === "adjacent-same-location" || failure.position > spec.hops.length) return false;
+    if (this.killSwitch() === "strict" || failure.reason === "adjacent-same-location" || failure.position > spec.hops.length) return false;
     return this.queue.run(async () => {
       if (loadRoute().route.intent === "connected" || this.exit.providerId() !== provider) return false;
       return (await this.exit.establishExitOnly(exitPlanAt(1, provider, spec.exit.locationId), failure.position)) !== undefined;
@@ -323,7 +317,7 @@ export class ChainService {
       ...spec,
       hops: spec.hops.map((hop, index) => {
         if (index !== hopIndex) return hop;
-        const base = { hopId: hop.hopId, provider: change.provider, onFailure: change.onFailure };
+        const base = { hopId: hop.hopId, provider: change.provider };
         return change.selection === "manual" ? { ...base, selection: "manual" as const, manualLocationId: change.manualLocationId as string } : { ...base, selection: change.selection };
       }),
     };

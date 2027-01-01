@@ -1,4 +1,4 @@
-// 責務: 今の接続系の操作（状態・接続・切断）と、入口のある経路の確立・張り直しを、段の番号（段コンテナ）に対して行う。段ごとの提供元で CLI を呼び分ける。接続は段数 1 の経路（従来どおりの接続処理）または入口のある計画（RouteController）、切断は保存済みの全段（保存が無ければ出口 1 段）。切断の検知は段の位置を受けて、遮断か段を外して継続かを処理し、経路を保存する。失敗は今と同じ種類のエラーへ写す。
+// 責務: 今の接続系の操作（状態・接続・切断）と、入口のある経路の確立・張り直しを、段の番号（段コンテナ）に対して行う。段ごとの提供元で CLI を呼び分ける。接続は段数 1 の経路（従来どおりの接続処理）または入口のある計画（RouteController）、切断は保存済みの全段（保存が無ければ出口 1 段）。切断の検知は段の位置を受けて、切れていない段から通信を続けるか止めるかを Kill Switch の設定で決め、経路を保存する。切れた経路のつなぎ直しも行う。失敗は今と同じ種類のエラーへ写す。
 
 import { randomUUID } from "node:crypto";
 import { applyConnectionChange } from "../connection-state/apply-connection.js";
@@ -14,17 +14,20 @@ import type { ConnectionPutBody, ConnectionStatus } from "../schemas/connection.
 import type { ChainPlan, HopPlan } from "./chain-planner.js";
 import type { ChainSpec } from "./chain-spec.js";
 import { deviceIdFor, macFor } from "./device-service.js";
-import { appendAuditLog } from "../audit-log/audit-log-store.js";
-import { appendExitOnlyAudit, appendReconnectAudit, appendRouteAudit, appendStageDropAudit } from "./route-audit.js";
+import { appendAuditLog, runAutomatically } from "../audit-log/audit-log-store.js";
+import { appendExitOnlyAudit, appendFailoverAudit, appendReconnectAudit, appendRouteAudit, appendStageDropAudit, type DropCause } from "./route-audit.js";
 import { ChainRequestError, exitPlanAt, routeError, type ExitEstablishResult } from "./chain-service.js";
-import { ChainObservation, liveStages, planPositions, sendRouteContent } from "./connection-monitor.js";
-import { getSettings, usesExitFallback } from "../settings/settings-store.js";
+import { ChainObservation, liveStages, planPositions, planStages, sendRouteContent } from "./connection-monitor.js";
+import { allowsPartial, killSwitchMode, type KillSwitchMode } from "../settings/settings-store.js";
 import { loadRoute, saveRoute, singleExitRoute, type RouteRecord } from "./route-store.js";
 import { NotAttemptedError, RouteController, type RouteChainRequest, type RouteChainOutcome, type RouteFailureReason, type RoutePorts, type RouteProgressHop, type RouteResult, type RouteStage, type RouteStageCheck } from "./route-controller.js";
 import type { SlotRequest } from "./slot-request.js";
 
-// 切れた出口だけの経路をつなぎ直すまでの待ち時間（1 回目は切れた直後）。使い切ったらやめる。
+// 切れた経路をつなぎ直すまでの待ち時間（1 回目は切れた直後）。使い切ったらやめる。
 const RECONNECT_DELAYS_MS = [0, 30_000, 60_000, 120_000, 300_000];
+// 全段をつなぎ直してからこの時間のうちにまた切れたら、不安定とみなし、次のつなぎ直しまで UNSTABLE_DELAY_MS 待つ（出口の IP アドレスが何度も変わらないように）。
+const STABLE_MS = 600_000;
+const UNSTABLE_DELAY_MS = 300_000;
 // 起動時に段の状態を確かめる回数の上限と間隔（合わせて 30 秒ほど）。
 const RESUME_QUERY_ATTEMPTS = 10;
 const RESUME_QUERY_INTERVAL_MS = 3_000;
@@ -42,9 +45,9 @@ export interface ExitRouteDeps {
   // 観測の入れ物（通信の扱いと段の状態）。既定は新しい入れ物。本番は監視と共有する。
   observation?: ChainObservation;
   // 全体の Kill Switch の設定。既定は設定の保存を読む。
-  killSwitch?: () => boolean;
-  // 多段でつながらないとき、出口だけでつなぐか。既定は設定の保存を読む。
-  exitFallback?: () => boolean;
+  killSwitch?: () => KillSwitchMode;
+  // 家の回線が外へ通じているか。通じていなければ、切れた直後のつなぎ直しを監視に任せる。省略時は通じているとみなす。
+  uplink?: () => Promise<boolean>;
   // 登録済みの入口の段（確立・張り直しの前に、新しい経路に無いものを待機に戻すため）。省略時は無し。
   registeredHops?: () => Promise<RouteStage[]>;
 }
@@ -89,7 +92,15 @@ class ExitPorts implements RoutePorts {
   }
 
   allowPartial(): boolean {
-    return !(this.deps.killSwitch?.() ?? true);
+    return allowsPartial(this.mode());
+  }
+
+  allowDirect(): boolean {
+    return this.mode() === "off";
+  }
+
+  private mode(): KillSwitchMode {
+    return this.deps.killSwitch?.() ?? "strict";
   }
 
   progress(hops: RouteProgressHop[] | undefined): void {
@@ -107,7 +118,7 @@ class ExitPorts implements RoutePorts {
   async applyChain(request: RouteChainRequest): Promise<RouteChainOutcome> {
     try {
       const outcome = await this.deps.applyChain(request);
-      this.deps.observation?.applied(request, outcome, !this.allowPartial());
+      this.deps.observation?.applied(request, outcome, this.mode());
       if (!outcome.ok) {
         this.chainFailed = true;
         // 失敗の理由は proxy の応答にだけある。監査ログに残し、後から原因を追えるようにする（通信の扱いと段数も残す）
@@ -233,10 +244,10 @@ function connectedExit({ provider, deviceId, locationId }: HopPlan, status: Conn
   });
 }
 
-// つなぎ直しに失敗した後の保存。回数を使い切ったか、ログインが切れていれば、次に試す時刻を付けない。
-function afterFailedReconnect(route: RouteRecord, tried: { at: string; attempts: number }, reason: RouteFailureReason): RouteRecord {
+// つなぎ直しの記録に、次に試す時刻を付ける。回数を使い切ったか、ログインが切れていれば付けない。
+function withNextAttempt(tried: { at: string; attempts: number }, reason: RouteFailureReason): NonNullable<RouteRecord["reconnect"]> {
   const delay = reason === "relogin-required" ? undefined : RECONNECT_DELAYS_MS[tried.attempts];
-  return { ...route, intent: "disconnected", reconnect: { ...tried, ...(delay === undefined ? {} : { nextAt: new Date(Date.now() + delay).toISOString() }) } };
+  return { ...tried, ...(delay === undefined ? {} : { nextAt: new Date(Date.now() + delay).toISOString() }) };
 }
 
 // 通信が遮断のまま残ったことを、出口 1 段の経路の意図（遮断）として保存する。接続先の指定は残す。
@@ -247,13 +258,13 @@ function saveBlocked(providerId: string, locationId: string | undefined): void {
 /** 今の接続系の操作と、入口のある経路の確立・張り直し・切断を、段コンテナに対して行う。 */
 export class ExitRoute {
   private readonly observation: ChainObservation;
-  private readonly killSwitch: () => boolean;
+  private readonly killSwitch: () => KillSwitchMode;
 
   private readonly deps: ExitRouteDeps;
 
   constructor(deps: ExitRouteDeps) {
     this.observation = deps.observation ?? new ChainObservation();
-    this.killSwitch = deps.killSwitch ?? (() => getSettings().killSwitch);
+    this.killSwitch = deps.killSwitch ?? killSwitchMode;
     this.deps = { ...deps, observation: this.observation, killSwitch: this.killSwitch };
   }
 
@@ -306,65 +317,132 @@ export class ExitRoute {
   }
 
   /**
-   * 切断を検知したときの処理（監視と状態の取得が、順番待ちの中で同じものを使う）。positions は切れた段の位置（入口から 1 始まり）。
-   * 接続中の経路だけ行う。遮断（出口・遮断指定の入口）か、段を外して継続（入口）かを RouteController.handleDrop が決め、その結果を保存して通信の内容を送る。
-   * 段数 1 の経路は、切断の意図にして（通信は Kill Switch に従う）、すぐにつなぎ直す。
+   * 切断を検知したときの処理（監視と状態の取得が、順番待ちの中で同じものを使う）。positions は切れた段の位置（入口から 1 始まり）、cause は気づいた理由。
+   * 接続中の経路だけ行う。手前の段が残っていて設定が許せば、つながっている段はそのままで、そこから通信を続ける（残りの段は監視がつなぎ直す）。
+   * それ以外は全段を待機に戻し、通信を Kill Switch に従わせて、すぐにつなぎ直す。
    */
-  async handleDisconnected(positions: number[]): Promise<void> {
-    const { route } = loadRoute();
-    if (route.intent !== "connected" || route.plan === undefined) return;
-    // 状態の変化を先に残す（この後の遮断・張り直しの記録より前に並ぶように）。
-    for (const stage of liveStages(route)) if (positions.includes(stage.position)) appendStageDropAudit(stage.position, stage.deviceId);
-    // 多段の経路は経路の保存を、ここで書く（接続処理の保存を止める）。段数 1 の経路は、今と同じく接続処理の保存に任せる。
-    const ports = new ExitPorts(this.deps, route.multiHop !== true);
-    const at = new Date().toISOString();
-    const dropped = await new RouteController(ports).handleDrop(route, positions, at);
-    const next = route.multiHop === true ? dropped : { ...dropped, reconnect: { at, attempts: 0, nextAt: at } };
-    saveRoute(next.plan === undefined ? next : { ...next, plan: withAutoPlaces(next.plan, ports) });
-    await this.settle();
-    // 切断の意図になったときは、古い計画の全段を切断として観測に残す（settle は切断の意図の観測を消すため、送った後に書く）。
-    if (next.intent !== "connected") {
+  handleDisconnected(positions: number[], cause: DropCause = "disconnected"): Promise<void> {
+    return runAutomatically(async () => {
+      const { route } = loadRoute();
+      if (route.intent !== "connected" || route.plan === undefined) return;
+      const mode = this.killSwitch();
+      const multi = route.multiHop === true;
+      const first = Math.min(...positions);
+      const at = new Date().toISOString();
+      // 状態の変化を先に残す（この後の遮断・つなぎ直しの記録より前に並ぶように）。
+      for (const stage of liveStages(route)) if (positions.includes(stage.position)) appendStageDropAudit(stage, cause);
+      if (multi && first > 1 && allowsPartial(mode)) return this.failOver(route, first, at);
+
+      // 多段の経路は経路の保存を、ここで書く（接続処理の保存を止める）。段数 1 の経路は、今と同じく接続処理の保存に任せる。
+      const dropped = await new RouteController(new ExitPorts(this.deps, !multi)).handleDrop(route, positions, at, multi && mode !== "off" ? "blocked" : "off");
+      saveRoute({ ...dropped, reached: undefined, reconnect: { at, attempts: 0, nextAt: at } });
+      await this.settle();
+      // 古い計画の全段を切断として観測に残す（settle は切断の意図の観測を消すため、送った後に書く）。
       for (const position of planPositions(route)) this.observation.hops.set(position, "disconnected");
-    } else {
-      // 段を外して継続したときは位置が繰り上がるため、旧い位置の観測を消す（保存の意図から正しい状態を返す）。
-      this.observation.hops.clear();
-    }
-    if (route.multiHop !== true) await this.reconnect();
-    else if (next.intent === "blocked") await this.fallbackToExit(next.plan ?? route.plan, Math.min(...positions));
+      // 出口だけを保つ設定は、多段に戻すより先に、早くつながる出口だけを試す。
+      if (multi && mode === "exit" && (await this.fallbackToExit(route.plan, first)) !== undefined) return;
+      // 家の回線が切れているときは、監視が回線の復帰を待ってつなぎ直す。
+      if ((await this.deps.uplink?.()) ?? true) await this.reconnect();
+    });
+  }
+
+  // 位置 first の段が切れたとき、1 つ手前の段から通信を続ける。つながっている段には触れない。残りの段は、監視が予定の時刻につなぎ直す。
+  private async failOver(route: RouteRecord, first: number, at: string): Promise<void> {
+    const unstable = route.recoveredAt !== undefined && Date.now() - Date.parse(route.recoveredAt) < STABLE_MS;
+    const hopId = planStages(route)[first - 1].hopId;
+    saveRoute({
+      ...route, reached: first - 1, lastDrop: { position: first, hopId, action: "continued", at },
+      reconnect: { at, attempts: 0, nextAt: new Date(Date.now() + (unstable ? UNSTABLE_DELAY_MS : 0)).toISOString() },
+    });
+    this.observation.hops.clear();
+    await this.settle();
+    appendFailoverAudit(first - 1, this.observation.traffic === "open" && this.observation.egress === first - 1);
   }
 
   /**
-   * 切れた出口だけの経路を、同じ接続先へ 1 回つなぎ直す。失敗したら次に試す時刻を保存する（監視が、その時刻に再び呼ぶ）。
+   * 切れた経路を、同じ接続先へ 1 回つなぎ直す。途中の段までつながっている経路は、残りの段だけをつなぐ。失敗したら次に試す時刻を保存する（監視が、その時刻に再び呼ぶ）。
    * 回数を使い切ったとき、ログインが切れているときは、次の時刻を付けずにやめる。途中と待ちの間の通信は Kill Switch に従う。
    */
-  async reconnect(): Promise<void> {
-    const { route } = loadRoute();
-    if (route.intent === "connected" || route.plan === undefined || route.reconnect?.nextAt === undefined) return;
-    // 提供元が切り替わっていたら、前の提供元へはつなぎ直さない。
-    if (route.plan.exit.provider !== this.deps.activeProvider().id) {
-      saveRoute({ version: 1, intent: "disconnected" });
-      return;
-    }
+  reconnect(): Promise<void> {
+    return runAutomatically(async () => {
+      const { route } = loadRoute();
+      if (route.plan === undefined || route.reconnect?.nextAt === undefined) return;
+      const tried = { at: route.reconnect.at, attempts: route.reconnect.attempts + 1 };
+      if (route.intent === "connected") {
+        if (route.reached !== undefined) await this.repair(route, route.reached, tried);
+        return;
+      }
+      // 提供元が切り替わっていたら、前の提供元へはつなぎ直さない。
+      if (route.plan.exit.provider !== this.deps.activeProvider().id) {
+        saveRoute({ version: 1, intent: "disconnected" });
+        return;
+      }
+      if (route.multiHop === true) {
+        await this.restore(route, tried);
+        return;
+      }
+      const ports = new ExitPorts(this.deps, false);
+      const result = await new RouteController(ports).establish(route.plan);
+      appendReconnectAudit(tried.attempts, result.ok);
+      if (result.ok) {
+        this.observation.hops.clear();
+        saveRoute({ ...connectedExit(route.plan.exit, ports.exitStatus), ...(route.exitOnly === undefined ? {} : { exitOnly: route.exitOnly }) });
+        return;
+      }
+      saveRoute({ ...route, intent: "disconnected", reconnect: withNextAttempt(tried, result.failure.reason) });
+      await this.settle();
+    });
+  }
+
+  // 途中の段（reached）までつながっている経路の、残りの段を 1 回つなぐ。通信は、つながっている段から出し続ける。
+  // つなぐ間は監視が止まるため、段ごとに 1 回だけ試し、だめなら次の予定に任せる。
+  private async repair(route: RouteRecord, reached: number, tried: { at: string; attempts: number }): Promise<void> {
+    if (route.plan === undefined || route.spec === undefined) return;
+    const result = await this.rerouteFrom(route, route.plan, route.spec, reached + 1, true, { connect: true }, { attempts: 1 });
+    const now = loadRoute().route;
+    const whole = result.ok && now.reached === undefined && now.exitOnly === undefined;
+    appendReconnectAudit(tried.attempts, whole);
+    if (whole) saveRoute({ ...now, recoveredAt: new Date().toISOString() });
+    else if (result.ok && now.reached !== undefined) {
+      // つながらなかった理由がログイン切れなら、次の予定は付いていない。
+      saveRoute({ ...now, lastDrop: route.lastDrop, reconnect: withNextAttempt(tried, now.reconnect?.nextAt === undefined ? "relogin-required" : "connect-failed") });
+    } else if (!result.ok) await this.waitToRestore(route, tried, result.reason);
+  }
+
+  // 多段の経路を、保存の計画で全段つなぎ直す。だめなら、設定に従って出口だけでつなぐ。
+  private async restore(route: RouteRecord, tried: { at: string; attempts: number }): Promise<void> {
+    if (route.plan === undefined) return;
     const ports = new ExitPorts(this.deps, false);
-    const result = await new RouteController(ports).establish(route.plan);
-    const attempts = route.reconnect.attempts + 1;
-    appendReconnectAudit(attempts, result.ok);
-    if (result.ok) {
-      this.observation.hops.clear();
-      saveRoute({ ...connectedExit(route.plan.exit, ports.exitStatus), ...(route.exitOnly === undefined ? {} : { exitOnly: route.exitOnly }) });
+    const result = await new RouteController(ports).establish(route.plan, true);
+    appendReconnectAudit(tried.attempts, result.ok && result.partial === undefined);
+    if (!result.ok) {
+      await this.waitToRestore(route, tried, result.failure.reason);
+      await this.fallbackToExit(route.plan, result.failure.position);
       return;
     }
-    saveRoute(afterFailedReconnect(route, { at: route.reconnect.at, attempts }, result.failure.reason));
+    this.observation.hops.clear();
+    const { partial } = result;
+    saveRoute({
+      ...route, intent: "connected", plan: withAutoPlaces(route.plan, ports), reached: partial?.reached,
+      ...(partial === undefined
+        ? { lastDrop: undefined, reconnect: undefined, recoveredAt: new Date().toISOString() }
+        : { reconnect: withNextAttempt(tried, partial.reason) }),
+    });
+  }
+
+  // 多段の経路をつなぎ直せなかった。計画を残して、次の予定を保存する。
+  private async waitToRestore(route: RouteRecord, tried: { at: string; attempts: number }, reason: RouteFailureReason): Promise<void> {
+    saveRoute({ ...route, intent: this.killSwitch() === "off" ? "disconnected" : "blocked", reached: undefined, reconnect: withNextAttempt(tried, reason) });
     await this.settle();
   }
 
   // 多段の経路がつながらず遮断したとき、設定に従って出口だけでつなぐ。出口だけの経路には何もしない。
   private async fallbackToExit(plan: ChainPlan, position: number): Promise<ConnectionStatus | undefined> {
-    if (plan.hops.length === 0 || !(this.deps.exitFallback ?? usesExitFallback)()) return undefined;
+    if (plan.hops.length === 0 || this.killSwitch() === "strict") return undefined;
     return this.establishExitOnly(plan.exit, position);
   }
 
-  /** 多段の代わりに、出口だけを確立する。確立の途中も失敗の後も、通信は遮断のままにする（失敗したら、保存は呼び出し前の内容のまま）。 */
+  /** 多段の代わりに、出口だけを確立する。確立の途中も失敗の後も、Kill Switch が切でなければ、通信は遮断のままにする（失敗したら、保存は呼び出し前の内容のまま）。 */
   async establishExitOnly(exit: HopPlan, position: number): Promise<ConnectionStatus | undefined> {
     const ports = new ExitPorts(this.deps, false);
     const result = await new RouteController(ports).establish({ hops: [], exit: { ...exit, position: 1 } }, true);
@@ -382,10 +460,14 @@ export class ExitRoute {
   /**
    * 起動時の引き継ぎ。保存の意図に従う。
    * 接続中: 段を今と同じ位置で配置し直し（変わっていなければ何も起きず、イメージが新しい段と無くなった段だけが作り直される）、段の接続を確かめ、未接続の段があれば保存の計画の接続先で張り直す。全段が接続中（または確かめられない）なら接続の命令は出さず、内容を送って監視に任せる。
-   * 張り直しに失敗したら、意図を遮断にする（Kill Switch が切なら切断にして、通信を止めない）。出口だけの経路は、時間をおいてつなぎ直す。
+   * 張り直しに失敗したら、意図を遮断にする（出口だけの経路と、Kill Switch が切のときは切断にする）。どちらも、時間をおいてつなぎ直す。
    * 遮断・切断: 接続せず、保存の内容を送る。
    */
-  async resume(): Promise<void> {
+  resume(): Promise<void> {
+    return runAutomatically(() => this.resumeRoute());
+  }
+
+  private async resumeRoute(): Promise<void> {
     const { route } = loadRoute();
     if (route.intent !== "connected" || route.plan === undefined) {
       await this.settle();
@@ -402,14 +484,17 @@ export class ExitRoute {
       await this.settle();
       return;
     }
-    const ports = new ExitPorts(this.deps, route.multiHop !== true);
-    const result = await new RouteController(ports).establish(route.plan, route.multiHop === true);
-    if (result.ok) saveRoute({ ...route, plan: withAutoPlaces(route.plan, ports), reached: result.partial?.reached });
-    else if (route.multiHop !== true) saveRoute(afterFailedReconnect(route, { at: new Date().toISOString(), attempts: 1 }, result.failure.reason));
-    // 張り直せなかった。状態は切断、意図は遮断（計画は残す）。
-    else saveRoute(this.releases(result, route.multiHop === true) ? { version: 1, intent: "disconnected" } : { ...route, intent: "blocked" });
+    const tried = { at: new Date().toISOString(), attempts: 1 };
+    if (route.multiHop === true) {
+      await this.restore(route, tried);
+      await this.settle();
+      return;
+    }
+    const ports = new ExitPorts(this.deps, true);
+    const result = await new RouteController(ports).establish(route.plan);
+    if (result.ok) saveRoute({ ...route, plan: withAutoPlaces(route.plan, ports) });
+    else saveRoute({ ...route, intent: "disconnected", reconnect: withNextAttempt(tried, result.failure.reason) });
     await this.settle();
-    if (!result.ok) await this.fallbackToExit(route.plan, result.failure.position);
   }
 
   // 接続中の段を、今と同じ位置で配置し直す。常駐処理に頼めなければ、残りの段は頼まずに今のまま続ける（時間切れを段の数だけ待たないため）。
@@ -490,7 +575,7 @@ export class ExitRoute {
     const { route: prev } = loadRoute();
     // 入口の段が無くなったら、出口だけの接続として保存する（出口の接続先を引き継ぐ）。
     const { locationId } = input.plan.exit;
-    return this.rerouteFrom(prev, input.plan, input.spec, input.from, input.plan.hops.length > 0, { connect: true, ...(locationId === undefined ? {} : { locationId }) }, provider);
+    return this.rerouteFrom(prev, input.plan, input.spec, input.from, input.plan.hops.length > 0, { connect: true, ...(locationId === undefined ? {} : { locationId }) }, { provider });
   }
 
   /** 途中の段までで稼働している経路の、残りの段をつなぐ。つながっている段は切らない。 */
@@ -501,19 +586,19 @@ export class ExitRoute {
   }
 
   // 保存の経路（前）から、新しい計画へ位置 from から張り直す共通の処理。前の計画が無いときは、新しい計画を全段で確立する。
-  private async rerouteFrom(prev: RouteRecord, plan: ChainPlan, spec: ChainSpec, from: number, multiHop: boolean, body: ConnectionPutBody, providerOverride?: Provider): Promise<ExitEstablishResult> {
-    const provider = providerOverride ?? this.deps.activeProvider();
+  private async rerouteFrom(prev: RouteRecord, plan: ChainPlan, spec: ChainSpec, from: number, multiHop: boolean, body: ConnectionPutBody, options: { provider?: Provider; attempts?: number } = {}): Promise<ExitEstablishResult> {
+    const provider = options.provider ?? this.deps.activeProvider();
     const ports = new ExitPorts(this.deps, false);
     const previous = prev.plan as ChainPlan | undefined;
     const result = previous === undefined
       ? await new RouteController(ports).establish(plan)
-      : await new RouteController(ports).reroute(plan, Math.min(from, (prev.reached ?? from) + 1), { previous, previouslyConnected: prev.intent === "connected", previousReached: prev.reached, multiHop: { previous: prev.multiHop === true, next: multiHop } });
+      : await new RouteController(ports).reroute(plan, Math.min(from, (prev.reached ?? from) + 1), { previous, previouslyConnected: prev.intent === "connected", previousReached: prev.reached, attempts: options.attempts, multiHop: { previous: prev.multiHop === true, next: multiHop } });
     return this.finish(result, ports, { plan, spec, multiHop, provider, body, prev });
   }
 
   // 多段の経路がつながらなかったとき、通信を止めずに切断へ戻すか（Kill Switch が切で、遮断が残っていないとき）。
   private releases(result: { blocked: boolean }, multiHop: boolean): boolean {
-    return multiHop && !this.killSwitch() && !result.blocked;
+    return multiHop && this.killSwitch() === "off" && !result.blocked;
   }
 
   // 確立・張り直しの結果を保存し、観測を更新する（成功・失敗の共通の後始末）。
@@ -528,7 +613,9 @@ export class ExitRoute {
     if (result.ok) {
       this.observation.hops.clear();
       if (outcome.multiHop && outcome.spec !== undefined) {
-        saveRoute(multiRecord("connected", withAutoPlaces(outcome.plan, ports), outcome.spec, ports.exitStatus, result.partial?.reached));
+        const record = multiRecord("connected", withAutoPlaces(outcome.plan, ports), outcome.spec, ports.exitStatus, result.partial?.reached);
+        // 途中の段までしかつながらなければ、残りの段は時間をおいて自動でつなぐ。
+        saveRoute(result.partial === undefined ? record : { ...record, reconnect: withNextAttempt({ at: new Date().toISOString(), attempts: 1 }, result.partial.reason) });
       } else if (!ports.persist) {
         // 段数 1 の経路を、多段の経路の保存の後に作り直したとき（接続処理は保存しないため、ここで保存する）。
         saveRoute(singleExitRoute("connected", { provider: outcome.provider.id, deviceId: outcome.plan.exit.deviceId, ...(outcome.body.locationId === undefined ? {} : { locationId: outcome.body.locationId }), ...(ports.exitStatus?.location === undefined ? {} : { name: ports.exitStatus.location }), ...(ports.exitStatus?.country === undefined ? {} : { country: ports.exitStatus.country }) }));
@@ -542,7 +629,7 @@ export class ExitRoute {
       if (outcome.multiHop && outcome.spec !== undefined) {
         saveRoute(multiRecord("blocked", outcome.plan, outcome.spec, ports.exitStatus));
       } else if (prevMulti) {
-        saveRoute({ ...outcome.prev, intent: "blocked" });
+        saveRoute({ ...outcome.prev, intent: "blocked", reconnect: undefined });
       } else {
         saveBlocked(outcome.provider.id, outcome.body.locationId);
       }
@@ -569,7 +656,7 @@ export class ExitRoute {
     const ports = new ExitPorts(this.deps, false);
     const teardown = await new RouteController(ports).disconnect(disconnectStages(provider), "blocked");
     const done = !ports.failed && !ports.chainFailed && teardown.returnedToIdle && teardown.blocked;
-    saveRoute({ ...prev, intent: "blocked" });
+    saveRoute({ ...prev, intent: "blocked", reconnect: undefined });
     await this.settle();
     // CLI の出力（秘密を含みうる）は外へ出さず、固定の理由と 502 にする。
     if (!done) throw new ChainRequestError(502, "disconnect-failed", "経路を切断できませんでした");
@@ -593,7 +680,7 @@ export class ExitRoute {
       const teardown = await new RouteController(ports).disconnect(disconnectStages(provider), "blocked");
       const done = !ports.failed && !ports.chainFailed && teardown.returnedToIdle && teardown.blocked;
       if (!done) {
-        saveRoute({ ...prev, intent: "blocked" });
+        saveRoute({ ...prev, intent: "blocked", reconnect: undefined });
         await this.settle();
         // CLI の出力（秘密を含みうる）は外へ出さず、固定の理由と 502 にする。
         throw new ChainRequestError(502, "disconnect-failed", "経路を切断できませんでした");

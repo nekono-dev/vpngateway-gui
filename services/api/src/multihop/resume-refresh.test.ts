@@ -29,8 +29,8 @@ const { loadRoute, saveRoute } = await import("./route-store.js");
 const { findProvider } = await import("../providers/provider-registry.js");
 
 const EXIT = deviceIdFor({ provider: "adguardvpn", role: "exit" });
-const stage = (hopId: string, position: number, deviceId: string) => ({ position, hopId, deviceId, provider: "adguardvpn", locationId: "jp-tokyo", selection: "manual" as const, onFailure: "blockAll" as const });
-const spec = { exit: { provider: "adguardvpn", locationId: "jp-tokyo" }, hops: [{ hopId: "hop-1", provider: "adguardvpn", selection: "manual" as const, manualLocationId: "jp-tokyo", onFailure: "blockAll" as const }] };
+const stage = (hopId: string, position: number, deviceId: string) => ({ position, hopId, deviceId, provider: "adguardvpn", locationId: "jp-tokyo", selection: "manual" as const });
+const spec = { exit: { provider: "adguardvpn", locationId: "jp-tokyo" }, hops: [{ hopId: "hop-1", provider: "adguardvpn", selection: "manual" as const, manualLocationId: "jp-tokyo" }] };
 const plan = { hops: [stage("hop-1", 1, "dev1")], exit: stage("exit", 2, EXIT) };
 
 // answers は段の状態の問い合わせごとの答え（最後の答えを繰り返す）。
@@ -41,7 +41,7 @@ function setup(answers: Array<"connected" | "disconnected" | "error">, placed: S
   let asked = 0;
   const exit = new ExitRoute({
     slot: { place: async (input) => { places.push(input); return placed; } }, checkStage: async () => ({ login: "loggedIn", restricted: false }),
-    applyChain: async () => ({ ok: true }), activeProvider: () => provider, killSwitch: () => true, resumeIntervalMs: 1,
+    applyChain: async () => ({ ok: true }), activeProvider: () => provider, killSwitch: () => "strict", resumeIntervalMs: 1,
     queryStage: async () => {
       const answer = answers[Math.min(Math.floor(asked++ / 2), answers.length - 1)];
       if (answer === "error") throw new Error("not ready");

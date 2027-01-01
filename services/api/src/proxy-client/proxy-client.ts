@@ -324,6 +324,31 @@ export async function requestStageTunnel(providerId: string, runnerSlot: string)
   throw new Error("unexpected stage status shape");
 }
 
+// 応答の本文の真偽値の項目を読む。状態コードや形が違えば例外。
+async function requestFlag(path: string, field: string): Promise<boolean> {
+  const response = await requestGateway({ path, method: "GET", bodyTimeout: 8000, headersTimeout: 8000 }).catch((error: unknown) => {
+    throw toProxyClientError(error);
+  });
+  if (response.statusCode !== 200) {
+    await response.body.text().catch(() => undefined);
+    throw new Error(`unexpected status from proxy: ${response.statusCode}`);
+  }
+  const value = ((await response.body.json()) as Record<string, unknown> | null)?.[field];
+  if (typeof value !== "boolean") throw new Error("unexpected probe response shape");
+  return value;
+}
+
+/** 目的: 段のトンネルを通る通信に応答があるかを、段ランナーの GET /stage/probe で確かめる。確かめられなければ例外。 */
+export async function probeStage(providerId: string, runnerSlot: string): Promise<boolean> {
+  if (!/^[a-z0-9-]+$/.test(runnerSlot)) throw new Error("runner slot の形式が不正です");
+  return requestFlag(`/runners/${providerId}/${runnerSlot}/stage/probe`, "alive");
+}
+
+/** 目的: 家の回線が外へ通じているかを、Gateway の GET /net/uplink で確かめる。確かめられなければ、通じているとみなす（つなぎ直しを止めないため）。 */
+export function probeUplink(): Promise<boolean> {
+  return requestFlag("/net/uplink", "up").catch(() => true);
+}
+
 /**
  * 目的: 段コンテナの宣言された一覧キャッシュ（置き場の下のファイル）を、段ランナーの POST /stage/cache-file で読む。
  * 入力: providerId（提供元）、runnerSlot（段の番号。英小文字・数字・ハイフンのみ）、path（置き場の下の相対パス）。

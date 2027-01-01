@@ -1,7 +1,7 @@
 // 責務: 多段経路 API の要求・応答を TypeBox で定義する。設計の ChainStatus（位置は入口が 1、通信の扱いを含む）に合わせる。
 
 import { Type, type Static } from "@sinclair/typebox";
-import { ChainSpecSchema, HopIdSchema, HopFailurePolicySchema, HopProviderSchema } from "../multihop/chain-spec.js";
+import { ChainSpecSchema, HopIdSchema, HopProviderSchema } from "../multihop/chain-spec.js";
 
 const SelectionSchema = Type.Union([Type.Literal("random"), Type.Literal("provider"), Type.Literal("manual")]);
 const StateSchema = Type.Union([Type.Literal("connected"), Type.Literal("disconnected"), Type.Literal("unknown")]);
@@ -12,7 +12,6 @@ export const ChainHopStatusSchema = Type.Object({
   deviceId: Type.String({ description: "段のデバイスの番号" }),
   provider: Type.String(),
   selection: SelectionSchema,
-  onFailure: Type.Union([Type.Literal("dropHop"), Type.Literal("blockAll")]),
   locationId: Type.Optional(Type.String()),
   country: Type.Optional(Type.String()),
   location: Type.Optional(Type.String({ description: "自動接続の段の、つながった接続先の表示名（locationId があれば付かない）" })),
@@ -37,7 +36,7 @@ export const ChainStatusSchema = Type.Object({
         attempts: Type.Integer({ minimum: 0, description: "失敗したつなぎ直しの回数" }),
         nextAt: Type.Optional(Type.String({ description: "次に試す時刻。付かなければ、つなぎ直しをやめている" })),
       },
-      { description: "出口だけの経路が意図せず切れて、まだつながっていないときに付く" },
+      { description: "経路が意図せず切れて、まだ元に戻っていないときに付く（途中の段まででつながっている間を含む）" },
     ),
   ),
   lastDrop: Type.Optional(
@@ -86,7 +85,6 @@ export const ChainChangeSchema = Type.Object(
   {
     selection: SelectionSchema,
     provider: HopProviderSchema,
-    onFailure: HopFailurePolicySchema,
     manualLocationId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
   },
   { additionalProperties: false },

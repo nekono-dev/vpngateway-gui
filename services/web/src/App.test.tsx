@@ -159,7 +159,7 @@ describe("App", () => {
 
     expect(api.postV1ConnectionChain).toHaveBeenCalledWith({
       exit: { provider: "adguardvpn", locationId: "jp-tokyo" },
-      hops: [{ hopId: "hop-1", provider: "adguardvpn", selection: "manual", manualLocationId: "kr-seoul", onFailure: "blockAll" }],
+      hops: [{ hopId: "hop-1", provider: "adguardvpn", selection: "manual", manualLocationId: "kr-seoul" }],
     });
 
     // 経路の保存は、接続中だけできる。
@@ -172,8 +172,8 @@ describe("App", () => {
     api.getV1Providers.mockResolvedValue({ status: 200, data: [{ id: "adguardvpn", displayName: "AdGuard VPN", active: true, available: true }] });
     api.getV1Connection.mockResolvedValue({ status: 200, data: { status: "connected", country: "JP", city: "Tokyo" } });
     api.getV1ConnectionChain.mockResolvedValue({ status: 200, data: { state: "connected", traffic: "open", hops: [
-      { position: 1, hopId: "hop-1", provider: "adguardvpn", selection: "manual", locationId: "kr-seoul", onFailure: "blockAll", state: "active" },
-      { position: 2, hopId: "exit", provider: "adguardvpn", selection: "manual", locationId: "jp-tokyo", onFailure: "blockAll", state: "active" },
+      { position: 1, hopId: "hop-1", provider: "adguardvpn", selection: "manual", locationId: "kr-seoul", state: "active" },
+      { position: 2, hopId: "exit", provider: "adguardvpn", selection: "manual", locationId: "jp-tokyo", state: "active" },
     ] } });
     api.getV1ConnectionChainDevices.mockResolvedValue({ status: 200, data: [] });
     api.getV1SavedRoutes.mockResolvedValue({ status: 200, data: [] });
@@ -187,7 +187,7 @@ describe("App", () => {
       name: "普段の経路",
       route: {
         exit: { provider: "adguardvpn", locationId: "jp-tokyo" },
-        hops: [{ hopId: "hop-1", provider: "adguardvpn", selection: "manual", manualLocationId: "kr-seoul", onFailure: "blockAll" }],
+        hops: [{ hopId: "hop-1", provider: "adguardvpn", selection: "manual", manualLocationId: "kr-seoul" }],
       },
     });
   });

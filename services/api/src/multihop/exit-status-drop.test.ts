@@ -24,22 +24,24 @@ const { ExitRoute } = await import("./exit-route.js");
 const { loadRoute, saveRoute } = await import("./route-store.js");
 const { findProvider } = await import("../providers/provider-registry.js");
 
-it("手前の段が切れて出口も切れていたら、手前の段を外して続ける。手前の段がつながっていれば遮断する", async () => {
-  const stage = (hopId: string, position: number) => ({ position, hopId, deviceId: `dev${position}`, provider: "adguardvpn", locationId: "jp-tokyo", selection: "manual" as const, onFailure: "dropHop" as const });
+it("出口が切れたら手前の段から通信を続ける。手前の段も切れていたら、全段をつなぎ直す", async () => {
+  const stage = (hopId: string, position: number) => ({ position, hopId, deviceId: `dev${position}`, provider: "adguardvpn", locationId: "jp-tokyo", selection: "manual" as const });
   const run = async (hop: "connected" | "disconnected") => {
     saveRoute({
       version: 1, intent: "connected", multiHop: true, stageCount: 2,
-      spec: { exit: {}, hops: [{ hopId: "hop-1", provider: "adguardvpn", selection: "manual", manualLocationId: "jp-tokyo", onFailure: "dropHop" }] },
+      spec: { exit: {}, hops: [{ hopId: "hop-1", provider: "adguardvpn", selection: "manual", manualLocationId: "jp-tokyo" }] },
       plan: { hops: [stage("hop-1", 1)], exit: stage("exit", 2) },
     });
     const provider = findProvider("adguardvpn");
     if (provider === undefined) throw new Error("provider missing");
     await new ExitRoute({
       slot: { place: async () => ({ status: "done" }) }, applyChain: async () => ({ ok: true }), checkStage: async () => ({ login: "loggedIn", restricted: false }),
-      queryStage: async () => hop, activeProvider: () => provider, killSwitch: () => true,
+      queryStage: async () => hop, activeProvider: () => provider, killSwitch: () => "any",
     }).status();
     return loadRoute().route;
   };
-  expect(await run("disconnected")).toMatchObject({ intent: "connected", plan: { hops: [] }, lastDrop: { hopId: "hop-1", action: "continued" } });
-  expect(await run("connected")).toMatchObject({ intent: "blocked", lastDrop: { hopId: "exit", action: "blocked" } });
+  expect(await run("connected")).toMatchObject({ intent: "connected", reached: 1, lastDrop: { hopId: "exit", action: "continued" } });
+  const whole = await run("disconnected");
+  expect(whole).toMatchObject({ intent: "connected", plan: { hops: [{ hopId: "hop-1" }] } });
+  expect(whole.reached).toBeUndefined();
 });

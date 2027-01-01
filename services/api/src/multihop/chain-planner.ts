@@ -1,7 +1,7 @@
 // 責務: 経路の指定（ChainSpec）を、入口から出口の順に並んだ計画（ChainPlan）へ変換する。副作用を持たない。
 // 段ごとの候補・提供元の利用可否・デバイスは入力として受け取り、ここでは取得しない。ログインは確かめない（接続の前に別に確かめる）。
 
-import type { ChainSpec, HopFailurePolicy } from "./chain-spec.js";
+import type { ChainSpec } from "./chain-spec.js";
 import { destinationKey, resolveHop, type HopSelectionError, type LocationCandidate } from "./hop-selector.js";
 import { err, ok, type Result } from "./result.js";
 
@@ -17,7 +17,6 @@ export interface HopPlan {
   hopId: string;
   deviceId: string;
   selection: "random" | "provider" | "manual";
-  onFailure: HopFailurePolicy;
 }
 
 export interface ChainPlan {
@@ -123,7 +122,6 @@ export function planChain(spec: ChainSpec, input: PlanInput): Result<ChainPlan, 
       hopId: hop.hopId,
       deviceId,
       selection: hop.selection,
-      onFailure: hop.onFailure,
     });
   }
 
@@ -137,7 +135,6 @@ export function planChain(spec: ChainSpec, input: PlanInput): Result<ChainPlan, 
       hopId: "exit",
       deviceId: exitDevice,
       selection: "manual",
-      onFailure: "blockAll",
     },
   });
 }

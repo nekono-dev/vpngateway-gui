@@ -8,6 +8,7 @@ import type { ExplicitProxyController } from "../explicit-proxy/explicit-proxy-c
 import type { GatewayController } from "../network/gateway-controller.js";
 import type { GatewayGuard } from "../network/gateway-guard.js";
 import type { ChainApplyResult, ChainGateway } from "../network/chain-gateway.js";
+import { isUplinkReachable } from "../network/uplink-probe.js";
 import type { DnsRoute } from "../dns-relay/relay.js";
 import { parseSettingsRequest, toDnsRelaySettings, toGatewayDnsSettings } from "../settings-request.js";
 import type { SettingsRequestQueue } from "../settings-request-queue.js";
@@ -141,6 +142,10 @@ export function createGatewayRequestHandler(
         dnsRelay: dependencies.dnsRelayController.getStatus(),
         lanCidr: dependencies.lanCidr,
       });
+      return;
+    }
+    if (req.method === "GET" && req.url === "/net/uplink") {
+      void isUplinkReachable().then((up) => sendJson(res, 200, { up }));
       return;
     }
     if (req.method === "POST" && req.url === "/net/settings") {

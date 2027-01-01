@@ -38,13 +38,13 @@ function setup() {
   if (provider === undefined) throw new Error("provider missing");
   const exit = new ExitRoute({
     slot: { place: async () => ({ status: "done" }) }, checkStage: async () => ({ login, restricted: false }),
-    applyChain: async () => ({ ok: true }), queryStage: async () => "disconnected", activeProvider: () => provider, killSwitch: () => false,
+    applyChain: async () => ({ ok: true }), queryStage: async () => "disconnected", activeProvider: () => provider, killSwitch: () => "off",
   });
   const monitor = new ConnectionMonitor({
-    loadRoute: () => loadRoute().route, killSwitch: () => false, queryStage: async () => "connected", applyChain: async () => ({ ok: true }),
+    loadRoute: () => loadRoute().route, killSwitch: () => "off", queryStage: async () => "connected", applyChain: async () => ({ ok: true }),
     handleDisconnected: (positions) => exit.handleDisconnected(positions), reconnect: () => exit.reconnect(), run: (task) => task(),
   });
-  return { exit, monitor, service: new ChainService(exit, { killSwitch: () => false }) };
+  return { exit, monitor, service: new ChainService(exit, { killSwitch: () => "off" }) };
 }
 
 beforeEach(() => {

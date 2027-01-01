@@ -14,6 +14,7 @@ const SETTINGS_FILE = process.env.SETTINGS_FILE ?? "/var/lib/vpngwgui/settings.j
 const DEFAULT_SETTINGS: UserSettings = {
   killSwitch: true,
   killSwitchExitFallback: false,
+  killSwitchAnyVpn: false,
   excludedDomains: [],
   // 透過ゲートウェイと明示的プロキシは少なくとも一方が有効である必要があるため、初期値は透過ゲートウェイを有効にする。
   transparentGatewayEnabled: true,
@@ -155,19 +156,32 @@ function validateVerifyEchoUrl(url: string | undefined): void {
 /**
  * 目的: ゲートウェイへ反映する設定（`POST /net/settings`のボディ）を、ユーザ向け設定から取り出す。
  * 入力: settings(ユーザ向け設定全体)。
- * 出力: 設定の動作検証の項目（`verifyEchoUrl`。検証の実行依頼で個別に渡す）と、APIだけが使う`killSwitchExitFallback`を除いた設定。
+ * 出力: 設定の動作検証の項目（`verifyEchoUrl`。検証の実行依頼で個別に渡す）と、APIだけが使う`killSwitchExitFallback`・`killSwitchAnyVpn`を除いた設定。
  */
-export function toGatewaySettings(settings: UserSettings): Omit<UserSettings, "verifyEchoUrl" | "killSwitchExitFallback"> {
+export function toGatewaySettings(settings: UserSettings): Omit<UserSettings, "verifyEchoUrl" | "killSwitchExitFallback" | "killSwitchAnyVpn"> {
   const gatewaySettings: Partial<UserSettings> = { ...settings };
   delete gatewaySettings.verifyEchoUrl;
   delete gatewaySettings.killSwitchExitFallback;
-  return gatewaySettings as Omit<UserSettings, "verifyEchoUrl" | "killSwitchExitFallback">;
+  delete gatewaySettings.killSwitchAnyVpn;
+  return gatewaySettings as Omit<UserSettings, "verifyEchoUrl" | "killSwitchExitFallback" | "killSwitchAnyVpn">;
 }
 
-/** 目的: 多段でつながらないとき、出口だけでつなぐ設定か（Kill Switch が有効なときだけ効く）を返す。 */
-export function usesExitFallback(): boolean {
-  const { killSwitch, killSwitchExitFallback } = getSettings();
-  return killSwitch && killSwitchExitFallback;
+/**
+ * VPN が切れたとき・つながらないときの通信の扱い（画面の Kill Switch の 4 つの選択肢）。
+ * off は VPN なしでも通す、any は VPN を 1 段でも通れば通す、exit は多段が無理なら出口だけで通す、strict は全段がつながるまで止める。
+ */
+export type KillSwitchMode = "off" | "any" | "exit" | "strict";
+
+/** 目的: 設定の 3 項目から、Kill Switch の選択肢を返す。 */
+export function killSwitchMode({ killSwitch, killSwitchAnyVpn, killSwitchExitFallback }: Pick<UserSettings, "killSwitch" | "killSwitchAnyVpn" | "killSwitchExitFallback"> = getSettings()): KillSwitchMode {
+  if (!killSwitch) return "off";
+  if (killSwitchAnyVpn) return "any";
+  return killSwitchExitFallback ? "exit" : "strict";
+}
+
+/** 目的: 途中の段までしかつながっていなくても、つながっている段から通信を出してよいかを返す。 */
+export function allowsPartial(mode: KillSwitchMode): boolean {
+  return mode === "off" || mode === "any";
 }
 
 /**

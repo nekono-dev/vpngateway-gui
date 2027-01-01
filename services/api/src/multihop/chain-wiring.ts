@@ -5,8 +5,8 @@ import { findProvider } from "../providers/provider-registry.js";
 import { isCommandSuccess } from "../profile/command-success.js";
 import { resolveArgv } from "../profile/placeholder-resolver.js";
 import { parseConnectionOutput } from "../profile/response-parser.js";
-import { applyChain, executeVendorCommand, requestStageTunnel } from "../proxy-client/proxy-client.js";
-import { getSettings } from "../settings/settings-store.js";
+import { applyChain, executeVendorCommand, probeStage, probeUplink, requestStageTunnel } from "../proxy-client/proxy-client.js";
+import { killSwitchMode } from "../settings/settings-store.js";
 import { ChainService, type PlanFailure, type PlanFunction } from "./chain-service.js";
 import { ChainObservation, chainObservation, ConnectionMonitor } from "./connection-monitor.js";
 import { ExitRoute, type ExitRouteDeps } from "./exit-route.js";
@@ -18,6 +18,7 @@ import { err, ok, type Result } from "./result.js";
 import { routeQueue } from "./operation-queue.js";
 import type { RouteStage } from "./route-controller.js";
 import { loadRoute } from "./route-store.js";
+import { TunnelWatch } from "./tunnel-watch.js";
 
 /**
  * 段の接続を、段の番号で status を実行して確かめる。「接続していない」は disconnected、確かめられない（失敗・解析できない）は例外。
@@ -50,7 +51,7 @@ async function registeredHopStages(): Promise<RouteStage[]> {
 /** 出口の段コンテナに対する経路の口の既定。overrides で差し替えられる（試験用）。観測と Kill Switch は、指定が無ければ新しい入れ物と全体の設定。 */
 function exitDeps(overrides: Partial<ExitRouteDeps>): ExitRouteDeps {
   const observation = overrides.observation ?? new ChainObservation();
-  const killSwitch = overrides.killSwitch ?? (() => getSettings().killSwitch);
+  const killSwitch = overrides.killSwitch ?? killSwitchMode;
   return {
     slot: productionSlotRequest(),
     applyChain: (input) => applyChain(input),
@@ -58,6 +59,7 @@ function exitDeps(overrides: Partial<ExitRouteDeps>): ExitRouteDeps {
     queryStage: queryStageStatus,
     activeProvider: getActiveProvider,
     registeredHops: registeredHopStages,
+    uplink: () => probeUplink(),
     ...overrides,
     observation,
     killSwitch,
@@ -123,7 +125,8 @@ export function createProductionChainMonitor(): ConnectionMonitor {
   const exit = new ExitRoute(exitDeps({ observation: chainObservation }));
   return new ConnectionMonitor({
     loadRoute: () => loadRoute().route,
-    killSwitch: () => getSettings().killSwitch,
+    killSwitch: killSwitchMode,
+    uplink: probeUplink,
     queryStage: queryStageStatus,
     hasTunnel: async (stage) => (await requestStageTunnel(stage.provider, stage.deviceId)) !== null,
     applyChain: (request) => applyChain(request),
@@ -131,4 +134,16 @@ export function createProductionChainMonitor(): ConnectionMonitor {
     reconnect: () => exit.reconnect(),
     run: (task) => routeQueue.run(task),
   }, { observation: chainObservation });
+}
+
+/** 本番の、トンネルの応答の確認を作る。切断の処理は監視と同じものを使う。 */
+export function createProductionTunnelWatch(): TunnelWatch {
+  const exit = new ExitRoute(exitDeps({ observation: chainObservation }));
+  return new TunnelWatch({
+    loadRoute: () => loadRoute().route,
+    probe: (stage) => probeStage(stage.provider, stage.deviceId),
+    uplink: probeUplink,
+    handleDisconnected: (positions, cause) => exit.handleDisconnected(positions, cause),
+    run: (task) => routeQueue.run(task),
+  }, chainObservation);
 }

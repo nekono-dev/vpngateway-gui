@@ -14,9 +14,8 @@ export type HopProvider = Static<typeof HopProviderSchema>;
 // 段の名前（hopId）。英小文字で始まり、英小文字・数字・ハイフンのみ、64 文字まで。"exit" は出口の名前なので使えない。
 export const HopIdSchema = Type.String({ pattern: "^(?!exit$)[a-z][a-z0-9-]{0,63}$" });
 
-// 段の切断時の動作。"blockAll"＝どの段の切断でも遮断（既定）、"dropHop"＝この段を外して残りで継続。
-export const HopFailurePolicySchema = Type.Union([Type.Literal("blockAll"), Type.Literal("dropHop")]);
-export type HopFailurePolicy = Static<typeof HopFailurePolicySchema>;
+// 以前の版で段ごとに選べた、切れたときの動作。今は Kill Switch が決めるため使わない。保存済みの経路と設定のファイルを読めるように、受け付けるだけにする。
+export const LegacyHopFailureSchema = Type.Optional(Type.String({ maxLength: 32, deprecated: true, description: "使わない（以前の版のファイルを読むために受け付ける）" }));
 
 const ChainLocationIdSchema = Type.String({ minLength: 1, maxLength: 128 });
 
@@ -27,7 +26,7 @@ const ManualHopSchema = Type.Object(
     hopId: HopIdSchema,
     provider: HopProviderSchema,
     manualLocationId: ChainLocationIdSchema,
-    onFailure: HopFailurePolicySchema,
+    onFailure: LegacyHopFailureSchema,
   },
   { additionalProperties: false },
 );
@@ -38,7 +37,7 @@ const AutoHopSchema = Type.Object(
     selection: Type.Union([Type.Literal("random"), Type.Literal("provider")]),
     hopId: HopIdSchema,
     provider: HopProviderSchema,
-    onFailure: HopFailurePolicySchema,
+    onFailure: LegacyHopFailureSchema,
   },
   { additionalProperties: false },
 );
