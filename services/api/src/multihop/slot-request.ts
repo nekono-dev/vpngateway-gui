@@ -116,7 +116,7 @@ export class SlotRequest {
     // 期限は単調時計（壁時計の変更に影響されない）で管理する。
     this.now = options.now ?? (() => performance.now());
     this.sleep = options.sleep ?? ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
-    const intervalMs = options.intervalMs ?? 1_000;
+    const intervalMs = options.intervalMs ?? 200;
     const timeoutMs = options.timeoutMs ?? 180_000;
     // 0・負数・NaN・Infinity は、待ちが進まず期限に届かない原因になるため、依頼を置く前に拒否する。
     if (!isPositiveFinite(intervalMs)) throw new Error("intervalMs は有限の正の数で指定してください");
@@ -176,7 +176,7 @@ export class SlotRequest {
     return this.awaitResponse(requestId);
   }
 
-  // 応答が来るまで 1 秒間隔で確かめる。待ちは残り時間までに切り、合計で timeoutMs（既定 180 秒）を超えて待たない。
+  // 応答が来るまで 0.2 秒間隔で確かめる。待ちは残り時間までに切り、合計で timeoutMs（既定 180 秒）を超えて待たない。
   // 読み取りを始めた時刻が期限より前なら、読み取りが期限を過ぎて終わっても、そこで見えた応答は採用する。
   // 期限以降に始めた読み取りで応答が無ければ timeout を返す。
   private async awaitResponse(requestId: string): Promise<SlotRequestResult> {

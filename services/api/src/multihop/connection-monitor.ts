@@ -1,9 +1,10 @@
-// 責務: 経路の段の状態を 10 秒ごとに確かめ、今の意図から決まる内容を proxy に送り直す。切断を検知したら、切れた段の位置を切断の処理（遮断か段を外して継続か）に渡す。通信を止めるかは全体の Kill Switch の設定に従う（proxy が決める）。出口だけの経路のつなぎ直しは、予定の時刻が来たら呼び出す。観測の結果（段の状態・通信の扱い）は ChainObservation に残し、経路の状態の応答に使う。
+// 責務: 経路の段の状態を 10 秒ごとに確かめ、今の意図から決まる内容を proxy に送り直す。切断を検知したら、切れた段の位置を切断の処理に渡す。通信を止めるかは全体の Kill Switch の設定に従う。つなぎ直しは、予定の時刻が来たら呼び出す。観測の結果（段の状態・通信の扱い）は ChainObservation に残し、経路の状態の応答に使う。
 
 import { GatewayUnreachableError } from "../errors.js";
 import type { ChainStatus } from "../schemas/connection-chain.js";
 import type { RouteChainOutcome, RouteChainRequest, RouteProgressHop, RouteStage } from "./route-controller.js";
 import type { RouteRecord } from "./route-store.js";
+import { allowsPartial, type KillSwitchMode } from "../settings/settings-store.js";
 
 /** 経路の通信の扱い（API の表記）。 */
 export type ChainTraffic = ChainStatus["traffic"];
@@ -26,9 +27,9 @@ export class ChainObservation {
   progress: RouteProgressHop[] | undefined = undefined;
 
   /** proxy へ送った内容と結果から、通信の扱いを更新する。送れなかったときは、遮断を確認できた場合だけ遮断にする。 */
-  applied(request: RouteChainRequest, outcome: RouteChainOutcome, killSwitch: boolean): void {
+  applied(request: RouteChainRequest, outcome: RouteChainOutcome, mode: KillSwitchMode): void {
     if (!outcome.ok && !outcome.blocked) return;
-    this.traffic = outcome.ok ? apiTraffic(request.traffic, killSwitch) : "blocked";
+    this.traffic = outcome.ok ? apiTraffic(request.traffic, mode) : "blocked";
     // 通信サイズと段の位置は、通信を開いたときの値だけを残す（閉じたら消す）。
     const open = outcome.ok && request.traffic === "open";
     this.mtu = open ? outcome.mtu : undefined;
@@ -58,25 +59,25 @@ export function planPositions(route: RouteRecord): number[] {
 /**
  * 今の意図から、proxy へ送る内容を決める。
  * 接続中は全段を段数つきで open。遮断の意図は、多段（入口のある計画）なら段なしの blocked、段数 1（出口だけ）なら段なしの off（通信の扱いは全体の Kill Switch の設定で決まる）。切断は段なしの off。
- * 途中の段までの稼働は、その段から出す。Kill Switch が入なら許さず、遮断する。
+ * 途中の段までの稼働は、その段から出す。全段か出口だけしか許さない設定なら、遮断する。Kill Switch が切なら、遮断の意図でも通信を止めない。
  */
-export function routeContent(route: RouteRecord, killSwitch: boolean): RouteChainRequest {
+export function routeContent(route: RouteRecord, killSwitch: KillSwitchMode): RouteChainRequest {
   if (route.intent === "connected" && route.plan !== undefined) {
-    if (route.reached !== undefined && killSwitch) return { stages: [], length: 1, traffic: "blocked" };
+    if (route.reached !== undefined && !allowsPartial(killSwitch)) return { stages: [], length: 1, traffic: "blocked" };
     const stages = liveStages(route);
     return { stages: stages.map((stage) => ({ deviceId: stage.deviceId, provider: stage.provider })), length: route.stageCount ?? stages.length, traffic: "open", ...(route.reached === undefined ? {} : { openTo: route.reached }) };
   }
   // 多段かどうかは、段を外した後も残る多段の要求のフラグで決める（段数 1 になった多段の要求も遮断は段なしの blocked）。
   const multiHop = route.multiHop === true;
-  if (route.intent === "blocked" && multiHop) return { stages: [], length: 1, traffic: "blocked" };
+  if (route.intent === "blocked" && multiHop && killSwitch !== "off") return { stages: [], length: 1, traffic: "blocked" };
   return { stages: [], length: 1, traffic: "off" };
 }
 
 // 送った内容を API の通信の扱いへ写す。off は全体の Kill Switch が入なら遮断、切なら直接（VPN を通さない）。
-function apiTraffic(mode: RouteChainRequest["traffic"], killSwitch: boolean): ChainTraffic {
+function apiTraffic(mode: RouteChainRequest["traffic"], killSwitch: KillSwitchMode): ChainTraffic {
   if (mode === "open") return "open";
   if (mode === "blocked") return "blocked";
-  return killSwitch ? "blocked" : "direct";
+  return killSwitch === "off" ? "direct" : "blocked";
 }
 
 /**
@@ -85,7 +86,7 @@ function apiTraffic(mode: RouteChainRequest["traffic"], killSwitch: boolean): Ch
  */
 export async function sendRouteContent(
   route: RouteRecord,
-  killSwitch: boolean,
+  killSwitch: KillSwitchMode,
   apply: (request: RouteChainRequest) => Promise<RouteChainOutcome>,
   observation: ChainObservation,
 ): Promise<boolean> {
@@ -103,15 +104,17 @@ export async function sendRouteContent(
 /** 監視が外の世界へ使う口。試験では偽を入れる。 */
 export interface MonitorPorts {
   loadRoute(): RouteRecord;
-  killSwitch(): boolean;
+  killSwitch(): KillSwitchMode;
+  /** 家の回線が外へ通じているか。通じていない間は、つなぎ直しを試さない（回数にも数えない）。省略時は通じているとみなす。 */
+  uplink?(): Promise<boolean>;
   /** 段の接続を確かめる。「接続していない」は disconnected、確かめられない（失敗・時間切れ）は例外で知らせる。 */
   queryStage(stage: RouteStage): Promise<"connected" | "disconnected">;
   /** コマンドで確かめられないとき、段のトンネルが残っているかを確かめる。確かめられなければ例外。省略時は残っていないとみなす。 */
   hasTunnel?(stage: RouteStage): Promise<boolean>;
   applyChain(request: RouteChainRequest): Promise<RouteChainOutcome>;
-  /** 切断を検知したときの処理。引数は切れた段の位置（入口から 1 始まり）。遮断か段を外して継続かは、呼び出し先（RouteController.handleDrop）が決める。経路の操作と同じ順番待ちの中で呼ばれる。 */
+  /** 切断を検知したときの処理。引数は切れた段の位置（入口から 1 始まり）。切れていない段から通信を続けるか、止めるかは、呼び出し先が決める。経路の操作と同じ順番待ちの中で呼ばれる。 */
   handleDisconnected(positions: number[]): Promise<void>;
-  /** 切れた出口だけの経路を、1 回つなぎ直す（次の予定は呼び出し先が保存する）。 */
+  /** 切れた経路か、途中の段までの経路の残りを、1 回つなぎ直す（次の予定は呼び出し先が保存する）。 */
   reconnect?(): Promise<void>;
   /** 経路の操作と直列にするための口（本番は routeQueue）。 */
   run<T>(task: () => Promise<T>): Promise<T>;
@@ -171,19 +174,17 @@ export class ConnectionMonitor {
       const states = await Promise.all(stages.map((stage) => this.inquire(stage)));
       const lost = stages.filter((_, index) => states[index] === "disconnected").map((stage) => stage.position);
       if (lost.length > 0) {
-        // 切断の処理（遮断か段を外して継続か）は呼び出し先が行う。次の判定から、保存された内容を送り直す。
+        // 切断の処理は呼び出し先が行う。次の判定から、保存された内容を送り直す。
         await this.ports.handleDisconnected(lost);
         this.failures.clear();
         return;
       }
     }
-    if (route.intent !== "connected") {
-      this.failures.clear();
-      const due = route.reconnect?.nextAt;
-      if (due !== undefined && Date.now() >= Date.parse(due)) {
-        await this.ports.reconnect?.();
-        return;
-      }
+    if (route.intent !== "connected") this.failures.clear();
+    const due = route.reconnect?.nextAt;
+    if (due !== undefined && Date.now() >= Date.parse(due) && ((await this.ports.uplink?.()) ?? true)) {
+      await this.ports.reconnect?.();
+      return;
     }
     await sendRouteContent(route, this.ports.killSwitch(), (request) => this.ports.applyChain(request), this.observation);
   }

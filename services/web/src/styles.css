@@ -919,6 +919,11 @@ dialog [role="alert"] {
   gap: 8px;
 }
 
+/* 列を折り返さずに収めるため、ほかのダイアログより広くする。狭い画面では表を横にスクロールする。 */
+.log-dialog {
+  width: min(760px, calc(100vw - 2 * var(--page-gutter)));
+}
+
 .log-scroll {
   max-height: 50vh;
   padding: 0 var(--scrollbar-gap) var(--scrollbar-gap) 0;
@@ -934,6 +939,7 @@ dialog [role="alert"] {
 .log-table th,
 .log-table td {
   text-align: left;
+  white-space: nowrap;
   padding: 4px 8px;
   border-bottom: 1px solid var(--border);
 }

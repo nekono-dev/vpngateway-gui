@@ -5,10 +5,9 @@ import { dirname, join } from "node:path";
 import { Type, type Static } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 import { stateDir } from "../providers/provider-state-paths.js";
-import { ChainSpecSchema } from "./chain-spec.js";
+import { ChainSpecSchema, LegacyHopFailureSchema } from "./chain-spec.js";
 
 const SelectionSchema = Type.Union([Type.Literal("random"), Type.Literal("provider"), Type.Literal("manual")]);
-const FailurePolicySchema = Type.Union([Type.Literal("blockAll"), Type.Literal("dropHop")]);
 
 const HopPlanSchema = Type.Object(
   {
@@ -20,7 +19,7 @@ const HopPlanSchema = Type.Object(
     hopId: Type.String(),
     deviceId: Type.String(),
     selection: SelectionSchema,
-    onFailure: FailurePolicySchema,
+    onFailure: LegacyHopFailureSchema,
   },
   { additionalProperties: false },
 );
@@ -37,8 +36,10 @@ const RouteSchema = Type.Object(
     reached: Type.Optional(Type.Integer({ minimum: 1 })),
     // 多段でつながらず、出口だけでつないでいるときの、原因の段の位置（元の経路での位置）。
     exitOnly: Type.Optional(Type.Object({ position: Type.Integer({ minimum: 1 }) }, { additionalProperties: false })),
-    // 出口だけの経路が意図せず切れた後の、つなぎ直しの記録。at は切れた時刻、attempts は失敗した回数、nextAt は次に試す時刻（無ければ、やめた）。
+    // 意図せず切れた経路と、途中の段までの経路の、つなぎ直しの記録。at は切れた時刻、attempts は失敗した回数、nextAt は次に試す時刻（無ければ、やめた）。
     reconnect: Type.Optional(Type.Object({ at: Type.String(), attempts: Type.Integer({ minimum: 0 }), nextAt: Type.Optional(Type.String()) }, { additionalProperties: false })),
+    // 最後に自動で全段をつなぎ直せた時刻。直後にまた切れたとき、つなぎ直しを急がないために使う。
+    recoveredAt: Type.Optional(Type.String()),
     spec: Type.Optional(ChainSpecSchema),
     plan: Type.Optional(Type.Object({ hops: Type.Array(HopPlanSchema), exit: HopPlanSchema }, { additionalProperties: false })),
     lastDrop: Type.Optional(
@@ -132,7 +133,6 @@ export function singleExitRoute(intent: "connected" | "blocked", input: ExitRout
     hopId: "exit",
     deviceId,
     selection: locationId === undefined ? "random" : "manual",
-    onFailure: "blockAll",
     ...(locationId === undefined ? {} : { locationId }),
     ...(name === undefined ? {} : { name }),
     ...(country === undefined ? {} : { country }),

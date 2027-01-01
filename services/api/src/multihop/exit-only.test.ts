@@ -29,18 +29,18 @@ const { loadRoute, saveRoute } = await import("./route-store.js");
 const { findProvider } = await import("../providers/provider-registry.js");
 
 const EXIT = deviceIdFor({ provider: "adguardvpn", role: "exit" });
-const stage = (hopId: string, position: number, deviceId: string) => ({ position, hopId, deviceId, provider: "adguardvpn", locationId: "jp-tokyo", selection: "manual" as const, onFailure: "blockAll" as const });
-const spec = { exit: { provider: "adguardvpn", locationId: "jp-tokyo" }, hops: [{ hopId: "hop-1", provider: "adguardvpn", selection: "manual" as const, manualLocationId: "jp-tokyo", onFailure: "blockAll" as const }] };
+const stage = (hopId: string, position: number, deviceId: string) => ({ position, hopId, deviceId, provider: "adguardvpn", locationId: "jp-tokyo", selection: "manual" as const });
+const spec = { exit: { provider: "adguardvpn", locationId: "jp-tokyo" }, hops: [{ hopId: "hop-1", provider: "adguardvpn", selection: "manual" as const, manualLocationId: "jp-tokyo" }] };
 const plan = { hops: [stage("hop-1", 1, "dev1")], exit: stage("exit", 2, EXIT) };
 
-function setup(exitFallback: boolean) {
+function setup(mode: "strict" | "exit" | "any" | "off") {
   const provider = findProvider("adguardvpn");
   if (provider === undefined) throw new Error("provider missing");
   const sent: { traffic: string; stages: number }[] = [];
   const exit = new ExitRoute({
     slot: { place: async () => ({ status: "done" }) }, checkStage: async () => ({ login: "loggedIn", restricted: false }),
     applyChain: async ({ traffic, stages }) => { sent.push({ traffic, stages: stages.length }); return { ok: true }; },
-    queryStage: async () => "disconnected", activeProvider: () => provider, killSwitch: () => true, exitFallback: () => exitFallback,
+    queryStage: async () => "disconnected", activeProvider: () => provider, killSwitch: () => mode,
   });
   return { exit, sent };
 }
@@ -52,7 +52,7 @@ beforeEach(() => {
 
 it("途中の段がつながらなければ、遮断したまま出口だけでつなぎ直す", async () => {
   broken.add("dev1");
-  const { exit, sent } = setup(true);
+  const { exit, sent } = setup("exit");
   expect(await exit.establishRoute({ plan, spec })).toMatchObject({ ok: true });
   expect(loadRoute().route).toMatchObject({ intent: "connected", multiHop: false, plan: { hops: [], exit: { position: 1, locationId: "jp-tokyo" } }, exitOnly: { position: 1 } });
   // 出口がつながって通信を開くまでは、ずっと遮断のまま。
@@ -62,28 +62,28 @@ it("途中の段がつながらなければ、遮断したまま出口だけで�
 
 it("出口もつながらなければ、遮断のままにする", async () => {
   broken.add("dev1").add(EXIT);
-  const { exit, sent } = setup(true);
+  const { exit, sent } = setup("exit");
   expect(await exit.establishRoute({ plan, spec })).toMatchObject({ ok: false, position: 1 });
   expect(loadRoute().route).toMatchObject({ intent: "blocked", multiHop: true });
   expect(sent.every(({ traffic }) => traffic === "blocked")).toBe(true);
 });
 
-it.each([[true, "connected"], [false, "blocked"]] as const)("「通信を止める」の段が切れたとき、設定（%s）に従う", async (fallback, intent) => {
+it("手前の段が切れたら、多段をつなぎ直す前に出口だけでつなぐ", async () => {
   saveRoute({ version: 1, intent: "connected", multiHop: true, stageCount: 2, spec, plan });
-  await setup(fallback).exit.handleDisconnected([1]);
-  expect(loadRoute().route.intent).toBe(intent);
+  await setup("exit").exit.handleDisconnected([1]);
+  expect(loadRoute().route).toMatchObject({ intent: "connected", multiHop: false, exitOnly: { position: 1 } });
 });
 
 it("起動時に多段でつなぎ直せなければ、出口だけでつなぐ", async () => {
   broken.add("dev1");
   saveRoute({ version: 1, intent: "connected", multiHop: true, stageCount: 2, spec, plan });
-  await setup(true).exit.resume();
+  await setup("exit").exit.resume();
   expect(loadRoute().route).toMatchObject({ intent: "connected", exitOnly: { position: 1 } });
 });
 
 it("計画の時点で段が使えないとき、未接続なら出口だけでつなぎ、接続中なら断って接続を保つ", async () => {
-  const { exit } = setup(true);
-  const service = new ChainService(exit, { killSwitch: () => true, exitFallback: () => true, plan: async () => ({ ok: false, error: { reason: "relogin-required", position: 1 } }) });
+  const { exit } = setup("exit");
+  const service = new ChainService(exit, { killSwitch: () => "exit", plan: async () => ({ ok: false, error: { reason: "relogin-required", position: 1 } }) });
   expect(await service.connect(spec)).toMatchObject({ state: "connected", exitOnly: { position: 1 } });
   saveRoute({ version: 1, intent: "connected", multiHop: true, stageCount: 2, spec, plan });
   await expect(service.connect(spec)).rejects.toMatchObject({ error: "relogin-required" });

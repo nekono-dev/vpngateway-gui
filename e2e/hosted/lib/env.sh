@@ -14,11 +14,17 @@ E2E_LAN_IP="192.168.50.10"            # LAN クライアント
 E2E_VPNEXIT_IP="192.168.50.200"       # VPN 出口（LAN 側）
 E2E_TUN_HOST="10.66.0.1/30"           # VPN トンネル（段コンテナ内の vpn0。モック CLI が作る）
 E2E_TUN_EXIT="10.66.0.2/30"           # VPN トンネル（出口役の vpn0x）
-# 段コンテナの vpn0（WireGuard）の相手（出口役）の外の網のアドレスと待受。段コンテナの外の網（vgw-out）の上に置く
-E2E_WG_ENDPOINT="10.212.250.1"
+# 段コンテナの vpn0（WireGuard）の相手（出口役）の、外の網（vgw-out）のアドレスと、待受のアドレス・ポート。待受は外の網の外に置き、ホストが外の網のアドレスへ転送する
+E2E_VPNEXIT_OUTER_IP="10.212.250.1"
+E2E_WG_ENDPOINT="10.214.250.1"
+E2E_WG_ENDPOINT_2="10.214.250.2"
 E2E_WG_PORT="51820"
 # E2E 専用の試験用の鍵（本番では使わない）。モック CLI（e2e/hosted/vendors/mock-cli/network.ts）の鍵と対で一致させる
 E2E_WG_EXIT_PRIVATE="WIfewHWOlDGBj0WioivAKUwJHzwwW46hqGL6lSwrH04="
+E2E_WG_PORT_2="51821"                 # 2 本目のトンネル（AdGuard VPN のモック。2 段の経路の 1 段目）
+E2E_TUN_EXIT_2="10.66.1.2/30"
+E2E_WG_CLIENT_PUBLIC_2="0CHSkhpLxyvUb8aYDSFCfObq2YjsvMwIlIymr+6GMG0="
+E2E_VPNEXIT_IP_2="192.168.50.201"     # 2 本目のトンネルから ISP へ出るときの送信元
 E2E_WG_CLIENT_PUBLIC="ED021KWRQSuIYOeYJLlijdQNiIH9L4o4k+796v0guk4="
 
 E2E_NS_LAN="lan"

@@ -20,6 +20,7 @@ const { SettingsDialog } = await import("./SettingsDialog");
 const BASE_SETTINGS = {
   killSwitch: true,
   killSwitchExitFallback: false,
+  killSwitchAnyVpn: false,
   excludedDomains: [] as string[],
   transparentGatewayEnabled: true,
   explicitProxyEnabled: false,
@@ -68,14 +69,14 @@ describe("SettingsDialog: タブ", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
-  it("Kill Switch を 3 つから選んで保存する", async () => {
+  it("Kill Switch を 4 つから選んで保存する", async () => {
     await renderDialog();
     const select = screen.getByRole("combobox", { name: /^Kill Switch/ });
-    expect(select).toHaveValue("オン");
-    await userEvent.selectOptions(select, "出口だけは保つ");
-    expect(select).toHaveAccessibleDescription(/無理なら出口だけ/);
+    expect(select).toHaveValue("Strict");
+    await userEvent.selectOptions(select, "Any VPN");
+    expect(select).toHaveAccessibleDescription(/1段でも通れば/);
     await userEvent.click(screen.getByRole("button", { name: "保存" }));
-    await waitFor(() => expect(api.putV1ConnectionConfig).toHaveBeenCalledWith(expect.objectContaining({ killSwitch: true, killSwitchExitFallback: true })));
+    await waitFor(() => expect(api.putV1ConnectionConfig).toHaveBeenCalledWith(expect.objectContaining({ killSwitch: true, killSwitchAnyVpn: true, killSwitchExitFallback: false })));
   });
 
 });

@@ -1,10 +1,10 @@
-// 責務: 選んだ 1 つの段の設定（ベンダー・切れたときの動作・ログイン・並べ替え・削除）と、その段の接続先の一覧の組み立て。
+// 責務: 選んだ 1 つの段の設定（ベンダー・ログイン・並べ替え・削除）と、その段の接続先の一覧の組み立て。
 
 import { useEffect } from "react";
 import type { ProviderItem } from "../hooks/useDashboardPolling";
 import { HopLocationList } from "./HopLocationList";
 import { HopLogin } from "./HopLogin";
-import { withDestination, type FailurePolicy, type HopDraft } from "./route-draft";
+import { withDestination, type HopDraft } from "./route-draft";
 import type { HopDevices } from "./useHopDevices";
 
 interface Props {
@@ -57,15 +57,6 @@ export function HopPanel({ hop, number, provider, providers, devices, taken, cur
           <span className="provider-select-wrap">
             <select className="provider-select" value={provider.id} disabled={disabled} onChange={(event) => onChange({ ...withDestination(hop, { selection: "provider" }), provider: event.target.value })}>
               {providers.map((item) => <option key={item.id} value={item.id} disabled={!item.available}>{item.displayName}</option>)}
-            </select>
-          </span>
-        </label>
-        <label>
-          <span>この段が切れたら</span>
-          <span className="provider-select-wrap">
-            <select className="provider-select" value={hop.onFailure} disabled={disabled} onChange={(event) => onChange({ ...hop, onFailure: event.target.value as FailurePolicy })}>
-              <option value="blockAll">通信を止める</option>
-              <option value="dropHop">外して続ける</option>
             </select>
           </span>
         </label>

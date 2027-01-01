@@ -5,7 +5,6 @@ import type { PostV1ConnectionChainBodyHopsItem } from "../generated/api/endpoin
 
 // 段（出口の手前で経由する VPN 接続の 1 本分）の指定。API に送る形をそのまま使う。
 export type HopDraft = PostV1ConnectionChainBodyHopsItem;
-export type FailurePolicy = HopDraft["onFailure"];
 
 export interface ExitDraft {
   provider?: string;
@@ -56,7 +55,7 @@ export function storeDraft(draft: RouteDraft): void {
 export function newHop(hops: readonly HopDraft[], provider: string): HopDraft {
   let number = 1;
   while (hops.some((hop) => hop.hopId === `hop-${number}`)) number += 1;
-  return { hopId: `hop-${number}`, provider, selection: "provider", onFailure: "blockAll" };
+  return { hopId: `hop-${number}`, provider, selection: "provider" };
 }
 
 /** 段の実際のベンダー（「出口と同じ」を出口のベンダーに直したもの）。 */
@@ -71,7 +70,7 @@ export function hopLocationId(hop: HopDraft): string | undefined {
 
 /** 段の接続先の指定だけを替える。choice は接続先のID、または "provider"（おまかせ）・"random"。 */
 export function withDestination(hop: HopDraft, choice: { selection: "provider" | "random" } | { locationId: string }): HopDraft {
-  const base = { hopId: hop.hopId, provider: hop.provider, onFailure: hop.onFailure };
+  const base = { hopId: hop.hopId, provider: hop.provider };
   return "locationId" in choice ? { ...base, selection: "manual", manualLocationId: choice.locationId } : { ...base, selection: choice.selection };
 }
 
@@ -84,7 +83,7 @@ export function relayHops(chain: ChainState | undefined): RunningHop[] {
 
 /** 下書きの段が、接続中の段と同じ指定か（違えば「反映」が必要）。 */
 export function matchesRunning(hop: HopDraft, running: RunningHop, exitProvider: string | undefined): boolean {
-  return hop.selection === running.selection && hop.onFailure === running.onFailure
+  return hop.selection === running.selection
     && hopProvider(hop, exitProvider) === running.provider
     && (hop.selection !== "manual" || hop.manualLocationId === running.locationId);
 }
@@ -92,7 +91,7 @@ export function matchesRunning(hop: HopDraft, running: RunningHop, exitProvider:
 /** 接続中の経路から下書きの段を作る。 */
 export function hopsFromChain(chain: ChainState): HopDraft[] {
   return relayHops(chain).map((running) => {
-    const base = { hopId: running.hopId, provider: running.provider, onFailure: running.onFailure };
+    const base = { hopId: running.hopId, provider: running.provider };
     if (running.selection === "manual") return { ...base, selection: "manual", manualLocationId: running.locationId ?? "" };
     return { ...base, selection: running.selection };
   });

@@ -6,6 +6,8 @@ export const UserSettingsSchema = Type.Object({
   killSwitch: Type.Boolean(),
   // Kill Switch が有効なとき、多段でつながらなければ出口だけでつなぐか（出口もつながらなければ遮断する）。killSwitch が無効なら使わない。
   killSwitchExitFallback: Type.Boolean(),
+  // Kill Switch が有効なとき、VPN を 1 段でも通れば通信を通すか（切れていない段から出す）。killSwitch が無効なら使わない。有効なら killSwitchExitFallback より優先する。
+  killSwitchAnyVpn: Type.Boolean(),
   excludedDomains: Type.Array(Type.String()),
   transparentGatewayEnabled: Type.Boolean(),
   explicitProxyEnabled: Type.Boolean(),

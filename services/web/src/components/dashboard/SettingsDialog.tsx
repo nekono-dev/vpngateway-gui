@@ -48,17 +48,19 @@ const TAB_LABELS: Record<SettingsTab, string> = {
   verify: "動作検証",
   maintenance: "メンテナンス",
 };
-// Kill Switch の選択肢。設定の 2 項目（通信を止めるか・出口だけでつなぐか）の組み合わせで表す。
+// Kill Switch の選択肢（通信を通しやすい順）。設定の 3 項目の組み合わせで表す。
 const KILL_SWITCH_MODES = [
-  { label: "オフ", hint: "つながらない間は、VPN を通さず通信します。", value: { killSwitch: false, killSwitchExitFallback: false } },
-  { label: "出口だけは保つ", hint: "多段が無理なら出口だけ、だめなら遮断します。", value: { killSwitch: true, killSwitchExitFallback: true } },
-  { label: "オン", hint: "すべての VPN がつながるまで、通信を止めます。", value: { killSwitch: true, killSwitchExitFallback: false } },
+  { label: "Off", hint: "つながらなければ VPN なしで通信します。", value: { killSwitch: false, killSwitchAnyVpn: false, killSwitchExitFallback: false } },
+  { label: "Any VPN", hint: "VPN を1段でも通れば通信します。", value: { killSwitch: true, killSwitchAnyVpn: true, killSwitchExitFallback: false } },
+  { label: "Exit Only", hint: "多段が無理なら出口だけで通信します。", value: { killSwitch: true, killSwitchAnyVpn: false, killSwitchExitFallback: true } },
+  { label: "Strict", hint: "全段がつながるまで通信を止めます。", value: { killSwitch: true, killSwitchAnyVpn: false, killSwitchExitFallback: false } },
 ] as const;
-/** 保存されている 2 項目に当たる Kill Switch の選択肢を返す。 */
-function killSwitchMode({ killSwitch, killSwitchExitFallback }: GetV1ConnectionConfig200) {
-  const [off, exitOnly, on] = KILL_SWITCH_MODES;
+/** 保存されている 3 項目に当たる Kill Switch の選択肢を返す。 */
+function killSwitchMode({ killSwitch, killSwitchAnyVpn, killSwitchExitFallback }: GetV1ConnectionConfig200) {
+  const [off, anyVpn, exitOnly, strict] = KILL_SWITCH_MODES;
   if (!killSwitch) return off;
-  return killSwitchExitFallback ? exitOnly : on;
+  if (killSwitchAnyVpn) return anyVpn;
+  return killSwitchExitFallback ? exitOnly : strict;
 }
 const TAB_KEYS = Object.keys(TAB_LABELS) as SettingsTab[];
 const GUARD_APPLY_ERROR_CODES = new Set([
@@ -174,6 +176,7 @@ export function SettingsDialog({
             ...settings,
             killSwitch: loadedSettings.killSwitch,
             killSwitchExitFallback: loadedSettings.killSwitchExitFallback,
+            killSwitchAnyVpn: loadedSettings.killSwitchAnyVpn,
             transparentGatewayEnabled: loadedSettings.transparentGatewayEnabled,
           });
           setError(GUARD_APPLY_ERROR_MESSAGE);
@@ -196,6 +199,7 @@ export function SettingsDialog({
           ...current,
           killSwitch: loadedSettings.killSwitch,
             killSwitchExitFallback: loadedSettings.killSwitchExitFallback,
+            killSwitchAnyVpn: loadedSettings.killSwitchAnyVpn,
           transparentGatewayEnabled: loadedSettings.transparentGatewayEnabled,
         } : current);
         setError(GUARD_APPLY_ERROR_MESSAGE);

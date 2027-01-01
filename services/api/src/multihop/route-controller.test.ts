@@ -4,11 +4,11 @@ import { describe, expect, it, vi } from "vitest";
 import type { ChainPlan, HopPlan } from "./chain-planner.js";
 import { RouteController, type RouteChainRequest, type RoutePorts } from "./route-controller.js";
 
-const hop = (hopId: string, position: number): HopPlan => ({ position, hopId, deviceId: `dev-${hopId}`, provider: "provider-a", locationId: `place-${position}`, selection: "manual", onFailure: "blockAll" });
+const hop = (hopId: string, position: number): HopPlan => ({ position, hopId, deviceId: `dev-${hopId}`, provider: "provider-a", locationId: `place-${position}`, selection: "manual" });
 const plan: ChainPlan = { hops: [hop("hop-1", 1), hop("hop-2", 2)], exit: hop("exit", 3) };
 
 /** broken の段はつながらない経路。proxy へ送った通信の扱い（open は段の位置つき）と、接続・切断した段を記録する。 */
-function setup(allowPartial: boolean, broken?: string) {
+function setup(allowPartial: boolean, broken?: string, allowDirect = true) {
   const traffic: string[] = [];
   const connects: string[] = [];
   const disconnects: string[] = [];
@@ -27,8 +27,9 @@ function setup(allowPartial: boolean, broken?: string) {
     disconnect: async (stage) => void disconnects.push(stage.hopId),
     audit: vi.fn(),
     allowPartial: () => allowPartial,
+    allowDirect: () => allowDirect,
   };
-  return { controller: new RouteController(ports), traffic, connects, disconnects };
+  return { ports, controller: new RouteController(ports), traffic, connects, disconnects };
 }
 
 describe("RouteController", () => {
@@ -67,21 +68,30 @@ describe("RouteController", () => {
     expect(disconnects).toEqual(["exit", "hop-2"]);
   });
 
-  it("複数の段が同時に切れたら、最も入口側の段の指定に従い、その段だけを外す", async () => {
+  it("段のログインを確かめられなければ、再起動して 1 回だけ確かめ直す", async () => {
+    const restarted: string[] = [];
+    const { ports, controller } = setup(false);
+    ports.place = async (stage, _placement, { restart }) => { if (restart) restarted.push(stage.hopId); return { status: "done" }; };
+    ports.checkStage = async (stage) => ({ login: stage.hopId !== "hop-1" || restarted.includes("hop-1") ? "loggedIn" : "unknown", restricted: false });
+    expect(await controller.establish(plan, true)).toEqual({ ok: true });
+    ports.checkStage = async () => ({ login: "unknown", restricted: false });
+    expect(await controller.establish(plan, true)).toMatchObject({ ok: false, failure: { position: 1, reason: "login-unknown" } });
+    expect(restarted).toEqual(["hop-1", "hop-1"]);
+  });
+
+  it("VPN なしで出すことを許さない設定では、1 段目がつながるまで止める", async () => {
+    const { controller, traffic } = setup(true, undefined, false);
+    expect(await controller.establish(plan, true)).toEqual({ ok: true });
+    expect(traffic).toEqual(["blocked", "open:1/3", "open:2/3", "open:3/3"]);
+  });
+
+  it("切断の処理では、遮断を先に送ってから全段を切断し、最も入口側の段を原因として残す", async () => {
     const at = "2026-01-01T00:00:00.000Z";
-    const drop = async (onFailure: Array<HopPlan["onFailure"]>, lost: number[]) => {
-      const hops = plan.hops.map((item, index) => ({ ...item, onFailure: onFailure[index] }));
-      const spec = { exit: {}, hops: hops.map(({ hopId, provider, locationId }, index) => ({ hopId, provider, selection: "manual" as const, manualLocationId: locationId ?? "", onFailure: onFailure[index] })) };
-      const { controller, connects } = setup(false);
-      const route = await controller.handleDrop({ version: 1, intent: "connected", multiHop: true, stageCount: 3, spec, plan: { hops, exit: plan.exit } }, lost, at);
-      return { intent: route.intent, hops: route.plan?.hops.map((item) => item.hopId), drop: route.lastDrop, connects };
-    };
-    // 2 段目が切れ、出口が巻き込まれた。2 段目だけを外し、出口をつなぎ直す。
-    expect(await drop(["blockAll", "dropHop"], [3, 2])).toEqual({ intent: "connected", hops: ["hop-1"], drop: { position: 2, hopId: "hop-2", action: "continued", at }, connects: ["exit"] });
-    // 1 段目が切れ、先の全段が巻き込まれた。2 段目は残す。
-    expect(await drop(["dropHop", "blockAll"], [1, 2, 3])).toMatchObject({ intent: "connected", hops: ["hop-2"], drop: { position: 1 }, connects: ["hop-2", "exit"] });
-    // 原因が遮断指定の段か出口なら、遮断する。
-    expect(await drop(["blockAll", "dropHop"], [1, 2, 3])).toMatchObject({ intent: "blocked", drop: { position: 1, action: "blocked" }, connects: [] });
-    expect(await drop(["dropHop", "dropHop"], [3])).toMatchObject({ intent: "blocked", drop: { hopId: "exit" }, connects: [] });
+    const { controller, traffic, disconnects } = setup(false);
+    const spec = { exit: {}, hops: plan.hops.map(({ hopId, provider, locationId }) => ({ hopId, provider, selection: "manual" as const, manualLocationId: locationId ?? "" })) };
+    const route = await controller.handleDrop({ version: 1, intent: "connected", multiHop: true, stageCount: 3, spec, plan }, [3, 2], at, "blocked");
+    expect(route).toMatchObject({ intent: "blocked", lastDrop: { position: 2, hopId: "hop-2", action: "blocked", at } });
+    expect(traffic).toEqual(["blocked"]);
+    expect(disconnects).toEqual(["exit", "hop-2", "hop-1"]);
   });
 });

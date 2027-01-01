@@ -1,6 +1,6 @@
 // 責務: ランナーの HTTP 要求を、エンドポイントごとの処理へ振り分ける（テストできるよう runner.ts から分けた）。
 // 対応は次のとおり。GET /health・POST /exec（exec/exec-handler.ts）、GET /stage/status・POST /stage-rules（exec/stage-endpoints.ts・stage-rules.ts）、
-// POST /stage/mtu-probe・/stage/mtu（exec/stage-mtu.ts）、POST /stage/cache-file（exec/stage-cache-file.ts）。
+// POST /stage/mtu-probe・/stage/mtu（exec/stage-mtu.ts）、GET /stage/probe（exec/stage-probe.ts）、POST /stage/cache-file（exec/stage-cache-file.ts）。
 // 対応しない組み合わせは 404 にし、どの処理も呼ばない。段の処理は本番のものを使い、差し替えるのは外部コマンドの実行関数だけ。
 
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -9,6 +9,7 @@ import { handleExec } from "./exec/exec-handler.js";
 import { handleStageCacheFile } from "./exec/stage-cache-file.js";
 import { handleStageStatus } from "./exec/stage-endpoints.js";
 import { handleStageMtu, handleStageMtuProbe } from "./exec/stage-mtu.js";
+import { handleStageProbe } from "./exec/stage-probe.js";
 import { handleStageRules } from "./exec/stage-rules.js";
 import { defaultIsRoot, runStageCommand, type StageCommandRunner } from "./exec/stage-shared.js";
 import { logAuditEvent } from "./lib/audit-event.js";
@@ -45,6 +46,10 @@ export function createRunnerHandler(options: RunnerRouteOptions = {}): (req: Inc
     }
     if (req.method === "GET" && req.url === "/stage/status") {
       handleStageStatus(res, stageRun, isRoot).catch(() => sendJson(res, 500, { error: "internal_error" }));
+      return;
+    }
+    if (req.method === "GET" && req.url === "/stage/probe") {
+      void handleStageProbe(res, stageRun, isRoot);
       return;
     }
     if (req.method === "POST" && req.url === "/stage-rules") {

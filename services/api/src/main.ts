@@ -7,7 +7,7 @@ import { stateDir } from "./providers/provider-state-paths.js";
 import { notifyCurrentSettings, notifyStartupSettings } from "./settings/settings-notification-queue.js";
 import { startApiServer } from "./server.js";
 import { createProductionDeviceService } from "./multihop/device-wiring.js";
-import { createProductionChainMonitor, createProductionChainService } from "./multihop/chain-wiring.js";
+import { createProductionChainMonitor, createProductionChainService, createProductionTunnelWatch } from "./multihop/chain-wiring.js";
 
 async function main(): Promise<void> {
   const providers = getProviders();
@@ -31,6 +31,7 @@ async function main(): Promise<void> {
       app.log.warn({ error }, "failed to resume the saved route at startup");
     }
     createProductionChainMonitor().start();
+    createProductionTunnelWatch().start();
     // 自動更新（host/update.sh）が、更新時刻を見て、経路の引き継ぎまで終わったことを確かめる。
     try {
       writeFileSync(join(stateDir(), "startup.json"), JSON.stringify({ resumedAt: new Date().toISOString() }));

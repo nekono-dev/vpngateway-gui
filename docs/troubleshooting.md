@@ -15,7 +15,7 @@ sudo vpngwctl host check
 | Web UI が開かない | `WEB_PORT` と、`status` の `web` の状態を確かめます。HTTPS で外部の証明書を使うときは、鍵を GID 10001 から読めるかも確かめます |
 | iPhone・iPad のホーム画面のアイコンが頭文字になる | 自前の認証局の証明書で HTTPS にしていると起きます。[Web の HTTPS](configuration.md#web-の-https) を見てください |
 | HTTPS から HTTP に変えた後、ログインできない | ブラウザに残った、以前の HTTPS のログイン情報が妨げている場合があります。ブラウザで、このサイトのデータを消します |
-| LAN の機器の通信が止まる | Web UI で VPN の接続を確かめます。Kill Switch がオンなら、VPN が切れている間は止まるのが正しい動作です |
+| LAN の機器の通信が止まる | Web UI で VPN の接続を確かめます。Kill Switch が Off 以外なら、VPN が切れている間に止まることがあります（[選択肢ごとの動作](web-ui.md#通信保護と-kill-switch)）。接続ログで、切断と再接続の記録を見られます |
 | サーバを起動すると Docker も起動しない | 起動の途中の通信を止める処理に失敗しています。`systemctl status vpngwgui-boot-guard.service` を確かめます |
 | 「途中で止まった更新があります」と出る | `sudo vpngwctl recover` で元の版へ戻します |
 | 「更新か、別の操作が実行中です」と出る | 終わるまで待ちます。`sudo vpngwctl auto-update status` で更新の結果を見られます |

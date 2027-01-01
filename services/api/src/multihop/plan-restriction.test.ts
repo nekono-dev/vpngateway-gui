@@ -7,7 +7,7 @@ import type { HopSpec } from "./chain-spec.js";
 import type { DeviceRegistry } from "./device-registry.js";
 import { deviceIdFor, DeviceService, type StageAccount } from "./device-service.js";
 
-const auto: HopSpec = { hopId: "hop-1", provider: "free", selection: "provider", onFailure: "blockAll" };
+const auto: HopSpec = { hopId: "hop-1", provider: "free", selection: "provider" };
 
 describe("接続先を選べないプラン", () => {
   const plan = (hop: HopSpec, pinned?: HopPlan) => planChain({ exit: { locationId: "jp-tokyo" }, hops: [hop] }, {
@@ -18,9 +18,9 @@ describe("接続先を選べないプラン", () => {
     const planned = plan(auto);
     expect(planned.ok && planned.value.hops).toMatchObject([{ hopId: "hop-1", provider: "free", deviceId: "dev-hop-1" }]);
     expect(planned.ok && planned.value.hops[0].locationId).toBeUndefined();
-    const kept = plan(auto, { position: 1, hopId: "hop-1", deviceId: "dev-hop-1", provider: "free", selection: "provider", onFailure: "blockAll", name: "Osaka" });
+    const kept = plan(auto, { position: 1, hopId: "hop-1", deviceId: "dev-hop-1", provider: "free", selection: "provider", name: "Osaka" });
     expect(kept.ok && kept.value.hops).toMatchObject([{ name: "Osaka" }]);
-    expect(plan({ hopId: "hop-1", provider: "free", selection: "manual", manualLocationId: "jp-osaka", onFailure: "blockAll" })).toMatchObject({ ok: false, error: { kind: "plan-unavailable", hopIndex: 0 } });
+    expect(plan({ hopId: "hop-1", provider: "free", selection: "manual", manualLocationId: "jp-osaka" })).toMatchObject({ ok: false, error: { kind: "plan-unavailable", hopIndex: 0 } });
   });
 
   it("出口と段のログインとプランを、候補の取得の前に確かめる", async () => {

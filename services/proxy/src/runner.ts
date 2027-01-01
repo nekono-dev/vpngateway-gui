@@ -7,6 +7,7 @@
 //   GET  /stage/status : 段コンテナの状態の読み取り（exec/stage-endpoints.ts）
 //   POST /stage-rules  : 段の既定の経路と規則の適用（exec/stage-rules.ts）
 //   POST /stage/mtu-probe・/stage/mtu : 分割禁止の ping とトンネルの MTU 設定（exec/stage-mtu.ts）
+//   GET  /stage/probe  : トンネルを通る通信に応答があるかの確認（exec/stage-probe.ts）
 //   POST /stage/cache-file : 宣言された一覧キャッシュの置き場の下のファイルの読み取り（exec/stage-cache-file.ts）
 // 振り分けは runner-router.ts にある。
 

@@ -9,7 +9,6 @@ import { hopsFromChain, loadDraft, relayHops, storeDraft, type RouteDraft } from
  * 入力: chain(経路の状態。未取得なら undefined), exitProvider(選択中のベンダー)。
  * 出力: 下書きと、一部を書き換える操作。
  * 副作用: 接続中の経路の中身が変わったら（別の画面からの変更を含む）下書きを合わせる。
- *         段が切れて外れたときは合わせない（元の段を残し、つなぎ直すと戻せるようにするため）。
  */
 export function useRouteDraft(chain: ChainState | undefined, exitProvider: string | undefined) {
   const [draft, setDraft] = useState<RouteDraft>(loadDraft);
@@ -26,8 +25,7 @@ export function useRouteDraft(chain: ChainState | undefined, exitProvider: strin
       synced.current = "";
       return;
     }
-    if (chain.lastDrop?.action === "continued") return;
-    const signature = JSON.stringify(chain.hops.map(({ hopId, provider, selection, onFailure, locationId }) => [hopId, provider, selection, onFailure, locationId]));
+    const signature = JSON.stringify(chain.hops.map(({ hopId, provider, selection, locationId }) => [hopId, provider, selection, locationId]));
     if (signature === synced.current) return;
     synced.current = signature;
     const exit = chain.hops.find((hop) => hop.hopId === "exit");

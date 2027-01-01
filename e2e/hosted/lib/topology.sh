@@ -49,17 +49,26 @@ topology_add_tunnel() {
   printf '%s\n' "$E2E_WG_EXIT_PRIVATE" > "$E2E_WORK_DIR/wg-exit.key"
   chmod 600 "$E2E_WORK_DIR/wg-exit.key"
   sudo ip link add vgwx-h type veth peer name vgwx-c netns "$E2E_NS_VPNEXIT"
-  sudo ip -n "$E2E_NS_VPNEXIT" addr add "$E2E_WG_ENDPOINT/16" dev vgwx-c
+  sudo ip -n "$E2E_NS_VPNEXIT" addr add "$E2E_VPNEXIT_OUTER_IP/16" dev vgwx-c
+  sudo ip -n "$E2E_NS_VPNEXIT" addr add "$E2E_WG_ENDPOINT/32" dev lo
+  sudo ip -n "$E2E_NS_VPNEXIT" addr add "$E2E_WG_ENDPOINT_2/32" dev lo
   sudo ip -n "$E2E_NS_VPNEXIT" link set vgwx-c up
   sudo ip netns exec "$E2E_NS_VPNEXIT" ip link add vpn0x type wireguard
   sudo ip netns exec "$E2E_NS_VPNEXIT" wg set vpn0x listen-port "$E2E_WG_PORT" private-key "$E2E_WORK_DIR/wg-exit.key" peer "$E2E_WG_CLIENT_PUBLIC" allowed-ips 10.66.0.1/32
   sudo ip -n "$E2E_NS_VPNEXIT" addr add "$E2E_TUN_EXIT" dev vpn0x
   sudo ip -n "$E2E_NS_VPNEXIT" link set vpn0x up
+  # 2 本目のトンネル（vpn0y）。別の送信元で ISP へ出し、どちらの段から出た通信かを見分けられるようにする
+  sudo ip netns exec "$E2E_NS_VPNEXIT" ip link add vpn0y type wireguard
+  sudo ip netns exec "$E2E_NS_VPNEXIT" wg set vpn0y listen-port "$E2E_WG_PORT_2" private-key "$E2E_WORK_DIR/wg-exit.key" peer "$E2E_WG_CLIENT_PUBLIC_2" allowed-ips 10.66.1.1/32
+  sudo ip -n "$E2E_NS_VPNEXIT" addr add "$E2E_TUN_EXIT_2" dev vpn0y
+  sudo ip -n "$E2E_NS_VPNEXIT" link set vpn0y up
+  sudo ip -n "$E2E_NS_VPNEXIT" addr add "$E2E_VPNEXIT_IP_2/24" dev eth0
   sudo ip -n "$E2E_NS_VPNEXIT" route add default via "$E2E_ISP_IP"
-  sudo ip netns exec "$E2E_NS_VPNEXIT" nft -f - <<'NFT'
+  sudo ip netns exec "$E2E_NS_VPNEXIT" nft -f - <<NFT
 table ip vpnexit {
   chain postrouting {
     type nat hook postrouting priority 100;
+    oifname "eth0" ip saddr 10.66.1.0/30 snat to $E2E_VPNEXIT_IP_2
     oifname "eth0" masquerade
   }
 }
@@ -73,7 +82,7 @@ topology_attach_outer() {
     if [ "$(date +%s)" -ge "$deadline" ]; then echo "外の網 vgw-out が現れなかった" 1>&2; return 1; fi
     sleep 2
   done
-  sudo ip link set vgwx-h master vgw-out && sudo ip link set vgwx-h up
+  sudo ip link set vgwx-h master vgw-out && sudo ip link set vgwx-h up && for address in "$E2E_WG_ENDPOINT" "$E2E_WG_ENDPOINT_2"; do sudo ip route replace "$address/32" via "$E2E_VPNEXIT_OUTER_IP" dev vgw-out || return 1; done
 }
 
 # 構成を作る（冪等。既にあれば作り直す）。既定経路の切り替えまで行う
@@ -96,6 +105,8 @@ topology_links() {
   # ISP の模擬サービスは LAN の外のアドレスで待つ（lo に付ける。通信はゲートウェイの既定経路を通る）
   sudo ip -n "$E2E_NS_ISP" addr add "$E2E_ISP_SERVICE_IP/32" dev lo
   sudo ip -n "$E2E_NS_ISP" addr add "$E2E_ISP_BYPASS_IP/32" dev lo
+  # 製品が、VPN と回線の疎通の確認に使う宛先
+  for address in 1.1.1.1 8.8.8.8; do sudo ip -n "$E2E_NS_ISP" addr add "$address/32" dev lo; done
   topology_add_ns "$E2E_NS_VPNEXIT" "$E2E_VPNEXIT_IP/24" ""
   sudo ip netns exec "$E2E_NS_VPNEXIT" sysctl -qw net.ipv4.ip_forward=1
   topology_add_tunnel

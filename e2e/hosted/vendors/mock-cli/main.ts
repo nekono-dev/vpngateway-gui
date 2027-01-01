@@ -36,7 +36,7 @@ function main(): void {
 
   const state = readState(statePath);
   const control = readControl(controlPath);
-  const network = createNetwork(join(dir, `${vendor}.route`));
+  const network = createNetwork(dir, vendor === "adguardvpn");
   const before = JSON.stringify(state);
   // 標準入力は、パスワードを受け取るサインインだけで読む。他のコマンドで読むと、閉じられない入力で止まる（AdGuard VPN のログインは標準入力を使わない）。
   const stdin = argv[0] === "signin" ? readStdinLines() : [];
