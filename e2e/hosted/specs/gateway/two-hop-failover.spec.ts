@@ -41,7 +41,7 @@ test("出口の通信が途絶えたら、1 段目から通信を続け、自動
 
     // 出口のトンネルを残したまま、通る通信だけを捨てる。
     execFileSync("sudo", ["docker", "exec", "-i", "-u", "root", runnerContainer("protonvpn"), "nft", "-f", "-"], {
-      input: 'table inet fault {\n chain out { type filter hook output priority -200; oifname "vpn0" drop; }\n chain fwd { type filter hook forward priority -200; oifname "vpn0" drop; }\n}\n',
+      input: 'table inet fault {\n chain drop_output { type filter hook output priority -200; oifname "vpn0" drop; }\n chain drop_forward { type filter hook forward priority -200; oifname "vpn0" drop; }\n}\n',
     });
     const failover = await waitForEgress(FIRST_HOP_EGRESS_IP, 30_000);
     const recovery = await waitForEgress(VPN_EGRESS_IP, 90_000);

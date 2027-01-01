@@ -49,7 +49,9 @@ topology_add_tunnel() {
   printf '%s\n' "$E2E_WG_EXIT_PRIVATE" > "$E2E_WORK_DIR/wg-exit.key"
   chmod 600 "$E2E_WORK_DIR/wg-exit.key"
   sudo ip link add vgwx-h type veth peer name vgwx-c netns "$E2E_NS_VPNEXIT"
-  sudo ip -n "$E2E_NS_VPNEXIT" addr add "$E2E_WG_ENDPOINT/16" dev vgwx-c
+  sudo ip -n "$E2E_NS_VPNEXIT" addr add "$E2E_VPNEXIT_OUTER_IP/16" dev vgwx-c
+  sudo ip -n "$E2E_NS_VPNEXIT" addr add "$E2E_WG_ENDPOINT/32" dev lo
+  sudo ip -n "$E2E_NS_VPNEXIT" addr add "$E2E_WG_ENDPOINT_2/32" dev lo
   sudo ip -n "$E2E_NS_VPNEXIT" link set vgwx-c up
   sudo ip netns exec "$E2E_NS_VPNEXIT" ip link add vpn0x type wireguard
   sudo ip netns exec "$E2E_NS_VPNEXIT" wg set vpn0x listen-port "$E2E_WG_PORT" private-key "$E2E_WORK_DIR/wg-exit.key" peer "$E2E_WG_CLIENT_PUBLIC" allowed-ips 10.66.0.1/32
@@ -80,7 +82,7 @@ topology_attach_outer() {
     if [ "$(date +%s)" -ge "$deadline" ]; then echo "外の網 vgw-out が現れなかった" 1>&2; return 1; fi
     sleep 2
   done
-  sudo ip link set vgwx-h master vgw-out && sudo ip link set vgwx-h up
+  sudo ip link set vgwx-h master vgw-out && sudo ip link set vgwx-h up && for address in "$E2E_WG_ENDPOINT" "$E2E_WG_ENDPOINT_2"; do sudo ip route replace "$address/32" via "$E2E_VPNEXIT_OUTER_IP" dev vgw-out || return 1; done
 }
 
 # 構成を作る（冪等。既にあれば作り直す）。既定経路の切り替えまで行う
